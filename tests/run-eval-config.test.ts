@@ -6,6 +6,7 @@ describe('run-eval mode config', () => {
   it('recognizes edit-preflight as a first-class eval mode', () => {
     expect(resolveEvalMode('edit-preflight')).toBe('edit-preflight');
     expect(resolveEvalMode('discovery')).toBe('discovery');
+    expect(resolveEvalMode('map-quality')).toBe('map-quality');
     expect(resolveEvalMode('retrieval')).toBe('retrieval');
   });
 
@@ -20,6 +21,16 @@ describe('run-eval mode config', () => {
     expect(defaults).toEqual({
       fixtureA: path.join('C:/repo', 'tests', 'fixtures', 'edit-preflight-angular-spotify.json'),
       fixtureB: path.join('C:/repo', 'tests', 'fixtures', 'edit-preflight-excalidraw.json')
+    });
+  });
+
+  it('returns dedicated frozen fixtures and protocol for map-quality mode', () => {
+    const defaults = getDefaultFixturePaths('C:/repo', 'map-quality');
+
+    expect(defaults).toEqual({
+      fixtureA: path.join('C:/repo', 'tests', 'fixtures', 'map-quality-angular-spotify-dev.json'),
+      fixtureB: path.join('C:/repo', 'tests', 'fixtures', 'map-quality-excalidraw-dev.json'),
+      protocol: path.join('C:/repo', 'tests', 'fixtures', 'map-quality-benchmark-protocol.json')
     });
   });
 });

@@ -73,7 +73,10 @@
         "map-quality-excalidraw-claim.json"
       ]
     },
-    "support": ["map-quality-support-holdout.json"]
+    "support": [
+      "map-quality-angular-spotify-support.json",
+      "map-quality-excalidraw-support.json"
+    ]
   },
   "fairnessRules": [
     "Freeze the intrinsic task wording, scoring axes, and slice boundaries before Phase 32 changes the default map output.",

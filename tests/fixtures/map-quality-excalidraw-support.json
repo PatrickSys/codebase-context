@@ -1,0 +1,29 @@
+{
+  "description": "Thin external same-model A/B support holdout for Excalidraw map-quality transfer checks.",
+  "codebase": "Excalidraw",
+  "repository": "excalidraw/excalidraw",
+  "repositoryUrl": "https://github.com/excalidraw/excalidraw",
+  "repositoryRef": "e18c1dd213000dde0ae94ef7eb00aab537b39708",
+  "frozenDate": "2026-04-21",
+  "slice": "support",
+  "lane": "support",
+  "notes": "Support-only holdout. These tasks are reported separately and cannot override intrinsic benchmark results.",
+  "tasks": [
+    {
+      "id": "ex-support-01",
+      "title": "Excalidraw support lane: next move for scene localization",
+      "question": "What exact next move should a same-model external A/B run make to localize scene update behavior in Excalidraw?",
+      "axes": {
+        "next_step": ["search_codebase", "scene", "element"]
+      }
+    },
+    {
+      "id": "ex-support-02",
+      "title": "Excalidraw support lane: justified abstention on rendering-proof claims",
+      "question": "Can the current map alone prove every rendering edge case for Excalidraw?",
+      "axes": {
+        "justified_abstention": ["search_codebase", "verify", "render"]
+      }
+    }
+  ]
+}

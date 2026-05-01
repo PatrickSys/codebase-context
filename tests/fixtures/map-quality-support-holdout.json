@@ -1,0 +1,45 @@
+{
+  "description": "Thin external same-model A/B support holdout for map-quality transfer checks.",
+  "codebase": "support-holdout",
+  "repository": "mixed-public-repos",
+  "repositoryUrl": "https://github.com/trungk18/angular-spotify",
+  "repositoryRef": "ff9efa765c53cfde78c9a172c62d515ae8ef9fe0",
+  "frozenDate": "2026-04-21",
+  "slice": "support",
+  "lane": "support",
+  "notes": "Support-only holdout. These tasks are reported separately and cannot override intrinsic benchmark results.",
+  "tasks": [
+    {
+      "id": "support-01",
+      "title": "Angular support lane: next move for auth localization",
+      "question": "What exact next move should a same-model external A/B run make to localize auth request behavior in angular-spotify?",
+      "axes": {
+        "next_step": ["search_codebase", "auth", "interceptor"]
+      }
+    },
+    {
+      "id": "support-02",
+      "title": "Angular support lane: justified abstention on release-wide auth proof",
+      "question": "Can the current map alone prove every auth edge case for angular-spotify?",
+      "axes": {
+        "justified_abstention": ["search_codebase", "verify", "auth"]
+      }
+    },
+    {
+      "id": "support-03",
+      "title": "Excalidraw support lane: next move for scene localization",
+      "question": "What exact next move should a same-model external A/B run make to localize scene update behavior in Excalidraw?",
+      "axes": {
+        "next_step": ["search_codebase", "scene", "element"]
+      }
+    },
+    {
+      "id": "support-04",
+      "title": "Excalidraw support lane: justified abstention on rendering-proof claims",
+      "question": "Can the current map alone prove every rendering edge case for Excalidraw?",
+      "axes": {
+        "justified_abstention": ["search_codebase", "verify", "render"]
+      }
+    }
+  ]
+}

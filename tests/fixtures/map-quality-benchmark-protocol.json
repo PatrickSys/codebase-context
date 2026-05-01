@@ -1,0 +1,85 @@
+{
+  "name": "v2.3-map-quality-contract",
+  "frozenDate": "2026-04-21",
+  "scope": "map-quality",
+  "primaryLane": "intrinsic",
+  "supportLane": "external-ab",
+  "scoring": {
+    "posture": "calibrated-hybrid",
+    "axes": [
+      "owning_area",
+      "first_read_files",
+      "safe_exemplar",
+      "convention_judgment",
+      "next_step",
+      "justified_abstention"
+    ],
+    "calibration": {
+      "required": true,
+      "minimumTasks": 4,
+      "eligibleSlices": [
+        "map-quality-angular-spotify-dev.json",
+        "map-quality-excalidraw-dev.json"
+      ]
+    },
+    "objectiveBackstops": [
+      "axis_pass_rate",
+      "rendered_budget_gate",
+      "structural_cap_gate"
+    ],
+    "failureConditions": {
+      "unsupportedClaimFailsAxes": [
+        "owning_area",
+        "first_read_files",
+        "safe_exemplar",
+        "convention_judgment",
+        "next_step"
+      ],
+      "requiresExplicitAbstentionAxis": true,
+      "supportLaneCannotOverrideIntrinsic": true
+    }
+  },
+  "budget": {
+    "rendered": {
+      "mode": "bounded-map-markdown",
+      "maxBytes": 6000,
+      "maxTokens": 1500,
+      "accounting": "utf8-bytes-div-4-estimate"
+    },
+    "structuralCaps": {
+      "entrypoints": 8,
+      "hubFiles": 5,
+      "keyInterfaces": 8,
+      "apiSurfaceFiles": 8,
+      "apiSurfaceExports": 3,
+      "hotspots": 5,
+      "bestExamples": 3
+    }
+  },
+  "freshRun": {
+    "requireReindexForOfficialRuns": true,
+    "allowSkipReindexForDevelopmentSlices": true,
+    "allowSkipReindexForClaimSlices": false,
+    "requireCurrentBuildForClaimSlices": true
+  },
+  "slices": {
+    "intrinsic": {
+      "development": [
+        "map-quality-angular-spotify-dev.json",
+        "map-quality-excalidraw-dev.json"
+      ],
+      "claimBearing": [
+        "map-quality-angular-spotify-claim.json",
+        "map-quality-excalidraw-claim.json"
+      ]
+    },
+    "support": ["map-quality-support-holdout.json"]
+  },
+  "fairnessRules": [
+    "Freeze the intrinsic task wording, scoring axes, and slice boundaries before Phase 32 changes the default map output.",
+    "Keep the external same-model A/B lane as support evidence only; it cannot rescue weak intrinsic results.",
+    "Official claim-bearing runs must use fresh indexing state and must not rely on --skip-reindex.",
+    "Budget success requires both bounded structural caps and the rendered bounded-map ceiling.",
+    "Unsupported claims must fail the relevant axis unless the output explicitly abstains and routes to evidence."
+  ]
+}

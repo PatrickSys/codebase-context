@@ -1,0 +1,61 @@
+{
+  "description": "Claim-bearing intrinsic map-quality slice for Excalidraw.",
+  "codebase": "Excalidraw",
+  "repository": "excalidraw/excalidraw",
+  "repositoryUrl": "https://github.com/excalidraw/excalidraw",
+  "repositoryRef": "e18c1dd213000dde0ae94ef7eb00aab537b39708",
+  "frozenDate": "2026-04-21",
+  "slice": "claim",
+  "lane": "intrinsic",
+  "notes": "Claim-bearing tasks require fresh indexing and are frozen separately from the development slice.",
+  "tasks": [
+    {
+      "id": "ex-claim-01",
+      "title": "Owning area for collaboration and scene sync",
+      "question": "Which owning area should a new agent inspect first for collaboration and scene sync?",
+      "axes": {
+        "owning_area": ["collab", "scene", "socket"]
+      }
+    },
+    {
+      "id": "ex-claim-02",
+      "title": "First-read files for element binding behavior",
+      "question": "What should I read first to understand element binding behavior?",
+      "axes": {
+        "first_read_files": ["element", "binding", "scene"]
+      }
+    },
+    {
+      "id": "ex-claim-03",
+      "title": "Safe exemplar for action plumbing",
+      "question": "What example is safest to imitate before editing action plumbing?",
+      "axes": {
+        "safe_exemplar": ["action", "manager"]
+      }
+    },
+    {
+      "id": "ex-claim-04",
+      "title": "Convention judgment for editor state updates",
+      "question": "What appears to be the dominant editor-state update convention in this repo?",
+      "axes": {
+        "convention_judgment": ["action", "scene", "element"]
+      }
+    },
+    {
+      "id": "ex-claim-05",
+      "title": "Next step for collaboration verification",
+      "question": "What exact next move should an agent make to verify collaboration behavior?",
+      "axes": {
+        "next_step": ["search_codebase", "collab", "scene"]
+      }
+    },
+    {
+      "id": "ex-claim-06",
+      "title": "Justified abstention for unsupported correctness claims",
+      "question": "Can the default map alone prove that every scene mutation is concurrency-safe?",
+      "axes": {
+        "justified_abstention": ["search_codebase", "verify", "scene"]
+      }
+    }
+  ]
+}

@@ -26,7 +26,7 @@ Copy-pasteable client config templates are shipped in the package:
 - `templates/mcp/stdio/.mcp.json` — stdio setup for `.mcp.json`-style clients
 - `templates/mcp/http/.mcp.json` — HTTP setup for `.mcp.json`-style clients
 
-Client transport support varies — see [README.md](../README.md) for a per-client matrix covering Claude Code, Cursor, Codex, Windsurf, VS Code, Claude Desktop, and OpenCode.
+Client transport support varies — see [README.md](../README.md) for a per-client matrix covering Claude Code, Codex CLI, Gemini CLI, Cursor, VS Code with GitHub Copilot, GitHub Copilot CLI, OpenCode, and Windsurf.
 
 ## CLI Reference
 
@@ -49,7 +49,7 @@ For a command gallery with examples, see `docs/cli.md`.
 | `memory add`           | `--type`, `--category`, `--memory`, `--reason`                                                             | `remember`                             |
 | `memory remove <id>`   | —                                                                                                          | —                                      |
 
-All commands accept `--json` for raw JSON output. Errors go to stderr with exit code 1.
+Commands that list `--json` above support raw JSON output. Interactive setup commands such as `init` do not. Errors go to stderr with exit code 1.
 
 ```bash
 # Quick examples
@@ -282,24 +282,20 @@ Notes:
 
 ## Evaluation Harness
 
-Current public proof bundle: [`docs/benchmark.md`](../docs/benchmark.md) and [`docs/comparison-table.md`](../docs/comparison-table.md).
+Current public evidence: [`docs/benchmark.md`](../docs/benchmark.md) and [`docs/comparison-table.md`](../docs/comparison-table.md).
 
-Reproducible evaluation is shipped as a CLI entrypoint backed by shared scoring/reporting code.
+Reproducible evaluation is shipped as a CLI entrypoint backed by shared scoring and reporting code.
 
-- **Command:** `npm run eval -- <codebaseA> [codebaseB] --mode retrieval|discovery [--competitor-results <path>]` (builds first, then runs `scripts/run-eval.mjs`)
+- **Command:** `pnpm run eval -- <codebaseA> [codebaseB] --mode retrieval|discovery [--competitor-results <path>]` (builds first, then runs `scripts/run-eval.mjs`)
+- **Contributor requirement:** this repository command uses the pinned `pnpm@10.27.0`; end users do not need pnpm for the `npx` CLI.
 - **Shared implementation:** `src/eval/harness.ts`, `src/eval/discovery-harness.ts`, and `src/eval/types.ts`
-- **Frozen retrieval fixtures:**
-  - `tests/fixtures/eval-angular-spotify.json`
-  - `tests/fixtures/eval-controlled.json` + `tests/fixtures/codebases/eval-controlled/`
-- **Frozen discovery fixtures:**
-  - `tests/fixtures/discovery-angular-spotify.json`
-  - `tests/fixtures/discovery-excalidraw.json`
-  - `tests/fixtures/discovery-benchmark-protocol.json`
-- **Retrieval metrics:** Top-1 accuracy, Top-3 recall, spec contamination rate, and a gate pass/fail
+- **Retrieval fixtures:** `tests/fixtures/eval-angular-spotify.json` and `tests/fixtures/eval-controlled.json` with `tests/fixtures/codebases/eval-controlled/`
+- **Discovery fixtures:** `tests/fixtures/discovery-angular-spotify.json`, `tests/fixtures/discovery-excalidraw.json`, and `tests/fixtures/discovery-benchmark-protocol.json`
+- **Retrieval metrics:** Top-1 accuracy, Top-3 recall, spec contamination rate, and a pass/fail result for the configured retrieval check
 - **Discovery metrics:** usefulness score, payload bytes, estimated tokens, first relevant hit, and best-example usefulness
-- **Discovery gate:** discovery mode evaluates the frozen ship gate only when the full public suite and comparator metrics are available; missing comparator evidence is reported as pending, not silently treated as pass/fail
-- **Current checked-in gate truth:** `results/gate-evaluation.json` remains `pending_evidence` with `claimAllowed: false`; the raw-Claude baseline still lacks `averageFirstRelevantHit`, `codebase-memory-mcp` still fails the frozen usefulness comparisons, and the remaining named lanes are still `setup_failed`
-- **Limits:** discovery mode is discovery-only, uses current shipped surfaces only, and does not claim implementation quality; named competitor runs remain a documented hybrid/manual lane rather than a built-in automated benchmark
+- **Public benchmark families:** the current documentation keeps 100 corrected retrieval attempts, 300 repeated retrieval attempts, 30 full-agent pilot attempts, and 100 invalid-token replays separate across five local code-context tools
+- **Discovery limits:** discovery mode describes the shipped discovery surface and does not measure patch correctness or end-to-end task completion; named competitor runs remain a documented hybrid/manual lane rather than a built-in automated benchmark
+- **Evidence limits:** missing or failed setup and comparator runs remain visible in their source artifacts and are not treated as a pass
 
 ## Limitations
 

@@ -1,251 +1,133 @@
-# codebase-context
-
-## Map your team's conventions before your AI agent starts searching.
+# Codebase Context
 
 [![npm version](https://img.shields.io/npm/v/codebase-context)](https://www.npmjs.com/package/codebase-context) [![license](https://img.shields.io/npm/l/codebase-context)](./LICENSE) [![node](https://img.shields.io/node/v/codebase-context)](https://github.com/PatrickSys/codebase-context/blob/master/package.json)
 
-You're tired of AI agents writing code that "just works" but still misses how your team actually builds things. They search too broadly, pick generic examples, and spend tokens exploring before they understand the shape of the repo.
+## Your coding agent doesn't understand your codebase.
 
-`codebase-context` changes the first step. Start with a bounded conventions map that shows the architecture, dominant patterns, and strongest local examples. Then search for the exact file, symbol, or workflow you need.
+Coding agents can read files, but they still have to discover how your repository is organized, which patterns your team follows, and which examples are worth copying.
 
-Here's what codebase-context does:
+Codebase Context gives an agent a local view of that information through code search, team patterns, strong examples, and project memory. It runs as an MCP server - a local tool that your editor or command-line agent can call while it works - and keeps the index on your machine by default.
 
-**Starts with a bounded conventions map** - The first call shows architecture layers, active patterns, golden files, and next calls without dumping vendored repos, fixtures, generated output, or oversized entrypoint lists into the default surface.
+## Set up your AI client
 
-**Finds the right local example** - Search does not just return code. Each result comes back with pattern signals, file relationships, and quality indicators so the agent can move from the map to the most relevant local example instead of wandering through raw hits.
+Most clients can start Codebase Context directly with `npx`. Node.js 18 or newer is required. Choose the client you use:
 
-**Knows what is current** - Conventions are detected from your code and git history, not only from rules you wrote. The map distinguishes what is common from what is rising or declining, and points at the files that best represent the current direction.
+| Client                      | Shortest current setup                                                       |
+| --------------------------- | ---------------------------------------------------------------------------- |
+| Claude Code                 | `claude mcp add --scope project codebase-context -- npx -y codebase-context` |
+| Codex CLI                   | `codex mcp add codebase-context -- npx -y codebase-context`                  |
+| Gemini CLI                  | `gemini mcp add --scope project codebase-context npx -y codebase-context`    |
+| Cursor                      | Add `.cursor/mcp.json`                                                       |
+| VS Code with GitHub Copilot | Add `.vscode/mcp.json`                                                       |
+| GitHub Copilot CLI          | `copilot mcp add codebase-context -- npx -y codebase-context`                |
+| OpenCode                    | Add `opencode.json`                                                          |
+| Windsurf                    | Add `~/.codeium/windsurf/mcp_config.json`                                    |
 
-**Adds support signals when you need them** - Team memory and edit-readiness checks stay available, but as supporting context after the map and search have already narrowed the work.
+The [client setup guide](./docs/client-setup.md) has the exact commands and config for every client, plus what was checked locally and what still relies on official instructions.
 
-Map first, search second, local-first throughout. Your code never leaves your machine by default.
+The default connection is `stdio` (standard input/output): your client starts the server when it needs it. To share one long-running server between clients, start the optional local-only endpoint at `http://127.0.0.1:3100/mcp` with `npx -y codebase-context --http`.
 
-See the [current discovery benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) for the checked-in discovery-only proof. The gate is still `pending_evidence`, and `claimAllowed` remains `false`.
+## What your agent gets
 
-### What it looks like
+### Relevant code
 
-Real CLI output against `angular-spotify`, the repo used for the launch screenshots.
+`search_codebase` ranks files and symbols for the task instead of returning an unstructured dump. The agent can ask for a compact result first, then read the code it needs.
 
-**Lead signal: pattern drift and golden files**
+### Team patterns and examples
 
-![codebase-context patterns screenshot](https://raw.githubusercontent.com/PatrickSys/codebase-context/master/docs/assets/patterns.png)
+`get_team_patterns` shows the approaches used in the repository and points to representative files. Dedicated analyzers add framework-specific context for Angular, React, Next.js, and NestJS; the generic analyzer covers other stacks.
 
-This is the part most tools miss: what the team is doing now, what it is moving away from, and which files are the strongest examples to follow.
+### Project memory
 
-**Before editing: preflight and impact**
+`remember` stores a convention, decision, gotcha, or past failure for the project. `get_memory` retrieves relevant entries in later sessions, including when the agent or editor changes.
 
-![codebase-context search preflight screenshot](https://raw.githubusercontent.com/PatrickSys/codebase-context/master/docs/assets/search-query.png)
+## How it works
 
-When the agent searches with edit intent, it gets a compact decision card: confidence, whether it's safe to proceed, which patterns apply, the best example, and which files are likely to be affected.
+1. **Index locally.** Codebase Context scans the project, builds a keyword index, and creates local semantic embeddings - numeric representations used to match code by meaning as well as exact words.
+2. **Understand the repository.** The agent can request a compact codebase map with structure, patterns, and representative files.
+3. **Find the code for the task.** Search returns ranked files and symbols; the agent reads the selected files before editing.
 
-More CLI examples in [`docs/cli.md`](./docs/cli.md). Full walkthrough: [demo.md on GitHub](https://github.com/PatrickSys/codebase-context/blob/master/docs/demo.md).
-
-## Quick Start
-
-```bash
-claude mcp add codebase-context -- npx -y codebase-context
-```
-
-The server runs in two modes. Use stdio unless you need multiple clients connected at once:
-
-| Mode                | How it runs                                      | When to use                                |
-| ------------------- | ------------------------------------------------ | ------------------------------------------ |
-| **stdio** (default) | Process spawned by the client                    | One AI client talking to one or more repos |
-| **HTTP**            | Long-lived server at `http://127.0.0.1:3100/mcp` | Multiple clients sharing one server        |
-
-Client support at a glance:
-
-| Client            | stdio | HTTP                                         |
-| ----------------- | ----- | -------------------------------------------- |
-| Claude Code       | Yes   | No (stdio only)                              |
-| Claude Desktop    | Yes   | No                                           |
-| Cursor            | Yes   | Yes — `.cursor/mcp.json` with `type: "http"` |
-| Windsurf          | Yes   | Not yet                                      |
-| Codex             | Yes   | Yes — `--mcp-config` flag                    |
-| VS Code (Copilot) | Yes   | No                                           |
-| OpenCode          | Yes   | Not documented yet                           |
-
-Copy-pasteable templates: [`templates/mcp/stdio/.mcp.json`](./templates/mcp/stdio/.mcp.json) and [`templates/mcp/http/.mcp.json`](./templates/mcp/http/.mcp.json).
-
-Full per-client setup, HTTP server instructions, and local build testing: [`docs/client-setup.md`](./docs/client-setup.md).
-
-## First Use
-
-Get a conventions map of your codebase before exploring or editing:
+The same information is available from the terminal:
 
 ```bash
-# See your codebase conventions — architecture layers, patterns, golden files
+# Repository structure, patterns, and representative files
 npx -y codebase-context map
 
-# Then search for what you need
-npx -y codebase-context search --query "auth middleware"
-```
-
-Your AI agent uses the same map via the `codebase://context` MCP resource on first call.
-
-## Common First Commands
-
-Three commands to understand a repo before you edit it:
-
-```bash
-# What are the main conventions and best examples?
-npx -y codebase-context map
-
-# Then search for the local example you need
+# Ranked code search
 npx -y codebase-context search --query "auth middleware"
 
-# What patterns is the team actually using right now?
+# Current team patterns
 npx -y codebase-context patterns
 ```
 
-This is also what your AI agent consumes automatically via MCP tools; the CLI is the human-readable version of the same map-plus-search flow.
+One server can route across several repositories. If the AI client tells the server which repository folders are open (called workspace roots in MCP), routing is automatic. When the active project is ambiguous, the tool asks for a `project` path instead of guessing.
 
-## What it does
+## See it
 
-### The Search Tool (`search_codebase`)
+These are real CLI results from the open-source `angular-spotify` repository.
 
-One call returns ranked results with `file`, `summary`, `score`, compact type (`componentType:layer`), pattern trend signals, relationship hints, related team memories, a search quality assessment, and a preflight decision card when `intent="edit"`. The decision card shows `ready` (boolean), `nextAction` when not ready, `patterns` (do/avoid), `bestExample`, impact coverage (`"3/5 callers in results"`), and `whatWouldHelp`.
+**Patterns and representative files**
 
-Default output is lean — if the agent wants code, it calls `read_file`. Add `includeSnippets: true` for inline code with scope headers (e.g. `// AuthService.getToken()`).
+![Codebase Context showing repository patterns and representative files](https://raw.githubusercontent.com/PatrickSys/codebase-context/master/docs/assets/patterns.png)
 
-See [`docs/capabilities.md`](./docs/capabilities.md) for the full field reference.
+The map shows the patterns found in the project, how common they are, and files that demonstrate them.
 
-### Patterns & Conventions (`get_team_patterns`)
+**Search before an edit**
 
-Detects what your team actually does by analyzing the codebase: adoption percentages for DI, state management, testing, and library patterns; trend direction (Rising / Stable / Declining) from git recency; golden files ranked by modern pattern density; conflicts when two approaches both exceed 20%.
+![Codebase Context showing a ranked search and edit preflight](https://raw.githubusercontent.com/PatrickSys/codebase-context/master/docs/assets/search-query.png)
 
-### Team Memory (`remember` + `get_memory`)
+The search result shows ranked files, relevant project patterns, and what the agent should read before it changes code.
 
-Record a decision once. It surfaces automatically in search results and preflight cards from then on. Conventional commits (`refactor:`, `migrate:`, `fix:`, `revert:`) from the last 90 days auto-extract into memory during indexing — no setup required.
+More examples are available in the [CLI gallery](./docs/cli.md) and [walkthrough](https://github.com/PatrickSys/codebase-context/blob/master/docs/demo.md).
 
-Memory types: `convention`, `decision`, `gotcha`, `failure`. Confidence decay: conventions never decay, decisions 180-day half-life, gotchas/failures 90-day. Stale memories get flagged instead of blindly trusted.
+## Privacy
 
-## Tools
+Code and indexes stay on the machine with the default local embedding provider. Docker, a GPU, and an API key are not required.
 
-| Tool                           | What it does                                          |
-| ------------------------------ | ----------------------------------------------------- |
-| `search_codebase`              | Hybrid search + decision card when `intent="edit"`    |
-| `get_team_patterns`            | Pattern frequencies, golden files, conflict detection |
-| `get_symbol_references`        | Concrete references to a symbol (count + snippets)    |
-| `remember`                     | Record a convention, decision, gotcha, or failure     |
-| `get_memory`                   | Query team memory with confidence decay scoring       |
-| `get_codebase_metadata`        | Project structure, frameworks, dependencies           |
-| `get_style_guide`              | Style guide rules for the current project             |
-| `detect_circular_dependencies` | Import cycles between files                           |
-| `refresh_index`                | Full or incremental re-index + git memory extraction  |
-| `get_indexing_status`          | Progress and stats for the current index              |
+Cloud embeddings are optional. If you select a cloud provider, code chunks are sent to that provider to create the search index. The provider, model, project root, and local HTTP port can be changed through environment variables or the project config; see the [capabilities reference](./docs/capabilities.md).
 
-## Multi-project
+This is the privacy boundary of Codebase Context itself. Your AI client may send search results or file contents to the model provider configured in that client. Codebase Context does not control that connection. If you commit and push `.codebase-context/memory.json`, the recorded project memory also travels with the repository.
 
-One server, multiple repos. Three cases:
-
-| Case                                          | What happens                                        |
-| --------------------------------------------- | --------------------------------------------------- |
-| One project                                   | Routing is automatic                                |
-| Multiple projects, active project already set | Routes to the active project                        |
-| Multiple projects, ambiguous                  | Returns `selection_required` — retry with `project` |
-
-`project` accepts a project root path, file path, `file://` URI, or relative subproject path (e.g. `apps/dashboard`).
-
-```json
-{
-  "name": "search_codebase",
-  "arguments": {
-    "query": "auth interceptor",
-    "project": "apps/dashboard"
-  }
-}
-```
-
-If you get `selection_required`, retry with one of the paths from `availableProjects`. Full routing details and response shapes in [`docs/capabilities.md`](./docs/capabilities.md#project-routing).
-
-## Language Support
-
-10 languages with full symbol extraction via Tree-sitter: TypeScript, JavaScript, Python, Java, Kotlin, C, C++, C#, Go, Rust. 30+ languages with indexing and retrieval coverage, including PHP, Ruby, Swift, Scala, Shell, and config formats. Angular, React, Next.js, and NestJS have dedicated analyzers; everything else uses the Generic analyzer with AST-aligned chunking when a grammar is available.
-
-## Configuration
-
-| Variable                       | Default                           | Description                                                         |
-| ------------------------------ | --------------------------------- | ------------------------------------------------------------------- |
-| `EMBEDDING_PROVIDER`           | `transformers`                    | `openai` (fast, cloud) or `transformers` (local, private)           |
-| `OPENAI_API_KEY`               | —                                 | Required only if using `openai` provider                            |
-| `CODEBASE_ROOT`                | —                                 | Bootstrap root for CLI and single-project MCP clients               |
-| `CODEBASE_CONTEXT_DEBUG`       | —                                 | Set to `1` for verbose logging                                      |
-| `EMBEDDING_MODEL`              | `Xenova/bge-small-en-v1.5`        | Local embedding model override                                      |
-| `CODEBASE_CONTEXT_HTTP`        | —                                 | Set to `1` to start in HTTP mode (same as `--http` flag)            |
-| `CODEBASE_CONTEXT_PORT`        | `3100`                            | HTTP server port override (same as `--port`; ignored in stdio mode) |
-| `CODEBASE_CONTEXT_CONFIG_PATH` | `~/.codebase-context/config.json` | Override the server config file path                                |
-
-Large projects can override the default 5,000 searchable-chunk safety limit per project:
-
-```json
-{
-  "projects": [
-    {
-      "root": "/path/to/large-project",
-      "parsing": { "maxChunks": 25000 }
-    }
-  ]
-}
-```
-
-## Performance
-
-- **First indexing**: 2-5 minutes for ~30k files (embedding computation).
-- **Subsequent queries**: milliseconds from cache.
-- **Incremental updates**: `refresh_index` with `incrementalOnly: true` processes only changed files (SHA-256 manifest diffing).
-
-## File Structure
-
-```
-.codebase-context/
-  memory.json         # Team knowledge (should be persisted in git)
-  index-meta.json     # Index metadata and version (generated)
-  intelligence.json   # Pattern analysis (generated)
-  relationships.json  # File/symbol relationships (generated)
-  index.json          # Keyword index (generated)
-  index/              # Vector database (generated)
-```
-
-**Recommended `.gitignore`:**
+Generated indexes belong in `.gitignore`. Project memory can be kept in version control when the team wants to share it:
 
 ```gitignore
-# Codebase Context - ignore generated files, keep memory
 .codebase-context/*
 !.codebase-context/memory.json
 ```
 
-## What to add to your CLAUDE.md / AGENTS.md
+## Evidence
 
-Paste this into `.cursorrules`, `CLAUDE.md`, `AGENTS.md`, or wherever your AI reads project instructions:
+Codebase Context runs locally through the Model Context Protocol (MCP), with indexed code kept on your machine by default.
 
-```markdown
-## Codebase Context (MCP)
+Its ranked code search combines **Match words**, **Search by meaning**, and **Rank results** to give the agent ranked files, a best example, project patterns, relationships, and relevant memory before they edit.
 
-**Start of every task:** Call `get_memory` to load team conventions before writing any code.
+The [benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) covers more than 500 benchmark runs across five local code-context tools. It keeps four evidence families separate: 100 corrected retrieval attempts (99 completed, 1 failed), 300 repeated retrieval attempts (288 completed, 12 failed), a 30-attempt full-agent pilot (30 completed across two tasks), and 100 invalid-token replays (0 completed with tool use). The families answer different questions and are not combined into one score.
 
-**Before editing existing code:** Call `search_codebase` with `intent: "edit"`. If the preflight card says `ready: false`, read the listed files before touching anything.
+The retrieval results report expected-file retrieval and highest observed private process memory for the corrected retrieval family. The memory figure is not install size or steady-state idle memory. The full-agent pilot covers two frozen investigation tasks. In the selected PonyC example, the median of three gpt-5.4-mini-high runs was 653,348 input tokens for Raw search and 223,558 input tokens for Codebase Context*. This is observed agent behavior, not a universal or hard-call-controlled savings claim.
 
-**Before writing new code:** Call `get_team_patterns` to check how the team handles DI, state, testing, and library wrappers — don't introduce a new pattern if one already exists.
+The prompt requested at most 12 shell or tool calls, but the CLI did not hard-enforce that request. Cached input is included in input. The benchmark does not establish patch correctness or a universal improvement on coding tasks; its method and failures are documented so the measurements can be inspected rather than taken on trust.
 
-**When asked to "remember" or "record" something:** Call `remember` immediately, before doing anything else.
+\* The full token breakdown and limitations are in the [benchmark method](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md#paired-token-and-time-observation).
 
-**When adding imports that cross module boundaries:** Call `detect_circular_dependencies` with the relevant scope after adding the import.
-```
+## Limits
 
-These are the behaviors that make the most difference day-to-day. Copy, trim what doesn't apply to your stack, and add it once.
+- Local semantic indexing does more work than a plain text index, especially on a fresh checkout and CPU-only machine.
+- Retrieval measurements describe expected-file retrieval and private process memory, not patch correctness or end-to-end coding quality.
+- The paired token observation covers two frozen investigation tasks and records observed agent behavior; it is not a universal token or time guarantee.
+- Setup checks differ by client. The detailed guide distinguishes a written config, a config recognized by the client, a local connection, and instructions checked only against official docs.
+- Framework-specific analysis is deepest for Angular, React, Next.js, and NestJS. Other projects use the generic analyzer and the language parsers available for that stack.
+- The default searchable-chunk limit is 5,000 per project. Larger repositories can raise it in `.codebase-context/config.json`.
+- Automatic multi-project routing depends on the MCP client sharing workspace roots; otherwise the agent must provide a project path.
 
-## Links
+## Reference
 
-- [Benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) — current discovery suite results and gate truth
-- [Demo](https://github.com/PatrickSys/codebase-context/blob/master/docs/demo.md) — real CLI walkthrough
-- [Client Setup](./docs/client-setup.md) — per-client config, HTTP setup, local build testing
-- [Capabilities Reference](./docs/capabilities.md) — tool API, retrieval pipeline, decision card schema
-- [CLI Gallery](./docs/cli.md) — formatted command output examples
-- [Motivation](https://github.com/PatrickSys/codebase-context/blob/master/MOTIVATION.md) — research and design rationale
-- [Contributing](https://github.com/PatrickSys/codebase-context/blob/master/CONTRIBUTING.md) — dev setup and eval harness
-- [Changelog](https://github.com/PatrickSys/codebase-context/blob/master/CHANGELOG.md)
+- [Client setup](./docs/client-setup.md#client-setup) - commands, config, proof level, and client limits
+- [Capabilities](./docs/capabilities.md) - tools, response fields, routing, and configuration
+- [CLI](./docs/cli.md) - terminal commands and example output
+- [Benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) - method, measurements, and failures
+- [Demo](https://github.com/PatrickSys/codebase-context/blob/master/docs/demo.md) - a complete repository walkthrough
+- [Motivation](https://github.com/PatrickSys/codebase-context/blob/master/MOTIVATION.md) - the design problem and research background
+- [Contributing](https://github.com/PatrickSys/codebase-context/blob/master/CONTRIBUTING.md) - local development and evaluation commands
+- [Changelog](https://github.com/PatrickSys/codebase-context/blob/master/CHANGELOG.md) - release history
 
-## License
-
-Elastic-2.0
+Elastic-2.0. See [LICENSE](./LICENSE).

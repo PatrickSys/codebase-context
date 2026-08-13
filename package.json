@@ -1,7 +1,7 @@
 {
   "name": "codebase-context",
   "version": "2.3.0",
-  "description": "Bounded conventions map and local-pattern discovery for AI coding agents. Local-first MCP server with AST-backed hybrid search.",
+  "description": "Local code search, project conventions, patterns, and memory for AI coding agents. Runs through MCP and keeps indexed code on your machine by default.",
   "type": "module",
   "main": "./dist/lib.js",
   "types": "./dist/lib.d.ts",
@@ -52,8 +52,11 @@
     "README.md",
     "LICENSE",
     "docs/cli.md",
+    "docs/benchmark.md",
     "docs/capabilities.md",
     "docs/client-setup.md",
+    "docs/comparison-table.md",
+    "docs/demo.md",
     "templates"
   ],
   "packageManager": "pnpm@10.27.0",

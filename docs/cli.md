@@ -18,7 +18,7 @@
 # Run from a repo root, or set CODEBASE_ROOT explicitly:
 CODEBASE_ROOT=/path/to/repo npx -y codebase-context status
 
-# Every command supports --json (machine output). Human mode is default.
+# Commands that show --json in their help support machine output. Human mode is default.
 npx -y codebase-context patterns --json
 ```
 

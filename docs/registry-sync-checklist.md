@@ -1,45 +1,29 @@
 # Registry Sync Checklist
 
-Use this checklist before publishing any relaunch-facing metadata or registry copy.
-The purpose is to keep the public surface aligned with the current proof bundle.
+Use this checklist before changing repository or package metadata. The public wording should match the shipped product and the current evidence documents.
 
-## Required Artifacts
+## Metadata
 
-- `results/gate-evaluation.json` exists and still reports the current gate truth.
-- `results/comparator-evidence.json` exists and still records every failed lane honestly.
-- `docs/benchmark.md` matches the current gate numbers and limitations.
-- `docs/comparison-table.md` matches the current comparator statuses, including `CodeGraphContext`.
-- `docs/demo.md` uses real CLI output, not invented snippets.
+- Keep the package description exactly aligned with the shipped capability: `Local code search, project conventions, patterns, and memory for AI coding agents. Runs through MCP and keeps indexed code on your machine by default.`
+- Keep the candidate package version at `2.3.0` until a separately approved release is prepared.
+- Treat the v2.4 version and publish action as pending. Do not imply that npm or GitHub metadata has already changed.
+- Keep README product wording, the package description, and the client setup guide consistent about local-by-default operation, MCP, code search, patterns, and memory.
 
-## Public Surfaces To Sync
+## Evidence
 
-- `README.md`
-- `package.json`
-- `docs/capabilities.md`
-- `docs/client-setup.md`
-- `docs/cli.md`
-- npm package description and keywords derived from `package.json`
+- `docs/benchmark.md` must retain the four separate families: 100 corrected retrieval attempts, 300 repeated retrieval attempts, 30 full-agent pilot attempts, and 100 invalid-token replays.
+- The retrieval table must show completion and failure counts, expected-file retrieval, and highest observed private process memory for all five local code-context tools.
+- The paired token section must include both PonyC and fmt, full input, cached input, output, reasoning output, and task-time values, and the note that cached input is included in input.
+- The paired token section must state that the prompt requested at most 12 shell or tool calls, the CLI did not hard-enforce that request, and the result describes observed agent behavior rather than a universal or hard-call-controlled savings result.
+- The historical fresh isolated embedding-enabled index observation belongs in benchmark methodology and limits only. It must remain labeled as historical and must not be turned into a cross-tool speed claim.
+- `docs/comparison-table.md` must use the same retrieval values and completion counts as the benchmark document. Do not merge the separate evidence families into one score.
+- `docs/demo.md` must use sanitized repository-relative examples and link readers to the benchmark limitations when it refers to proof.
 
-## Required Truth Checks
+## Before A Release
 
-- If the gate is `pending_evidence`, say so explicitly.
-- If the raw-Claude baseline still has `averageFirstRelevantHit: null`, say the baseline remains `pending_evidence`.
-- If `codebase-memory-mcp` still reads comparator artifact `ok` but gate `failed`, say so explicitly.
-- If any comparator lane is `setup_failed`, say so explicitly.
-- Do not claim benchmark wins against `raw Claude Code`, `GrepAI`, `jCodeMunch`, `codebase-memory-mcp`, or `CodeGraphContext` without real metrics in `results/comparator-evidence.json`.
-- Do not claim implementation quality from this discovery benchmark.
-- Do not turn this discovery-only proof into relaunch-release, risky-edit, or patch-quality proof language.
-- Do not omit the current reranker fallback limitation if the proof run still shows `Protobuf parsing failed`.
+- Re-read the benchmark, comparison table, capabilities reference, README, package description, and demo together.
+- Confirm that failures and incomplete comparator evidence remain visible rather than being treated as successes.
+- Confirm that the public wording does not promise patch correctness, universal token or time savings, or a universal coding result.
+- Confirm that the v2.4 version, package publish, GitHub metadata, and deployment actions are still explicitly pending until separately approved.
 
-## Before Registry Or README Updates
-
-- Re-run the four proof commands from `docs/benchmark.md` if the evidence artifacts look stale.
-- Reconfirm that `results/gate-evaluation.json` still reports `claimAllowed: false` before writing relaunch copy.
-- Reconfirm that `results/gate-evaluation.json` still reports `suiteStatus: complete`.
-- Reconfirm that `CodeGraphContext` remains represented in the comparison table even if the lane still fails.
-
-## Release Stop Conditions
-
-- Stop if the proof docs drift from the JSON artifacts.
-- Stop if public copy implies a pass while the gate still says `pending_evidence`.
-- Stop if registry metadata still uses broader positioning than the proof bundle can support.
+Historical note: older discovery evidence remains part of repository history, but it is not mixed into the current five-tool retrieval summary.

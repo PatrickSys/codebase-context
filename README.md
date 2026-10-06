@@ -10,22 +10,51 @@ Codebase Context gives an agent a local view of that information through code se
 
 ## Set up your AI client
 
-Most clients can start Codebase Context directly with `npx`. Node.js 18 or newer is required. Choose the client you use:
+Choose your coding tool and run its command once. Use Node.js 22 or newer. These commands use published npm `2.2.0` and do not require a project folder in your configuration:
+
+```bash
+# Claude Code
+claude mcp add --scope user --transport stdio codebase-context -- npx -y codebase-context@2.2.0
+
+# Codex CLI
+codex mcp add codebase-context -- npx -y codebase-context@2.2.0
+
+# OpenCode 1.x (keep the quoted separator on Windows)
+opencode mcp add codebase-context '--' npx -y codebase-context@2.2.0
+```
+
+Start a new agent session in your project, then ask:
+
+> Use Codebase Context to find [feature] in this repository. Pass this repository's absolute path as project when checking get_indexing_status and searching. Wait for indexing if needed, read codebase://context, then search_codebase and open a returned source file. Show me the relevant files.
+
+Replace `[feature]` with something you want to find. The agent supplies the repository path in its tool calls, so the registration can serve different projects. Initial indexing may need a local model download. The October 6 isolated checks proved these client registrations and published-package project selection/search; they did not establish a full native agent investigation.
+
+For Codex Desktop, create or merge `.codex/config.toml` in the project you want to search:
+
+```toml
+[mcp_servers.codebase-context]
+command = "npx"
+args = ["-y", "codebase-context@2.2.0"]
+startup_timeout_sec = 120
+```
+
+Trust the project if asked, restart Codex, and start a new task there. Use the prompt above. Config placement alone does not establish successful first use; this no-folder recipe has not been accepted in a fresh native Desktop task.
+
+Other clients use their own setup commands:
 
 | Client                      | Shortest current setup                                                       |
 | --------------------------- | ---------------------------------------------------------------------------- |
-| Claude Code                 | `claude mcp add --scope project codebase-context -- npx -y codebase-context` |
-| Codex CLI                   | `codex mcp add codebase-context -- npx -y codebase-context`                  |
-| Gemini CLI                  | `gemini mcp add --scope project codebase-context npx -y codebase-context`    |
+| Gemini CLI                  | `gemini mcp add --scope user codebase-context npx -y codebase-context@2.2.0` |
 | Cursor                      | Add `.cursor/mcp.json`                                                       |
 | VS Code with GitHub Copilot | Add `.vscode/mcp.json`                                                       |
-| GitHub Copilot CLI          | `copilot mcp add codebase-context -- npx -y codebase-context`                |
-| OpenCode                    | Add `opencode.json`                                                          |
+| GitHub Copilot CLI          | `copilot mcp add codebase-context -- npx -y codebase-context@2.2.0` |
 | Windsurf                    | Add `~/.codeium/windsurf/mcp_config.json`                                    |
+
+Check an existing same-name entry before replacing it. To give the server a default folder, append that folder's absolute path to the `npx` arguments. The [client setup guide](./docs/client-setup.md) covers scopes, optional fixed-folder configuration, verification limits and the unreleased installer. Published `2.2.0`'s interactive `init` has registration bugs; use the commands above.
 
 The [client setup guide](./docs/client-setup.md) has the exact commands and config for every client, plus what was checked locally and what still relies on official instructions.
 
-The default connection is `stdio` (standard input/output): your client starts the server when it needs it. To share one long-running server between clients, start the optional local-only endpoint at `http://127.0.0.1:3100/mcp` with `npx -y codebase-context --http`.
+The default connection is `stdio` (standard input/output): your client starts the server when it needs it. HTTP is an advanced, client-dependent option; verify the setup guide and client support before relying on it.
 
 ## What your agent gets
 
@@ -35,7 +64,7 @@ The default connection is `stdio` (standard input/output): your client starts th
 
 ### Team patterns and examples
 
-`get_team_patterns` shows the approaches used in the repository and points to representative files. Dedicated analyzers add framework-specific context for Angular, React, Next.js, and NestJS; the generic analyzer covers other stacks.
+`get_team_patterns` shows the approaches used in the repository and points to representative files. Published `2.2.0` includes dedicated analyzers for Angular, React and Next.js, with a generic analyzer for other stacks. NestJS support belongs to the newer source candidate.
 
 ### Project memory
 
@@ -47,20 +76,23 @@ The default connection is `stdio` (standard input/output): your client starts th
 2. **Understand the repository.** The agent can request a compact codebase map with structure, patterns, and representative files.
 3. **Find the code for the task.** Search returns ranked files and symbols; the agent reads the selected files before editing.
 
-The same information is available from the terminal:
+The same information is available from the terminal. Run these commands from your project root. The first index can take a while because it scans the project and creates local embeddings; once it is ready, inspect the map and search for the code you need:
 
 ```bash
+# Build or refresh the local index
+npx -y codebase-context@2.2.0 reindex
+
 # Repository structure, patterns, and representative files
-npx -y codebase-context map
+npx -y codebase-context@2.2.0 map
 
 # Ranked code search
-npx -y codebase-context search --query "auth middleware"
+npx -y codebase-context@2.2.0 search --query "auth middleware"
 
 # Current team patterns
-npx -y codebase-context patterns
+npx -y codebase-context@2.2.0 patterns
 ```
 
-One server can route across several repositories. If the AI client tells the server which repository folders are open (called workspace roots in MCP), routing is automatic. When the active project is ambiguous, the tool asks for a `project` path instead of guessing.
+One stdio server can route across several repositories. Supply `project` in tool calls to select the intended repository; a successful selection becomes the default for later calls in that process. Some clients also announce workspace roots: one root can auto-select, while an ambiguous selection asks for a project instead of guessing. MCP deprecated Roots in its July 2026 revision, so explicit project selection is the documented default rather than a dependency on client discovery.
 
 ## See it
 
@@ -101,30 +133,28 @@ Codebase Context runs locally through the Model Context Protocol (MCP), with ind
 
 Its ranked code search combines **Match words**, **Search by meaning**, and **Rank results** to give the agent ranked files, a best example, project patterns, relationships, and relevant memory before they edit.
 
-The [benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) covers more than 500 benchmark runs across five local code-context tools. It keeps four evidence families separate: 100 corrected retrieval attempts (99 completed, 1 failed), 300 repeated retrieval attempts (288 completed, 12 failed), a 30-attempt full-agent pilot (30 completed across two tasks), and 100 invalid-token replays (0 completed with tool use). The families answer different questions and are not combined into one score.
+The [benchmark](./docs/benchmark.md) reports a corrected 100-attempt retrieval family across five local code-context tools: 99 completed attempts and 1 failed attempt. Codebase Context recovered 25.7% of expected gold files with 11.5% file precision in that fixed adapter run; jCodeMunch recovered 27.1% with 11.0% file precision. Raw-native is a deterministic lexical adapter here, not a full normal coding-agent baseline. These are retrieval observations, not a winner or a coding-quality claim. The [sanitized evidence extract](./results/benchmark-presentation-evidence.json) records the exact values and source hashes.
 
-The retrieval results report expected-file retrieval and highest observed private process memory for the corrected retrieval family. The memory figure is not install size or steady-state idle memory. The full-agent pilot covers two frozen investigation tasks. In the selected PonyC example, the median of three gpt-5.4-mini-high runs was 653,348 input tokens for Raw search and 223,558 input tokens for Codebase Context*. This is observed agent behavior, not a universal or hard-call-controlled savings claim.
+The same report retains a separate 300-attempt repeatability history, a 30-run two-task full-agent pilot, and a metered replay whose tool-use validity remains unresolved. A historical Codebase Context indexing observation with embeddings enabled took about 12 minutes 31 seconds, but it does not establish warm-use speed, query latency, install cost, or a cross-tool index-speed ranking. The report does not combine these families into a pooled score and does not establish patch correctness or end-to-end coding quality. Earlier public reports are preserved separately in the [benchmark archive](./docs/benchmark-prior-public-report.md).
 
-The prompt requested at most 12 shell or tool calls, but the CLI did not hard-enforce that request. Cached input is included in input. The benchmark does not establish patch correctness or a universal improvement on coding tasks; its method and failures are documented so the measurements can be inspected rather than taken on trust.
-
-\* The full token breakdown and limitations are in the [benchmark method](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md#paired-token-and-time-observation).
+The method and failures are documented so the measurements can be inspected with their limits.
 
 ## Limits
 
 - Local semantic indexing does more work than a plain text index, especially on a fresh checkout and CPU-only machine.
-- Retrieval measurements describe expected-file retrieval and private process memory, not patch correctness or end-to-end coding quality.
+- Retrieval measurements describe expected-file coverage, file precision, and reported `peakPrivateGb`, not patch correctness or end-to-end coding quality.
 - The paired token observation covers two frozen investigation tasks and records observed agent behavior; it is not a universal token or time guarantee.
 - Setup checks differ by client. The detailed guide distinguishes a written config, a config recognized by the client, a local connection, and instructions checked only against official docs.
-- Framework-specific analysis is deepest for Angular, React, Next.js, and NestJS. Other projects use the generic analyzer and the language parsers available for that stack.
+- Published `2.2.0` has dedicated Angular, React and Next.js analyzers; NestJS support is in the newer source candidate. Other projects use the generic analyzer and the language parsers available for that stack.
 - The default searchable-chunk limit is 5,000 per project. Larger repositories can raise it in `.codebase-context/config.json`.
-- Automatic multi-project routing depends on the MCP client sharing workspace roots; otherwise the agent must provide a project path.
+- The agent must identify its repository in tool calls when no default or unambiguous client root is available. Concurrent HTTP client isolation is not established by the stdio routing checks.
 
 ## Reference
 
 - [Client setup](./docs/client-setup.md#client-setup) - commands, config, proof level, and client limits
 - [Capabilities](./docs/capabilities.md) - tools, response fields, routing, and configuration
 - [CLI](./docs/cli.md) - terminal commands and example output
-- [Benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) - method, measurements, and failures
+- [Benchmark](./docs/benchmark.md) - method, measurements, and failures
 - [Demo](https://github.com/PatrickSys/codebase-context/blob/master/docs/demo.md) - a complete repository walkthrough
 - [Motivation](https://github.com/PatrickSys/codebase-context/blob/master/MOTIVATION.md) - the design problem and research background
 - [Contributing](https://github.com/PatrickSys/codebase-context/blob/master/CONTRIBUTING.md) - local development and evaluation commands

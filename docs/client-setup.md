@@ -1,8 +1,16 @@
 # Client Setup
 
-Codebase Context runs as a local MCP server: a tool your AI editor or command-line client can call while it works. In the normal `stdio` (standard input/output) setup, the client starts `npx -y codebase-context` when it needs the server.
+Codebase Context runs as a local MCP server: a tool your AI editor or command-line client can call while it works. Register it without a fixed folder, then let the agent supply its current repository through the `project` tool parameter. These examples use published npm `2.2.0`.
 
-The instructions below were checked on Windows on 2026-08-11. Each client section says exactly how far that check went:
+Use Node.js 22 or newer for these recipes. The package declares Node 18+, but native dependency requirements are narrower than that broad declaration; these checks do not establish Node 18.0 compatibility.
+
+The copyable registration commands target PowerShell or a POSIX terminal. Windows Command Prompt was not tested; OpenCode's quoted separator is shell-dependent.
+
+## Current published-package recipes (updated 2026-10-06)
+
+Claude Code, Codex CLI and OpenCode registration commands were checked again on October 6 without a project argument. The other clients retain their older config-shape evidence; no-folder native agent use is unverified for them. See the dated notes below.
+
+Each client section says how far its isolated Windows check went:
 
 | Status                         | What it means                                                                              |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |
@@ -13,31 +21,37 @@ The instructions below were checked on Windows on 2026-08-11. Each client sectio
 
 These checks cover setup and startup state. They do not measure how an agent handles a coding task.
 
+After registration, start a new agent session in your project and ask:
+
+> Use Codebase Context to find [feature] in this repository. Pass this repository's absolute path as project when checking get_indexing_status and searching. Wait for indexing if needed, read codebase://context, then search_codebase and open a returned source file. Show me the relevant files.
+
+The first index may take a while and download a local model. You can prepare it separately with `npx -y codebase-context@2.2.0 reindex` from the project folder. Index readiness, client connection and useful agent behavior are separate checks.
+
 ## Claude Code
 
-**Status:** Config written locally
+**Status:** Connected locally
 
-**Checked:** 2026-08-11 with Claude Code 2.1.226
+**Checked:** 2026-10-06 with Claude Code 2.1.291
 
-**Scope:** Choose user scope for all projects or project scope for one repository.
+**Scope:** User scope makes the registration available across projects. The agent selects the repository in tool calls.
 
 User setup:
 
 ```bash
-claude mcp add --scope user codebase-context -- npx -y codebase-context
+claude mcp add --scope user --transport stdio codebase-context -- npx -y codebase-context@2.2.0
 ```
 
-Project setup:
+Optional shared project setup:
 
 ```bash
-claude mcp add --scope project codebase-context -- npx -y codebase-context
+claude mcp add --scope project --transport stdio codebase-context -- npx -y codebase-context@2.2.0
 ```
 
-The project command writes `.mcp.json` with a `mcpServers` entry. Claude asks the user to approve project servers before loading them.
+`--scope project` writes shared `.mcp.json` and requires project-server approval. `--scope local` instead stores a private association for the current project in `~/.claude.json`; it does not write `.mcp.json`.
 
-**What was checked:** The project command wrote the expected stdio command and arguments, and `claude mcp get` found the entry pending approval.
+**What was checked:** With isolated user configuration, the no-folder user command wrote the expected stdio arguments and `claude mcp get` reported Connected.
 
-**Limit:** The user must approve a project-scoped server. Current Claude also supports HTTP, so the old stdio-only statement is stale.
+**Limit:** Connection proof does not establish an agent investigation. The optional shared-project variant follows the official scope contract; it was not exercised in this October check.
 
 **Official docs:** https://code.claude.com/docs/en/mcp
 
@@ -45,12 +59,12 @@ The project command writes `.mcp.json` with a `mcpServers` entry. Claude asks th
 
 **Status:** Config written locally
 
-**Checked:** 2026-08-11 with Codex CLI 0.147.0
+**Checked:** 2026-10-06 with Codex CLI 0.160.0
 
 **Scope:** The command writes user config. A trusted project can use a project `.codex/config.toml` instead.
 
 ```bash
-codex mcp add codebase-context -- npx -y codebase-context
+codex mcp add codebase-context -- npx -y codebase-context@2.2.0
 ```
 
 Equivalent project config:
@@ -58,14 +72,68 @@ Equivalent project config:
 ```toml
 [mcp_servers.codebase-context]
 command = "npx"
-args = ["-y", "codebase-context"]
+args = ["-y", "codebase-context@2.2.0"]
+startup_timeout_sec = 120
 ```
 
 **What was checked:** The command ran with an isolated `CODEX_HOME`, wrote `config.toml`, and `codex mcp get` returned the same command and arguments.
 
 **Limit:** The CLI command is user-scoped. A trusted project can instead use .codex/config.toml. The double dash is required.
 
-**Official docs:** https://developers.openai.com/codex/mcp/
+**Official docs:** [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli). The supported `startup_timeout_sec` option defaults to ten seconds; the project example allows 120 seconds for initial `npx` package preparation. This does not prove Desktop startup or guarantee completion of a cold download.
+
+## Codex Desktop: published 2.2.0
+
+Create or merge `.codex/config.toml` in the project you want to search. Preserve any existing settings:
+
+```toml
+[mcp_servers.codebase-context]
+command = "npx"
+args = ["-y", "codebase-context@2.2.0"]
+startup_timeout_sec = 120
+```
+
+Trust the project if asked, restart Codex and start a new task there. Use the first-use prompt above so the agent selects the current repository. The CLI command in the preceding section writes user-level config; this recipe uses a trusted project's config instead.
+
+**Verification boundary:** isolated Windows CLI and SDK/MCP checks on October 5 indexed a six-file fixture with published `2.2.0`, selected its project, retrieved context and found a source that the host could open. The exact `npx -y codebase-context@2.2.0 <project>` entrypoint also passed using a warmed isolated npm cache and prepared index. This does not establish a fully cold download or a fresh Codex Desktop agent session. The September Desktop session below used a packed candidate; keep it separate from published-package acceptance.
+
+On October 6 the exact published `npx` entrypoint was also tested without a folder, environment root or MCP roots, launched from an unrelated directory. Its first tool call returned `selection_required`; an explicit `project` call selected the prepared fixture, search found the expected symbol, context returned its map, and the runner host opened the returned source. A later call without `project` retained that selection. This is SDK/protocol and runner-host evidence with warmed caches and a pre-indexed fixture, not a native Desktop task.
+
+## Unreleased installer candidate
+
+The next release is expected to support one project-only command from the target project:
+
+The `init --client codex --yes` flow is an unreleased source candidate. Published npm `2.2.0` does not include these flags. Use the published configuration above rather than an `@latest` installer command; candidate verification uses an exact built or installed candidate.
+
+A successful `init --client codex --yes` writes the project-scoped `.codex/config.toml` and prepares the index for that root. If config writing or index preparation fails, setup is incomplete and Codex is not ready to use.
+
+For candidate verification before publication, build the source checkout and run its absolute `dist/index.js` path from the project you want to configure:
+
+```powershell
+# In the codebase-context source checkout
+npm run build
+
+# In the target project, using the built CLI path
+node C:\path\to\codebase-context\dist\index.js init --client codex --yes
+```
+
+Use `--root C:\path\to\project` when the command is run from elsewhere. Here, `root` means the project folder to configure and index. The candidate writes the project-scoped `<project>/.codex/config.toml`, preserves unrelated Codex settings, prepares the index for that folder, and does not write `AGENTS.md` or global client configuration. After a successful result, trust the project in Codex Desktop if prompted, restart or reopen Codex, start a new task in that project, and ask a small project question. A written config and ready index do not prove that Codex loaded or queried the server.
+
+Before release, the generated `npx` server command still resolves the published package unless the candidate is installed in the target project's `node_modules`. Our packaged test installs the candidate in a disposable project and checks its file hash. Running the built setup command alone does not prove that Codex will launch that same candidate.
+
+**Checked on 2026-09-15:** the packed candidate installed and indexed an isolated Windows project. A fresh Codex Desktop task then called the actual `search_codebase` MCP tool and located the requested chart component with its source file and lines. The normal Desktop task flow established project trust; no trust-file edits or replacement CLI/SDK search were used for that answer. This covers the small prepared project with shared caches, not a cold-machine install or the published npm package.
+
+## Optional fixed-folder setup and CLI preparation
+
+To set a default project before the first tool call, append its full path to the server arguments, for example `args = ["-y", "codebase-context@2.2.0", "C:/projects/my-app"]`. Use a quoted literal shell argument in registration commands. This makes the default fixed across repositories when the registration is user-scoped; explicit tool selection can still choose another allowed project.
+
+To prepare the index separately, run from the project folder:
+
+```powershell
+npx -y codebase-context@2.2.0 reindex
+```
+
+Do not use published `2.2.0`'s interactive `init` as the setup route. October 6 isolated checks found that it ignores `--help`, `--client` and `--yes`; its Claude/Codex registration executes `mcp` instead of the client executable, and its HTTP recipes require a separately started server. It can exit zero after registration fails. The unreleased installer above is a separate implementation.
 
 ## Gemini CLI
 
@@ -78,13 +146,13 @@ args = ["-y", "codebase-context"]
 User setup:
 
 ```bash
-gemini mcp add --scope user codebase-context npx -y codebase-context
+gemini mcp add --scope user codebase-context npx -y codebase-context@2.2.0
 ```
 
 Project setup:
 
 ```bash
-gemini mcp add --scope project codebase-context npx -y codebase-context
+gemini mcp add --scope project codebase-context npx -y codebase-context@2.2.0
 ```
 
 Gemini writes an `mcpServers` entry in its settings. Claude, Codex, and Copilot CLI use `--`; Gemini does not.
@@ -110,7 +178,7 @@ Create `.cursor/mcp.json`:
   "mcpServers": {
     "codebase-context": {
       "command": "npx",
-      "args": ["-y", "codebase-context"]
+      "args": ["-y", "codebase-context@2.2.0"]
     }
   }
 }
@@ -135,7 +203,7 @@ Checked config shape: `.cursor/mcp.json with mcpServers.codebase-context command
 Official user command:
 
 ```powershell
-code --add-mcp '{"name":"codebase-context","command":"npx","args":["-y","codebase-context"]}'
+code --add-mcp '{"name":"codebase-context","command":"npx","args":["-y","codebase-context@2.2.0"]}'
 ```
 
 Deterministic workspace config at `.vscode/mcp.json`:
@@ -145,7 +213,7 @@ Deterministic workspace config at `.vscode/mcp.json`:
   "servers": {
     "codebase-context": {
       "command": "npx",
-      "args": ["-y", "codebase-context"]
+      "args": ["-y", "codebase-context@2.2.0"]
     }
   }
 }
@@ -166,7 +234,7 @@ Deterministic workspace config at `.vscode/mcp.json`:
 **Scope:** User config.
 
 ```bash
-copilot mcp add codebase-context -- npx -y codebase-context
+copilot mcp add codebase-context -- npx -y codebase-context@2.2.0
 ```
 
 **What was checked:** The command ran with an isolated `--config-dir` and wrote the expected `mcp-config.json` command, arguments, and tool filter.
@@ -179,11 +247,19 @@ copilot mcp add codebase-context -- npx -y codebase-context
 
 **Status:** Connected locally
 
-**Checked:** 2026-08-11 with stable OpenCode 1.18.5
+**Checked:** 2026-10-06 with stable OpenCode 1.18.34
 
-**Scope:** Project.
+**Scope:** User registration by default.
 
-Create `opencode.json`:
+Run once:
+
+```bash
+opencode mcp add codebase-context '--' npx -y codebase-context@2.2.0
+```
+
+Keep the quoted `'--'`: the installed Windows PowerShell npm shim consumes an unquoted separator. The quoted form also works in POSIX shells.
+
+For a project-local alternative, merge this into `opencode.json`:
 
 ```json
 {
@@ -191,7 +267,7 @@ Create `opencode.json`:
   "mcp": {
     "codebase-context": {
       "type": "local",
-      "command": ["npx", "-y", "codebase-context"],
+      "command": ["npx", "-y", "codebase-context@2.2.0"],
       "enabled": true,
       "timeout": 120000
     }
@@ -203,7 +279,7 @@ Checked config shape: `opencode.json with a local command array and timeout 1200
 
 The longer timeout is intentional because the isolated cold start took about 38 seconds while `npx` prepared the package and server.
 
-**What was checked:** With home, config, data, cache, temporary, and workspace paths redirected to an isolated directory, `opencode mcp list` connected to exactly this server.
+**What was checked:** With home, config, data, cache, temporary and workspace paths redirected, the no-folder command wrote user configuration and `opencode mcp list` reported Connected. An August 11 check with OpenCode 1.18.5 also connected using the project config shape and an explicit folder; the no-folder project variant is not a new native acceptance check.
 
 **Limit:** Stable OpenCode 1.x and beta OpenCode 2 use different native config shapes. The stable V1 shape is the public default; do not mix schemas.
 
@@ -224,7 +300,7 @@ Create `~/.codeium/windsurf/mcp_config.json`:
   "mcpServers": {
     "codebase-context": {
       "command": "npx",
-      "args": ["-y", "codebase-context"]
+      "args": ["-y", "codebase-context@2.2.0"]
     }
   }
 }
@@ -238,40 +314,36 @@ Checked config shape: `~/.codeium/windsurf/mcp_config.json with mcpServers.codeb
 
 **Official docs:** https://docs.windsurf.com/windsurf/cascade/mcp
 
-## Optional shared HTTP server
+## Optional advanced HTTP server
 
-Use `stdio` for the simplest setup. HTTP is useful when several clients need to share one long-running process:
+Use `stdio` for the simplest setup. HTTP can let several clients share one long-running local process, but support depends on the client and this path is not part of the default setup proof:
 
 ```bash
-npx -y codebase-context --http
-npx -y codebase-context --http --port 4000
+npx -y codebase-context@2.2.0 --http
+npx -y codebase-context@2.2.0 --http --port 4000
 ```
 
-The default endpoint is `http://127.0.0.1:3100/mcp`. Copyable examples are available in [`templates/mcp/stdio/.mcp.json`](../templates/mcp/stdio/.mcp.json) and [`templates/mcp/http/.mcp.json`](../templates/mcp/http/.mcp.json).
+The documented default endpoint is `http://127.0.0.1:3100/mcp`. Config-shape templates are available in [`templates/mcp/stdio/.mcp.json`](../templates/mcp/stdio/.mcp.json) and [`templates/mcp/http/.mcp.json`](../templates/mcp/http/.mcp.json); pin the published package as in the recipes above. HTTP does not discover a client's project folder; the agent still has to select its repository.
+
+The [MCP July 28, 2026 HTTP revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) removed protocol sessions and the GET stream endpoint. This source checkout uses SDK 1.27.1 and the earlier protocol/session model. The stdio checks do not validate its concurrent HTTP project isolation or compatibility with the new revision. A protocol migration and host testing are separate from these setup recipes.
 
 Client support for HTTP differs. Follow that client's official docs and keep stdio as the fallback.
 
 ## Project routing contract
 
-Some MCP clients tell tools which repository folders are currently open. MCP calls those folders workspace roots. A roots-capable host is simply a client that sends that list.
+The documented default is agent-directed selection. Start the stdio server without a folder; call `get_indexing_status` with the current repository's absolute path as `project`, wait for readiness and pass the same `project` when searching. A successful selection becomes the default for later calls in that server process, including `codebase://context`. Select another project explicitly when changing repositories. This lets one registration serve multiple projects without changing client configuration.
 
-Automatic multi-project routing is evidence-backed only when the MCP host announces workspace roots. Treat that as the primary path.
+CBC deliberately does not index the server process's working directory when no project is configured. Without a configured folder, known root or explicit selection, tools return `selection_required`. They do not guess or index the user's home directory.
 
-If the host does not send roots, or still cannot tell which project is active, use one of these explicit fallbacks:
+Some clients also announce workspace roots. One valid root can auto-select; several roots with no active selection return `selection_required` and available projects. Explicit selectors must stay within announced roots. Relative monorepo paths require a known workspace context; use absolute repository paths for the portable first-use recipe.
 
-- start the server with one project path
-- set `CODEBASE_ROOT`
-- retry a tool call with `project`
+[MCP deprecated Roots on July 28, 2026](https://modelcontextprotocol.io/specification/2026-07-28/client/roots), recommending explicit directories/files in tool parameters, resource URIs or server configuration. CBC's older Roots support remains a compatibility aid rather than a required setup step.
 
-When several projects are available and none can be selected safely, the server returns `selection_required` instead of guessing.
+October 6 verification: 18 focused current-source routing tests passed, including ambiguous roots, explicit selection, subsequent calls and root changes. The exact published server also switched between two isolated prepared repositories A to B to A in one no-roots stdio process: search paths, context map and subsequent status calls followed each selection. The runner host opened the expected distinct sources. A native agent session across real repositories remains a validation step; stdio process-local selection does not establish concurrent HTTP isolation.
 
-Check these three flows:
+A follow-up recorded raw `search_codebase` calls containing only `query` and `mode`, with no `project`: they returned A, B and A after those explicit selections. The caller does not automatically add the full path; CBC routes omitted-project calls using its selected project. This state lasts for that stdio process. Select again after a server restart or when changing repositories.
 
-1. **Single project** - call `search_codebase` or `get_codebase_metadata`; routing is automatic.
-2. **Multiple projects on a roots-capable host** - open two repositories or a monorepo, then call `codebase://context`.
-3. **Ambiguous or no-roots selection** - start without a project path, call `search_codebase`, then retry with `project` set to a listed path.
-
-The `project` value can be a repository path, a file path, a `file://` URI, or a relative monorepo path such as `apps/dashboard`.
+A native Codex CLI controlled-fixture trial with an ordinary question supplied the correct absolute `project` without path instructions. Its MCP call was denied by the noninteractive run's `never` approval policy, so native retrieval and continuation did not pass. If a host refuses a tool call for approval, repeating the folder path will not resolve that permission issue; use the client's trust/approval flow. The test retained the denial and did not count fallback source/index reads as CBC acceptance.
 
 ## Test a local build
 

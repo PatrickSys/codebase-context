@@ -1,42 +1,39 @@
-# More than 500 benchmark runs across five local code-context tools
+# What our local code-context experiments show
 
-This report describes local evidence from five ways of giving an AI coding agent context: Raw search, Codebase Context, jCodeMunch, Repowise, and context-mode. The evidence is split into separate families because retrieval, repeated runs, full-agent observations, and an invalid replay do not answer the same question.
+This report describes local evidence from five ways of giving an AI coding agent context: Raw-native, Codebase Context, jCodeMunch, Repowise, and context-mode. The evidence is split into separate families because retrieval, repeated runs, full-agent observations, and a metered replay do not answer the same question. The families are not pooled into one score.
+
+The clearest current finding is narrow: in this fixed retrieval setup, Codebase Context recovered 25.7% of expected gold files at 11.5% file precision, while fresh indexing had material local cost. These measurements do not show better completed coding tasks.
 
 ## Evidence families
 
 | Evidence family | Attempts | Completed | Failed or otherwise excluded | What it answers |
 | --- | ---: | ---: | ---: | --- |
-| Corrected retrieval | 100 | 99 of 100 | 1 failed | Expected-file retrieval and highest observed private memory |
+| Corrected retrieval | 100 | 99 of 100 | 1 failed | Expected-file coverage, file precision, and reported `peakPrivateGb` |
 | Repeated retrieval | 300 | 288 of 300 | 12 failed | Repeatability, setup, and runtime history |
 | Full-agent pilot | 30 | 30 of 30 | 0 | Observed token and task-time results across two frozen tasks |
-| Invalid-token replay | 100 | 0 completed with tool use | 100 retained as discarded experiment history | Why those replay records are not scored |
+| Metered replay (excluded) | 100 | 100 counter records in historical summary | Tool-use validity unresolved | Why those replay records are not scored |
 
-There are 530 attempt records in total. The first two families contain 400 retrieval attempts. The full-agent pilot and the invalid-token replay remain separate from those retrieval measurements.
+The first two families contain 400 retrieval attempts. The full-agent pilot and the metered replay remain separate from those retrieval measurements.
 
 ## Retrieval results
 
-Expected-file retrieval means how often a tool returned the files that the frozen task expected, averaged within the corrected retrieval-only family. The table reports the completion status for that family beside the retrieval percentage and the highest observed private process memory. Private memory is not install size or steady-state idle memory.
+Expected-file coverage means expected gold files recovered divided by expected gold files, averaged within the corrected retrieval-only family. File precision means expected gold files recovered divided by all files returned. The table reports both alongside completion status and the reported `peakPrivateGb` telemetry field. The underlying unit of that field was not independently verified, so these values are not labelled as GiB or treated as install size.
 
-| Tool | Completed | Failed | Expected-file retrieval | Highest observed private process memory |
-| --- | ---: | ---: | ---: | ---: |
-| Raw search | 20/20 | 0 | 4.3% | 0.06 GiB |
-| Codebase Context | 20/20 | 0 | 25.7% | 2.90 GiB |
-| jCodeMunch | 20/20 | 0 | 27.1% | 0.33 GiB |
-| Repowise | 19/20 | 1 | 20.1% (failed run = 0) | 4.82 GiB |
-| context-mode | 20/20 | 0 | 16.8% | 0.15 GiB |
+| Tool | Completed | Failed | Expected-file coverage | File precision | Reported `peakPrivateGb` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Raw search | 20/20 | 0 | 4.3% | 4.0% | 0.06 |
+| Codebase Context | 20/20 | 0 | 25.7% | 11.5% | 2.90 |
+| jCodeMunch | 20/20 | 0 | 27.1% | 11.0% | 0.33 |
+| Repowise | 19/20 | 1 | 20.1% (failed run = 0) | 12.0% | 4.82 |
+| context-mode | 20/20 | 0 | 16.8% | 11.7% | 0.15 |
 
-The corrected retrieval family therefore includes 99 completed attempts and 1 failed attempt. Repowise is the only tool with a failed attempt in this table. Its 20.1% is failure-inclusive: the failed attempt is counted as zero. These values describe file retrieval, not a single score for coding work.
+The corrected retrieval family therefore includes 99 completed attempts and 1 failed attempt. Repowise is the only tool with a failed attempt in this table. Its 20.1% is failure-inclusive: the failed attempt is counted as zero. Raw search is a deterministic lexical adapter in this protocol, not a full normal coding-agent baseline. These values describe file retrieval and returned-file precision, not a coding score. The [sanitized evidence extract](../results/benchmark-presentation-evidence.json) records the exact values and source hashes.
 
 ## Paired token and time observation
 
-The full-agent pilot used `gpt-5.4-mini-high`, with three runs per tool and task. It covers one frozen investigation task for each of two open-source codebases. PonyC is the selected first-read example; fmt is included as the second task so the benchmark does not present the first example as the whole pilot.
+The full-agent pilot used `gpt-5.4-mini-high`, with three runs per tool and task. It covers one frozen investigation task for each of two open-source codebases. The two tasks are PonyC and fmt. The paired tables compare the raw-native agent lane with Codebase Context; all five lanes remain available in the evidence extract.
 
 ### PonyC
-
-The first-read labels are:
-
-- Raw search: 653,348 input tokens
-- Codebase Context: 223,558 input tokens*
 
 | Tool | Input tokens | Cached input tokens | Output tokens | Reasoning output tokens | Task time |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -50,19 +47,19 @@ The first-read labels are:
 | Raw search | 290,186 | 272,384 | 7,567 | 4,024 | 142,002 ms |
 | Codebase Context | 247,868 | 206,848 | 7,930 | 4,784 | 143,643 ms |
 
-All values above are medians across three `gpt-5.4-mini-high` runs for the named task and tool. Cached input is included in input and must not be added to input again. The asterisk marks the selected PonyC example; it is an observed result for one frozen investigation task, not a promise about every repository or task.
+All values above are medians across three `gpt-5.4-mini-high` runs for the named task and tool. Cached input is included in input and must not be added to input again. Each column is aggregated independently. Codebase Context used fewer input tokens in both examples, but its median task time was slightly longer on fmt. This does not establish better answers or patches.
 
 The prompt requested at most 12 shell or tool calls. The CLI did not hard-enforce that request. The result describes observed agent behavior, not universal or hard-call-controlled savings.
 
 ## What can be reproduced from the public repository
 
-The repository snapshot at commit `a8e354e` contains the [benchmark script](https://github.com/PatrickSys/codebase-context/blob/a8e354e23826df3edbf4ae4dd50d6c494559d7f9/scripts/contextbench-runner.mjs), [benchmark rules](https://github.com/PatrickSys/codebase-context/blob/a8e354e23826df3edbf4ae4dd50d6c494559d7f9/tests/fixtures/contextbench-benchmark-protocol.json), and [20 test tasks](https://github.com/PatrickSys/codebase-context/blob/a8e354e23826df3edbf4ae4dd50d6c494559d7f9/tests/fixtures/contextbench-task-manifest.json). You can validate those checked-in files with:
+The public repository snapshot at commit `cc54fb5` contains the [benchmark script](https://github.com/PatrickSys/codebase-context/blob/cc54fb5aee50ec177402e459b23be0fe8da7836e/scripts/contextbench-runner.mjs), [benchmark rules](https://github.com/PatrickSys/codebase-context/blob/cc54fb5aee50ec177402e459b23be0fe8da7836e/tests/fixtures/contextbench-benchmark-protocol.json), and [20-task manifest](https://github.com/PatrickSys/codebase-context/blob/cc54fb5aee50ec177402e459b23be0fe8da7836e/tests/fixtures/contextbench-task-manifest.json). Those links were reachable on October 5, 2026; earlier local-commit links were not. You can validate the checked-in fixtures with:
 
 ```bash
 node scripts/contextbench-runner.mjs --validate-fixtures
 ```
 
-They show the current test structure and task format. They are not a byte-for-byte copy of every file used by the measured sessions; all three file hashes differ from the later 30-session pilot. The exact machine-specific raw run directories behind the 100-attempt retrieval table, the 300-attempt repeatability history, and the 30-session agent pilot are not checked into the public repository, so this checkout cannot regenerate the published tables with one command.
+They show the test structure and task format. They are not a byte-for-byte copy of every file used by the measured sessions; all three file hashes differ from the later 30-session pilot. The manifest names tasks and base commits but does not contain their full problem statements or gold-context values. The exact machine-specific raw run directories behind the 100-attempt retrieval table, the 300-attempt repeatability history, and the 30-session agent pilot are not checked into the public repository, so this checkout cannot regenerate the reported tables with one command. The [original schema-2 retrieval summary](../results/contextbench-engineering-note-summary.json) is preserved from local commit `18e0a43a90fe67e9df0d728b2134e9d430469883`; the [sanitized evidence extract](../results/benchmark-presentation-evidence.json) preserves the exact values and hashes used for this presentation. Fixture validation checks fixture consistency, not the reported measurements.
 
 Local session artifacts retained outside this public checkout record Windows x64 with 16 logical CPUs, about 24 GiB of RAM, Node.js 24.14.1, Claude Code 2.1.173, and `gpt-5.4-mini-high` for the later agent pilot. Readers cannot independently inspect those environment files from this checkout. Exact version pins for all five tools in the retrieval families were not captured consistently enough to publish a trustworthy version matrix.
 
@@ -70,7 +67,7 @@ This makes the public evidence partially reproducible: the method and current fi
 
 ## Method and limits
 
-The retrieval percentages and memory figures come from the corrected retrieval-only family. The repeated retrieval family is reported as completion and repeatability history rather than merged into that table. The full-agent pilot reports input, cached input, output, reasoning output, and task time for two frozen investigation tasks. The invalid-token replay is retained as history only because it completed with no tool use.
+The retrieval percentages, precision values, and reported `peakPrivateGb` fields come from the corrected retrieval-only family. The repeated retrieval family is reported as completion and repeatability history rather than merged into that table. The full-agent pilot reports input, cached input, output, reasoning output, and task time for two frozen investigation tasks. The metered replay is retained as history only and excluded from effectiveness or token-saving claims while tool-use validity is unresolved.
 
 A historical fresh isolated Codebase Context indexing observation with embeddings enabled used the Transformers provider and `Xenova/bge-small-en-v1.5`. Its median was about 12 minutes 31 seconds. This is a historical observation in methodology and limits, not a normal-use estimate or a cross-tool speed ranking.
 
@@ -78,6 +75,6 @@ That index observation does not describe normal warm use, incremental indexing, 
 
 The benchmark does not measure patch correctness, end-to-end task completion, or a universal token or time result. It also does not combine the four evidence families into a pooled score. Setup and run failures remain part of the record so that incomplete attempts are visible.
 
-Historical note: an older discovery-only report and its comparator statuses remain in repository history. They are not folded into this current four-family summary.
+Historical note: the [earlier public report archive](./benchmark-prior-public-report.md) contains a one-task official pilot and a separate 24-task discovery report. Those records and their comparator statuses remain separate, are not folded into this current four-family summary, and retain their claim gates.
 
 See the [comparison table](./comparison-table.md) for the retrieval family in a compact form. The repository walkthrough is in the [demo](./demo.md).

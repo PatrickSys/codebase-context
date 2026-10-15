@@ -96,7 +96,7 @@ describe('persisted embedding mode', () => {
     await expect(resolveSkipEmbedding(rootPath, false)).resolves.toBe(false);
   });
 
-  it.each([1, 2, 3])(
+  it.each([1, 2, 3, 4])(
     'preserves a format-%i recorded semantic or model-free mode when no choice is supplied',
     async (formatVersion) => {
       rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-mode-existing-'));
@@ -331,7 +331,7 @@ describe('persisted embedding mode', () => {
     }
   }, 60000);
 
-  it.each([1, 2, 3])(
+  it.each([1, 2, 3, 4])(
     'rebuilds an otherwise consistent format-%i index on an unchanged incremental pass',
     async (formatVersion) => {
       rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-format-recovery-'));
@@ -347,14 +347,14 @@ describe('persisted embedding mode', () => {
       const stats = await new CodebaseIndexer({ rootPath, incrementalOnly: true }).index();
       expect(stats.errors).toEqual([]);
       const rebuilt = JSON.parse(await fs.readFile(metaPath, 'utf8')) as IndexMeta;
-      expect(rebuilt.formatVersion).toBe(4);
+      expect(rebuilt.formatVersion).toBe(5);
       expect(rebuilt.buildId).not.toBe(oldMeta.buildId);
       expect(rebuilt.artifacts.vectorDb.embeddingEnabled).toBe(false);
     },
     60000
   );
 
-  it.each([1, 2, 3])(
+  it.each([1, 2, 3, 4])(
     'preserves a format-%i successful index when semantic migration opt-in cannot initialize',
     async (formatVersion) => {
       rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-format-atomic-'));

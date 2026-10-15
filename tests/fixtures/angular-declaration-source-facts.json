@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "purpose": "Frozen source-fact regression controls for Angular declaration representation. Not search queries, relevance gold, ranking, performance, native-agent, or product acceptance.",
+  "contract": {
+    "coordinates": "LF-normalized source, 1-based inclusive lines, 0-based half-open UTF-16 indices. declaration is exact source text. Owners are static lexical declarations, never call/type/comment/string/re-export mentions.",
+    "successfulASTPath": [
+      "Every listed declaration has its exact ownerChain, name, source text and line span in one independent raw source chunk before and after indexer merge.",
+      "Persisted symbolName/componentName must identify the leaf declaration; specialized class identity must not overwrite the method name.",
+      "With includeScopePrefix:false, each chunk is an exact contiguous source fragment. In source order fragments do not overlap and preserve every non-whitespace source character exactly once; filler covers imports, decorators, surrounding helpers, and trailing code.",
+      "Preserve current Angular AnalysisResult components/imports/exports/dependencies/metadata and specialized decorator/lifecycle/input/output facts. No whole-class source chunk may duplicate method bodies.",
+      "File-level framework/layer/state/dependencies remain file-level facts. Component type, lifecycle, decorator tags, injected services and class-only metadata apply only to their actual containing decorated class, not nearby padded source or unrelated helpers.",
+      "Class complexity may remain a class fact; never relabel whole-class complexity as method complexity."
+    ],
+    "fallback": "On missing grammar, null extraction, extractor exception, AST chunker exception, or file ceilings, return current createChunksFromCode output using the same Angular components and file metadata. Compare output modulo generated UUIDs; do not claim method AST facts in fallback. Malformed source remains usable without throwing.",
+    "merge": "Real CodebaseIndexer with skipEmbedding:true and normal registry selection must persist every successful-path method independently without metadata.merged:true. Retain raw source fragments and root-relative file paths.",
+    "indexFormat": {
+      "target": 5,
+      "legacyVersions": [1, 2, 3, 4],
+      "requirement": "Root-owned migration tests must rebuild legacy representation under recorded embedding mode, including legacy version 4, and preserve the prior index/manifest if migration fails."
+    },
+    "limits": "Passing these synthetic source facts establishes representation only. Existing retrieval, performance, native-use, and product gates retain their current outcomes."
+  },
+  "cases": [
+    {
+      "id": "matched-generic-r02",
+      "filePath": "plain.ts",
+      "source": "export class PlainLedger {\n  normalizeToken(input: string): string {\n    return input.trim().toLowerCase();\n  }\n\n  buildReceipt(token: string): string {\n    return `receipt:${token}`;\n  }\n}\n\nexport class SiblingLedger {\n  normalizeToken(input: string): string {\n    return input.trim().toLowerCase();\n  }\n}",
+      "declarations": [
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["PlainLedger", "normalizeToken"],
+          "kind": "method",
+          "startLine": 2,
+          "endLine": 4,
+          "startIndex": 29,
+          "endIndex": 111,
+          "declaration": "normalizeToken(input: string): string {\n    return input.trim().toLowerCase();\n  }"
+        },
+        {
+          "name": "buildReceipt",
+          "ownerChain": ["PlainLedger", "buildReceipt"],
+          "kind": "method",
+          "startLine": 6,
+          "endLine": 8,
+          "startIndex": 115,
+          "endIndex": 187,
+          "declaration": "buildReceipt(token: string): string {\n    return `receipt:${token}`;\n  }"
+        },
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["SiblingLedger", "normalizeToken"],
+          "kind": "method",
+          "startLine": 12,
+          "endLine": 14,
+          "startIndex": 222,
+          "endIndex": 304,
+          "declaration": "normalizeToken(input: string): string {\n    return input.trim().toLowerCase();\n  }"
+        }
+      ],
+      "expectedAnalyzer": "generic",
+      "origin": "r02 plain.ts source copied; existing private diagnostic remains unchanged"
+    },
+    {
+      "id": "matched-angular-r02",
+      "filePath": "decorated.ts",
+      "source": "import { Component } from '@angular/core';\n\n@Component({ selector: 'app-ledger', template: '' })\nexport class DecoratedLedger {\n  normalizeToken(input: string): string {\n    return input.trim().toLowerCase();\n  }\n\n  buildReceipt(token: string): string {\n    return `receipt:${token}`;\n  }\n}",
+      "declarations": [
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["DecoratedLedger", "normalizeToken"],
+          "kind": "method",
+          "startLine": 5,
+          "endLine": 7,
+          "startIndex": 130,
+          "endIndex": 212,
+          "declaration": "normalizeToken(input: string): string {\n    return input.trim().toLowerCase();\n  }"
+        },
+        {
+          "name": "buildReceipt",
+          "ownerChain": ["DecoratedLedger", "buildReceipt"],
+          "kind": "method",
+          "startLine": 9,
+          "endLine": 11,
+          "startIndex": 216,
+          "endIndex": 288,
+          "declaration": "buildReceipt(token: string): string {\n    return `receipt:${token}`;\n  }"
+        }
+      ],
+      "expectedAnalyzer": "angular",
+      "origin": "r02 decorated.ts source copied; existing private diagnostic remains unchanged",
+      "components": [
+        {
+          "name": "DecoratedLedger",
+          "componentType": "component",
+          "selector": "app-ledger"
+        }
+      ]
+    },
+    {
+      "id": "decorated-siblings-and-unrelated-helpers",
+      "filePath": "mixed.ts",
+      "source": "import { Component, Injectable } from '@angular/core';\n@Component({ selector: 'app-primary', template: '' })\nexport class PrimaryLedger {\n  normalizeToken(input: string) { return `primary:${input}`; }\n}\n@Injectable({ providedIn: 'root' })\nexport class SecondaryLedger {\n  normalizeToken(input: string) { return `secondary:${input}`; }\n}\nexport class PlainHelper {\n  normalizeToken(input: string) { return `helper:${input}`; }\n}\nexport function buildReceipt(token: string) { return `top:${token}`; }\n",
+      "declarations": [
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["PrimaryLedger", "normalizeToken"],
+          "kind": "method",
+          "startLine": 4,
+          "endLine": 4,
+          "startIndex": 140,
+          "endIndex": 200,
+          "declaration": "normalizeToken(input: string) { return `primary:${input}`; }"
+        },
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["SecondaryLedger", "normalizeToken"],
+          "kind": "method",
+          "startLine": 8,
+          "endLine": 8,
+          "startIndex": 272,
+          "endIndex": 334,
+          "declaration": "normalizeToken(input: string) { return `secondary:${input}`; }"
+        },
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["PlainHelper", "normalizeToken"],
+          "kind": "method",
+          "startLine": 11,
+          "endLine": 11,
+          "startIndex": 366,
+          "endIndex": 425,
+          "declaration": "normalizeToken(input: string) { return `helper:${input}`; }"
+        },
+        {
+          "name": "buildReceipt",
+          "ownerChain": ["buildReceipt"],
+          "kind": "function",
+          "startLine": 13,
+          "endLine": 13,
+          "startIndex": 428,
+          "endIndex": 498,
+          "declaration": "export function buildReceipt(token: string) { return `top:${token}`; }"
+        }
+      ],
+      "expectedAnalyzer": "angular",
+      "components": [
+        {
+          "name": "PrimaryLedger",
+          "componentType": "component",
+          "selector": "app-primary",
+          "requiredTags": ["component"]
+        },
+        {
+          "name": "SecondaryLedger",
+          "componentType": "service",
+          "providedIn": "root",
+          "requiredTags": ["injectable"]
+        }
+      ],
+      "noSpecializedClassMetadataFor": [["PlainHelper"], ["buildReceipt"]],
+      "isolatedBodyMarkers": ["primary:", "secondary:", "helper:", "top:"]
+    },
+    {
+      "id": "specialized-class-preservation",
+      "filePath": "rich.ts",
+      "source": "import { Component, Input, Output, EventEmitter, input, signal } from '@angular/core';\n@Component({ selector: 'app-rich', template: '', standalone: true })\nexport class RichLedger {\n  @Input() label: string = '';\n  @Output() changed = new EventEmitter<string>();\n  token = input('');\n  count = signal(0);\n  constructor(api: ReceiptApi) {}\n  ngOnInit() { this.normalizeToken('init'); }\n  normalizeToken(input: string) { return input.trim(); }\n  async buildReceipt(token: string) { return `async:${token}`; }\n}\n",
+      "declarations": [
+        {
+          "name": "ngOnInit",
+          "ownerChain": ["RichLedger", "ngOnInit"],
+          "kind": "method",
+          "startLine": 9,
+          "endLine": 9,
+          "startIndex": 341,
+          "endIndex": 384,
+          "declaration": "ngOnInit() { this.normalizeToken('init'); }"
+        },
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["RichLedger", "normalizeToken"],
+          "kind": "method",
+          "startLine": 10,
+          "endLine": 10,
+          "startIndex": 387,
+          "endIndex": 441,
+          "declaration": "normalizeToken(input: string) { return input.trim(); }"
+        },
+        {
+          "name": "buildReceipt",
+          "ownerChain": ["RichLedger", "buildReceipt"],
+          "kind": "method",
+          "startLine": 11,
+          "endLine": 11,
+          "startIndex": 444,
+          "endIndex": 506,
+          "declaration": "async buildReceipt(token: string) { return `async:${token}`; }"
+        }
+      ],
+      "expectedAnalyzer": "angular",
+      "components": [
+        {
+          "name": "RichLedger",
+          "componentType": "component",
+          "selector": "app-rich",
+          "isStandalone": true,
+          "lifecycle": ["ngOnInit"],
+          "inputs": ["label", "token"],
+          "dependencies": ["ReceiptApi"],
+          "requiredTags": ["component", "ngoninit", "signals", "presentation", "angular"],
+          "outputs": ["changed"]
+        }
+      ],
+      "fileMetadata": {
+        "layer": "presentation",
+        "statePattern": "signals",
+        "usesSignals": true,
+        "usesRxJS": false
+      },
+      "fileDependencies": ["@angular"]
+    },
+    {
+      "id": "same-line-owners-unicode-offsets",
+      "filePath": "same-line.ts",
+      "source": "import { Component } from '@angular/core';\n// Unicode before declarations: café 🧾\n@Component({ selector: 'app-inline', template: '' }) export class InlineLedger { normalizeToken(input: string) { return input.trim(); } buildReceipt(token: string) { return `inline:${token}`; } } export class AdjacentHelper { normalizeToken(input: string) { return input.toUpperCase(); } }\n",
+      "declarations": [
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["InlineLedger", "normalizeToken"],
+          "kind": "method",
+          "startLine": 3,
+          "endLine": 3,
+          "startIndex": 164,
+          "endIndex": 218,
+          "declaration": "normalizeToken(input: string) { return input.trim(); }"
+        },
+        {
+          "name": "buildReceipt",
+          "ownerChain": ["InlineLedger", "buildReceipt"],
+          "kind": "method",
+          "startLine": 3,
+          "endLine": 3,
+          "startIndex": 219,
+          "endIndex": 276,
+          "declaration": "buildReceipt(token: string) { return `inline:${token}`; }"
+        },
+        {
+          "name": "normalizeToken",
+          "ownerChain": ["AdjacentHelper", "normalizeToken"],
+          "kind": "method",
+          "startLine": 3,
+          "endLine": 3,
+          "startIndex": 309,
+          "endIndex": 370,
+          "declaration": "normalizeToken(input: string) { return input.toUpperCase(); }"
+        }
+      ],
+      "expectedAnalyzer": "angular",
+      "components": [
+        {
+          "name": "InlineLedger",
+          "componentType": "component",
+          "selector": "app-inline"
+        }
+      ],
+      "noSpecializedClassMetadataFor": [["AdjacentHelper"]]
+    },
+    {
+      "id": "angular-reference-only-negatives",
+      "filePath": "references.ts",
+      "source": "import { Component } from '@angular/core';\nimport { PlainLedger } from './plain.js';\nexport { PlainLedger as LedgerAlias } from './plain.js';\ntype Normalizer = PlainLedger['normalizeToken'];\nconst ledger: PlainLedger = new PlainLedger();\nconst result = ledger.normalizeToken('sample');\nconst typed: typeof ledger.normalizeToken = ledger.normalizeToken;\n// normalizeToken and buildReceipt are mentions, not declarations.\nconst note = 'normalizeToken buildReceipt';\n@Component({ selector: 'app-references', template: '' })\nexport class ReferenceHost {\n  run() { return ledger.normalizeToken(note); }\n}\n",
+      "declarations": [
+        {
+          "name": "run",
+          "ownerChain": ["ReferenceHost", "run"],
+          "kind": "method",
+          "startLine": 12,
+          "endLine": 12,
+          "startIndex": 552,
+          "endIndex": 597,
+          "declaration": "run() { return ledger.normalizeToken(note); }"
+        }
+      ],
+      "expectedAnalyzer": "angular",
+      "forbiddenDeclarationNames": ["normalizeToken", "buildReceipt", "PlainLedger", "LedgerAlias"],
+      "negativeKinds": [
+        "import",
+        "type-position",
+        "re-export-alias",
+        "method-call",
+        "comment",
+        "string"
+      ],
+      "components": [
+        {
+          "name": "ReferenceHost",
+          "componentType": "component",
+          "selector": "app-references"
+        }
+      ]
+    },
+    {
+      "id": "malformed-typescript-fallback",
+      "filePath": "broken.ts",
+      "source": "import { Component } from '@angular/core';\n@Component({ selector: 'app-broken', template: '' })\nexport class BrokenLedger {\n  normalizeToken(input: string) {\n    return input.trim(\n",
+      "expectedAnalyzer": "generic",
+      "directAngularAnalysis": {
+        "mustNotThrow": true,
+        "mustProduceSourceChunks": true,
+        "forbiddenMethodDeclarationNames": ["normalizeToken"],
+        "astAligned": false
+      }
+    }
+  ],
+  "fallbackControls": [
+    {
+      "id": "parser-unavailable",
+      "baseCase": "specialized-class-preservation",
+      "fault": "extractTreeSitterSymbols returns null",
+      "expected": "legacy Angular chunks and semantic result, no AST declaration claim"
+    },
+    {
+      "id": "parser-throws",
+      "baseCase": "specialized-class-preservation",
+      "fault": "extractTreeSitterSymbols throws Error",
+      "expected": "legacy Angular chunks and semantic result, no AST declaration claim"
+    },
+    {
+      "id": "parser-empty",
+      "baseCase": "specialized-class-preservation",
+      "fault": "extractTreeSitterSymbols returns zero symbols",
+      "expected": "legacy Angular chunks and semantic result, no AST declaration claim"
+    },
+    {
+      "id": "chunker-throws",
+      "baseCase": "specialized-class-preservation",
+      "fault": "createASTAlignedChunks throws Error",
+      "expected": "legacy Angular chunks and semantic result, no AST declaration claim"
+    },
+    {
+      "id": "line-ceiling",
+      "baseCase": "specialized-class-preservation",
+      "prefix": {
+        "text": "// retained padding\n",
+        "repeat": 10001
+      },
+      "expected": "legacy Angular chunks; AST extraction must be skipped above existing MAX_AST_CHUNK_FILE_LINES"
+    },
+    {
+      "id": "byte-ceiling",
+      "baseCase": "specialized-class-preservation",
+      "prefix": {
+        "text": "//xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+        "repeat": 4200
+      },
+      "expected": "legacy Angular chunks; AST extraction must be skipped above existing MAX_AST_CHUNK_FILE_SIZE"
+    },
+    {
+      "id": "unsupported-extension",
+      "filePath": "ledger.unknown",
+      "source": "normalizeToken('mention only');",
+      "directAngularAnalysis": {
+        "language": "unknown",
+        "chunks": [],
+        "components": []
+      }
+    }
+  ],
+  "verificationOwnership": {
+    "worker": [
+      "tests/analyzer-registry.test.ts: direct Angular and normal registry source-fact/fallback controls",
+      "tests/ast-chunker-integration.test.ts: only if needed for shared-source partition assertions, without modifying existing frozen fixture expectations"
+    ],
+    "root": [
+      "tests/symbol-chunk-merge.test.ts: real indexer persistence/merge controls with Angular registration",
+      "tests/indexer-model-mode.test.ts: format 5 migration from 1-4 and failed migration preservation",
+      "bounded cold/warm parser cost measurements; build/package/native/quality gates"
+    ]
+  }
+}

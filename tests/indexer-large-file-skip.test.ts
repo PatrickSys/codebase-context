@@ -125,7 +125,7 @@ describe('Indexer large file skip regression', () => {
     });
     expect(warning).toHaveBeenCalledWith(
       expect.stringContaining(
-        `${stats.totalChunks - 2} omitted from the keyword and health artifacts and ${stats.totalChunks - 2} omitted from embedding`
+        `${stats.totalChunks - 2} code sections left out of text search and code checks; ${stats.totalChunks - 2} left out of semantic search`
       )
     );
   });

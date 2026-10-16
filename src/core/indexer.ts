@@ -767,7 +767,7 @@ export class CodebaseIndexer {
       const chunksToEmbed = chunksForEmbedding;
       if (totalChunkCount > maxChunks || totalChunksForEmbedding > maxChunks) {
         console.warn(
-          `WARNING: ${totalChunkCount} total chunks found; ${totalChunksForEmbedding} eligible for embedding; ${totalChunkCount - retainedChunks.length} omitted from the keyword and health artifacts and ${totalChunksForEmbedding - chunksToEmbed.length} omitted from embedding (maxChunks=${maxChunks}).`
+          `WARNING: Found ${totalChunkCount} code sections; the limit is ${maxChunks}. ${totalChunkCount - retainedChunks.length} code sections left out of text search and code checks; ${totalChunksForEmbedding - chunksToEmbed.length} left out of semantic search.`
         );
       }
 

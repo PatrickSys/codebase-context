@@ -572,8 +572,12 @@ export class CodebaseIndexer {
       // Intelligence tracking (patterns, libraries, import graph) runs on ALL files
       // but embedding only runs on filesToProcess
       this.updateProgress('analyzing', 0);
-      const allChunks: CodeChunk[] = [];
+      const retainedChunks: CodeChunk[] = [];
       const changedChunks: CodeChunk[] = []; // Only chunks from added/changed files
+      const maxChunks = this.config.parsing.maxChunks ?? DEFAULT_MAX_CHUNKS;
+      let totalChunkCount = 0;
+      let totalChunkContentLength = 0;
+      let totalChangedChunks = 0;
       const libraryTracker = new LibraryUsageTracker();
       const patternDetector = new PatternDetector();
       const importGraph = new ImportGraph();
@@ -602,9 +606,18 @@ export class CodebaseIndexer {
 
             const mergedChunks = mergeSmallChunks(result.chunks, 15);
 
-            allChunks.push(...mergedChunks);
-            if (isFileChanged) {
-              changedChunks.push(...mergedChunks);
+            for (const chunk of mergedChunks) {
+              totalChunkCount++;
+              totalChunkContentLength += chunk.content.length;
+              if (retainedChunks.length < maxChunks) {
+                retainedChunks.push(chunk);
+              }
+              if (diff && isFileChanged) {
+                totalChangedChunks++;
+                if (changedChunks.length < maxChunks) {
+                  changedChunks.push(chunk);
+                }
+              }
             }
             stats.indexedFiles++;
             stats.totalLines += content.split('\n').length;
@@ -741,23 +754,21 @@ export class CodebaseIndexer {
         }
       }
 
-      stats.totalChunks = allChunks.length;
+      stats.totalChunks = totalChunkCount;
       stats.avgChunkSize =
-        allChunks.length > 0
-          ? Math.round(allChunks.reduce((sum, c) => sum + c.content.length, 0) / allChunks.length)
-          : 0;
+        totalChunkCount > 0 ? Math.round(totalChunkContentLength / totalChunkCount) : 0;
 
       // Determine which chunks to embed: in incremental mode, only changed/added file chunks
-      const chunksForEmbedding = diff ? changedChunks : allChunks;
+      const chunksForEmbedding = diff ? changedChunks : retainedChunks;
 
-      // Memory safety: limit chunks to prevent embedding memory issues
-      const maxChunks = this.config.parsing.maxChunks ?? DEFAULT_MAX_CHUNKS;
-      let chunksToEmbed = chunksForEmbedding;
-      if (chunksForEmbedding.length > maxChunks) {
+      // Chunk arrays are capped as they are retained during parsing. Keep the unbounded
+      // candidate count separately so warnings and stats still describe the full scan.
+      const totalChunksForEmbedding = diff ? totalChangedChunks : totalChunkCount;
+      const chunksToEmbed = chunksForEmbedding;
+      if (totalChunkCount > maxChunks || totalChunksForEmbedding > maxChunks) {
         console.warn(
-          `WARNING: ${chunksForEmbedding.length} chunks exceed limit. Indexing first ${maxChunks} chunks.`
+          `WARNING: ${totalChunkCount} total chunks found (${totalChunksForEmbedding} selected for embedding); retaining at most ${maxChunks} for keyword/health artifacts and embedding.`
         );
-        chunksToEmbed = chunksForEmbedding.slice(0, maxChunks);
       }
 
       // Phase 3: Embedding (only changed/added chunks in incremental mode)
@@ -767,7 +778,7 @@ export class CodebaseIndexer {
         this.updateProgress('embedding', 50);
         console.error(
           `Creating embeddings for ${chunksToEmbed.length} chunks` +
-            (diff ? ` (${allChunks.length} total, ${chunksToEmbed.length} changed)` : '') +
+            (diff ? ` (${totalChunkCount} total, ${totalChangedChunks} changed)` : '') +
             '...'
         );
 
@@ -893,16 +904,13 @@ export class CodebaseIndexer {
         JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION })
       );
 
-      // Keyword index always uses ALL chunks (full regen)
+      // Keyword index is rebuilt from the bounded retained chunks.
       const indexPath = path.join(activeContextDir, KEYWORD_INDEX_FILENAME);
-      // Memory safety: cap keyword index too
-      const keywordChunks =
-        allChunks.length > maxChunks ? allChunks.slice(0, maxChunks) : allChunks;
       await fs.writeFile(
         indexPath,
         JSON.stringify({
           header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
-          chunks: keywordChunks
+          chunks: retainedChunks
         })
       );
 
@@ -995,7 +1003,7 @@ export class CodebaseIndexer {
         buildId,
         formatVersion: INDEX_FORMAT_VERSION,
         generatedAt,
-        chunks: allChunks,
+        chunks: retainedChunks,
         graph: internalFileGraph
       });
       await fs.writeFile(healthPath, JSON.stringify(health, null, 2));

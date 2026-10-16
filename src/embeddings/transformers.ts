@@ -2,18 +2,21 @@ import { EmbeddingProvider, DEFAULT_MODEL } from './types.js';
 import type { FeatureExtractionPipeline } from '@huggingface/transformers';
 import os from 'os';
 
+const MAX_ONNX_THREADS = 4;
+
 /**
  * Returns the number of ONNX intra-op threads to use.
- * Defaults to half of available CPU cores to prevent system freeze during indexing.
- * Override via CODEBASE_CONTEXT_ONNX_THREADS env var.
+ * Defaults to at most half of available CPU cores, capped to prevent indexing from
+ * multiplying CPU and memory pressure on larger hosts. Positive env overrides can lower
+ * the cap but cannot raise it.
  */
 function getOnnxThreadCount(): number {
   const envVal = process.env.CODEBASE_CONTEXT_ONNX_THREADS;
   if (envVal) {
     const parsed = parseInt(envVal, 10);
-    if (!isNaN(parsed) && parsed > 0) return parsed;
+    if (!isNaN(parsed) && parsed > 0) return Math.min(parsed, MAX_ONNX_THREADS);
   }
-  return Math.max(1, Math.floor(os.cpus().length / 2));
+  return Math.min(MAX_ONNX_THREADS, Math.max(1, Math.floor(os.cpus().length / 2)));
 }
 
 interface ModelConfig {

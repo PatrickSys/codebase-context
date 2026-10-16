@@ -28,6 +28,7 @@ export function getConfiguredDimensions(config: Partial<EmbeddingConfig> = {}): 
 
 let cachedProvider: EmbeddingProvider | null = null;
 let cachedProviderType: string | null = null;
+const initializingProviders = new Map<string, Promise<EmbeddingProvider>>();
 
 export async function getEmbeddingProvider(
   config: Partial<EmbeddingConfig> = {}
@@ -39,31 +40,45 @@ export async function getEmbeddingProvider(
     return cachedProvider;
   }
 
-  if (mergedConfig.provider === 'openai') {
-    const { OpenAIEmbeddingProvider } = await import('./openai.js');
-    const provider = new OpenAIEmbeddingProvider(
-      mergedConfig.model || 'text-embedding-3-small',
-      mergedConfig.apiKey,
-      mergedConfig.apiEndpoint
-    );
+  const pendingInitialization = initializingProviders.get(providerKey);
+  if (pendingInitialization) {
+    return pendingInitialization;
+  }
+
+  const initialization = (async (): Promise<EmbeddingProvider> => {
+    if (mergedConfig.provider === 'openai') {
+      const { OpenAIEmbeddingProvider } = await import('./openai.js');
+      const provider = new OpenAIEmbeddingProvider(
+        mergedConfig.model || 'text-embedding-3-small',
+        mergedConfig.apiKey,
+        mergedConfig.apiEndpoint
+      );
+      await provider.initialize();
+      return provider;
+    }
+
+    if (mergedConfig.provider === 'custom') {
+      throw new Error("Custom provider not implemented. Use 'openai' or 'transformers'.");
+    }
+
+    if (mergedConfig.provider === 'ollama') {
+      console.warn('Ollama provider not yet implemented, falling back to Transformers.js');
+    }
+
+    const provider = new TransformersEmbeddingProvider(mergedConfig.model);
     await provider.initialize();
+    return provider;
+  })();
+
+  initializingProviders.set(providerKey, initialization);
+  try {
+    const provider = await initialization;
     cachedProvider = provider;
     cachedProviderType = providerKey;
     return provider;
+  } finally {
+    if (initializingProviders.get(providerKey) === initialization) {
+      initializingProviders.delete(providerKey);
+    }
   }
-
-  if (mergedConfig.provider === 'custom') {
-    throw new Error("Custom provider not implemented. Use 'openai' or 'transformers'.");
-  }
-
-  if (mergedConfig.provider === 'ollama') {
-    console.warn('Ollama provider not yet implemented, falling back to Transformers.js');
-  }
-
-  const provider = new TransformersEmbeddingProvider(mergedConfig.model);
-  await provider.initialize();
-  cachedProvider = provider;
-  cachedProviderType = providerKey;
-
-  return provider;
 }

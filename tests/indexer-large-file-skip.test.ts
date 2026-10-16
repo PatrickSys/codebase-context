@@ -7,6 +7,8 @@ import { analyzerRegistry } from '../src/core/analyzer-registry.js';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
+  HEALTH_FILENAME,
+  INDEXING_STATS_FILENAME,
   KEYWORD_INDEX_FILENAME
 } from '../src/constants/codebase-context.js';
 
@@ -81,5 +83,43 @@ describe('Indexer large file skip regression', () => {
     };
 
     expect(indexRaw.chunks).toHaveLength(2);
+  });
+
+  it('bounds chunk-derived artifacts while keeping full scan statistics', async () => {
+    await Promise.all(
+      ['one.ts', 'two.ts', 'three.ts'].map((fileName, index) =>
+        fs.writeFile(
+          path.join(tempDir, fileName),
+          `export function value${index}() {\n  return 'value-${index}';\n}\n`
+        )
+      )
+    );
+
+    const indexer = new CodebaseIndexer({
+      rootPath: tempDir,
+      config: {
+        skipEmbedding: true,
+        parsing: { maxChunks: 2 }
+      }
+    });
+
+    const stats = await indexer.index();
+    const contextDir = path.join(tempDir, CODEBASE_CONTEXT_DIRNAME);
+    const health = JSON.parse(
+      await fs.readFile(path.join(contextDir, HEALTH_FILENAME), 'utf-8')
+    ) as { summary: { files: number } };
+    const persistedStats = JSON.parse(
+      await fs.readFile(path.join(contextDir, INDEXING_STATS_FILENAME), 'utf-8')
+    ) as { totalFiles: number; indexedFiles: number; totalChunks: number };
+
+    expect(stats.totalFiles).toBe(3);
+    expect(stats.indexedFiles).toBe(3);
+    expect(stats.totalChunks).toBeGreaterThan(2);
+    expect(health.summary.files).toBeLessThanOrEqual(2);
+    expect(persistedStats).toMatchObject({
+      totalFiles: 3,
+      indexedFiles: 3,
+      totalChunks: stats.totalChunks
+    });
   });
 });

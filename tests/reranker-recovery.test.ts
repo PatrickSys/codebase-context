@@ -49,10 +49,43 @@ describe('reranker corruption recovery', () => {
 
   afterEach(async () => {
     consoleErrorSpy.mockRestore();
+    vi.unstubAllEnvs();
     transformersMocks.env.cacheDir = null;
     if (tempCacheRoot) {
       await rmWithRetries(tempCacheRoot);
       tempCacheRoot = null;
+    }
+  });
+
+  it('keeps the local model thread request within four on a 16-CPU host', async () => {
+    vi.stubEnv('CODEBASE_CONTEXT_ONNX_THREADS', '');
+    const firstCpu = os.cpus()[0];
+    if (!firstCpu) throw new Error('No CPUs reported by the test host');
+    const cpusSpy = vi
+      .spyOn(os, 'cpus')
+      .mockReturnValue(Array.from({ length: 16 }, () => firstCpu));
+    try {
+      const tokenizer = vi.fn(() => ({}));
+      const model = vi.fn(async () => ({ logits: { data: [1] } }));
+      transformersMocks.tokenizerFromPretrained.mockResolvedValue(tokenizer);
+      transformersMocks.modelFromPretrained.mockResolvedValue(model);
+
+      const { rerank } = await import('../src/core/reranker.js');
+      await rerank('auth token', [
+        makeResult(0.85, '/a.ts'),
+        makeResult(0.83, '/b.ts'),
+        makeResult(0.82, '/c.ts')
+      ]);
+
+      expect(transformersMocks.modelFromPretrained).toHaveBeenCalledWith(
+        'Xenova/ms-marco-MiniLM-L-6-v2',
+        expect.objectContaining({
+          dtype: 'q8',
+          session_options: { intraOpNumThreads: 4, interOpNumThreads: 1 }
+        })
+      );
+    } finally {
+      cpusSpy.mockRestore();
     }
   });
 
@@ -63,12 +96,10 @@ describe('reranker corruption recovery', () => {
     await fs.mkdir(modelCacheDir, { recursive: true });
     await fs.writeFile(path.join(modelCacheDir, 'model.onnx'), 'corrupt');
 
-    const tokenizer = vi.fn(
-      (query: string, options?: { text_pair?: string | null }) => ({
-        query,
-        passage: options?.text_pair ?? ''
-      })
-    );
+    const tokenizer = vi.fn((query: string, options?: { text_pair?: string | null }) => ({
+      query,
+      passage: options?.text_pair ?? ''
+    }));
     const model = vi.fn(async (inputs: { passage: string }) => {
       if (inputs.passage.includes('/a.ts')) return { logits: { data: [1] } };
       if (inputs.passage.includes('/b.ts')) return { logits: { data: [3] } };

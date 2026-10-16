@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -22,6 +22,7 @@ describe('Indexer large file skip regression', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
@@ -103,6 +104,7 @@ describe('Indexer large file skip regression', () => {
       }
     });
 
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const stats = await indexer.index();
     const contextDir = path.join(tempDir, CODEBASE_CONTEXT_DIRNAME);
     const health = JSON.parse(
@@ -121,5 +123,10 @@ describe('Indexer large file skip regression', () => {
       indexedFiles: 3,
       totalChunks: stats.totalChunks
     });
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `${stats.totalChunks - 2} omitted from the keyword and health artifacts and ${stats.totalChunks - 2} omitted from embedding`
+      )
+    );
   });
 });

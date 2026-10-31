@@ -41,7 +41,7 @@ function withProjectSelector(definition: Tool): Tool {
 
   return {
     ...definition,
-    description: `Routes to the active/current project automatically when known. ${definition.description}`,
+    description: `${definition.description}\n\nRoutes to the active/current project automatically when known.`,
     inputSchema: {
       ...schema,
       properties: {

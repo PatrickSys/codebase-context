@@ -1510,7 +1510,8 @@ export class CodebaseSearcher {
     useKeywordSearch: boolean,
     semanticWeight: number,
     keywordWeight: number,
-    validation: SourceValidationContext
+    validation: SourceValidationContext,
+    resultLimit: number
   ): Promise<{
     semantic: Map<string, { chunk: CodeChunk; ranks: Array<{ rank: number; weight: number }> }>;
     keyword: Map<string, { chunk: CodeChunk; ranks: Array<{ rank: number; weight: number }> }>;
@@ -1567,7 +1568,8 @@ export class CodebaseSearcher {
             variant.query,
             candidateLimit,
             filters,
-            validation
+            validation,
+            resultLimit
           );
           // Grounded multi-clue rescue needs its evidence distinction retained
           // through fusion. Single/exact identifier searches keep their existing
@@ -1667,7 +1669,8 @@ export class CodebaseSearcher {
       Boolean(useKeywordSearch),
       finalSemanticWeight,
       finalKeywordWeight,
-      validation
+      validation,
+      limit
     );
 
     const keepCurrentMatches = (matches: typeof primaryMatches): void => {
@@ -1719,7 +1722,8 @@ export class CodebaseSearcher {
             Boolean(useKeywordSearch),
             finalSemanticWeight,
             finalKeywordWeight,
-            validation
+            validation,
+            limit
           );
 
           await this.validateCandidateSources(
@@ -1928,7 +1932,8 @@ export class CodebaseSearcher {
     query: string,
     limit: number,
     filters?: SearchFilters,
-    validation: SourceValidationContext = { sources: new Map() }
+    validation: SourceValidationContext = { sources: new Map() },
+    resultLimit: number = limit
   ): Promise<{ chunk: CodeChunk; score: number }[]> {
     if (!this.fuseIndex || this.chunks.length === 0) {
       return [];
@@ -1947,11 +1952,27 @@ export class CodebaseSearcher {
         (a, b) => (a.score ?? 0) - (b.score ?? 0)
       );
     }
+    // Preserve the original ranked chunk pool, widening only when duplicate
+    // files would underfill the public result limit. Keep source inspections
+    // and total retained chunks bounded independently.
+    const candidateFiles = new Set<string>();
+    const candidateCeiling = Math.max(limit, MAX_CANDIDATE_WORK);
+    let candidateLimit = 0;
+    for (const { item } of fuseResults) {
+      if (
+        (candidateLimit >= limit && candidateFiles.size >= resultLimit) ||
+        candidateLimit >= candidateCeiling
+      )
+        break;
+      candidateFiles.add(this.indexedFileKey(item.filePath));
+      candidateLimit++;
+    }
     const current = await this.selectCurrentCandidates(
       fuseResults,
-      limit,
+      candidateLimit,
       (result) => result.item,
-      validation
+      validation,
+      { limit, inspected: new Set() }
     );
     return current
       .map((r) => {

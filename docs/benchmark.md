@@ -65,6 +65,12 @@ Local session artifacts retained outside this public checkout record Windows x64
 
 This makes the public evidence partially reproducible: the method and current fixtures are inspectable, while the exact reported runs are not independently replayable from this checkout alone. The tables should be read as a transparent engineering report, not a paper-grade reproduction package.
 
+### Keyword candidate file coverage
+
+Keyword candidates previously stopped at a chunk count before final file deduplication. A long matching file could therefore hide another matching file. The repair preserves the original ranked chunk pool and extends its prefix only when duplicate files would underfill the requested result count. It reuses the existing source-validation budget and bounds widening at 750 chunks, preserving larger explicit candidate budgets. TypeScript and Python regression tests cover a two-file, 41-chunk case, preservation of the best chunk, rejection of a deleted source, and a larger explicit candidate budget. Semantic candidate selection is unchanged; very long prefixes can still reach the work cap.
+
+This extends Codebase Context's existing Fuse/RRF pipeline. Related prior art for bounded repository context includes [jCodeMunch's symbol search and source fetch](https://github.com/jgravelle/jcodemunch-mcp/blob/main/USER_GUIDE.md) and [Aider's file-and-symbol repo map](https://aider.chat/docs/repomap.html). The historical 25.7%/27.1% table has not been rerun, and this defect is not established as the cause of that gap. The frozen controlled eval remains at 80% top-1 / 80% top-3, and the frozen angular-spotify eval at 40% / 60%, using model-free indexing at angular-spotify revision `57585bbd46767d5aa1c3d939e7131109aafc620b`.
+
 ## Method and limits
 
 The retrieval percentages, precision values, and reported `peakPrivateGb` fields come from the corrected retrieval-only family. The repeated retrieval family is reported as completion and repeatability history rather than merged into that table. The full-agent pilot reports input, cached input, output, reasoning output, and task time for two frozen investigation tasks. The metered replay is retained as history only and excluded from effectiveness or token-saving claims while tool-use validity is unresolved.

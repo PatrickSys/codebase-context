@@ -1,8 +1,8 @@
 # Changelog
 
-## Product candidate (not published)
+## 2.3.1-beta.0 (published beta; stable remains 2.2.0)
 
-This entry describes a local candidate, not an approved release or an npm publication.
+The `2.3.1-beta.0` npm beta tag was published on 4 November 2026. This entry describes the corresponding candidate features and limitations; it is not a stable release, an endorsement of each claim, or proof of end-to-end client acceptance.
 
 - Index status keeps committed counts within one generation. Matching in-memory build ids can add run details; a fresh process reads persisted counts and timestamps.
 - Candidate-budget exhaustion asks for a narrower query; changed or unavailable source evidence retains refresh guidance.
@@ -19,9 +19,9 @@ This entry describes a local candidate, not an approved release or an npm public
 - Watcher shutdown awaits handle closure and cancels pending callbacks. Connected stdio sessions have no default inactivity shutdown; explicit positive idle timeouts remain supported alongside handshake, EOF and parent-death guards.
 - Chunk paths are persisted relative to the selected project root, including explicit-root indexing from another working directory. Previously incorrect relative paths can require a full reindex.
 - Query advice is limited to grounded returned source, and abstained searches omit global pattern advice. Same-named symbols in different files remain eligible after file-level deduplication; TypeScript type arguments alone no longer select the JSX analyzer.
-- The candidate requires Node 22+. CLI dispatch compares canonical entrypoint identity, including npm symlink launchers, while preserving the exported server's initialization on imports.
+- The beta requires Node 22+. CLI dispatch compares canonical entrypoint identity, including npm symlink launchers, while preserving the exported server's initialization on imports.
 - Updated the runtime parser and watcher to remove the legacy braces dependency chain. Watcher exclusions use exact directory names; quoted import and export names retain their public symbol names.
-- Known limits: model-free conceptual relevance is not guaranteed. Short requests can miss implementations when query words differ from source names; syntactic edges are not runtime calls; workspace/language-specific resolution can remain unresolved. Packed/protocol tests and scoped negative cases do not establish general agent-quality improvement or customer adoption. No npm publication is implied by this entry.
+- Known limits: model-free conceptual relevance is not guaranteed. Short requests can miss implementations when query words differ from source names; syntactic edges are not runtime calls; workspace/language-specific resolution can remain unresolved. Packaged/protocol tests and scoped negative cases do not establish general agent-quality improvement or customer adoption. Beta publication is separate from stable release and successful native-client use.
 
 ## [2.3.0](https://github.com/PatrickSys/codebase-context/compare/v2.2.0...v2.3.0) (2026-04-30)
 

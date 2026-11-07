@@ -903,12 +903,9 @@ export class CodebaseSearcher {
       const { item } = result;
       const bodyWords = this.lexicalWords(item.content);
       const bodyLexemes = new Set<string>();
+      const indexedSymbols = [...this.indexedDeclarationNames(item), ...(item.exports ?? [])];
       const nonBodyLexemes = this.lexicalEvidence(
-        [
-          item.metadata?.componentName ?? '',
-          item.metadata?.symbolName ?? '',
-          path.basename(item.relativePath)
-        ].join(' ')
+        [...indexedSymbols, path.basename(item.relativePath)].join(' ')
       );
       const termFrequencies = new Map<string, number>(terms.map((term) => [term, 0]));
       for (const word of bodyWords) {
@@ -929,7 +926,6 @@ export class CodebaseSearcher {
         Math.sqrt(Math.max(1, bodyWords.length));
       // Export names remain useful lexical/graph clues, but can be re-exports;
       // exact definition priority below requires own declaration metadata.
-      const indexedSymbols = [...this.indexedDeclarationNames(item), ...(item.exports ?? [])];
       const exactAnchor = symbolAnchors.some((symbol) =>
         indexedSymbols.some(
           (indexedSymbol) =>
@@ -1022,6 +1018,22 @@ export class CodebaseSearcher {
       fileEvidence.set(key, termsForFile);
     }
 
+    // File-wide clues admit a candidate, but cannot justify an unrelated sibling
+    // as its representative. Weight only the chunk's own clues using smoothed
+    // inverse document frequency in this bounded evidence window. Counting files
+    // rather than chunks keeps a large, heavily split module from dominating DF.
+    const clueWeights = new Map(
+      terms.map((term) => {
+        const documents = [...fileEvidence.values()].filter((clues) => clues.has(term)).length;
+        return [term, 1 + Math.log((1 + fileEvidence.size) / (1 + documents))] as const;
+      })
+    );
+    const clueWeight = (clues: Set<string>): number =>
+      [...clues].reduce((sum, term) => sum + (clueWeights.get(term) ?? 0), 0);
+    const totalClueWeight = clueWeight(new Set(terms));
+    const ownEvidenceWeight = (entry: (typeof evidence)[number]): number =>
+      clueWeight(entry.matching) + clueWeight(entry.declarationMatching);
+
     const seenFiles = new Set<string>();
     const nominated = evidence
       .filter(({ result, exactAnchor }) => {
@@ -1031,15 +1043,13 @@ export class CodebaseSearcher {
         );
       })
       .sort((a, b) => {
-        const keyA = this.indexedFileKey(a.result.item.filePath);
-        const keyB = this.indexedFileKey(b.result.item.filePath);
-        const score = (entry: typeof a, key: string) =>
-          ((fileEvidence.get(key)?.size ?? 0) + entry.declarationMatching.size) * 8 +
+        const score = (entry: typeof a) =>
+          ownEvidenceWeight(entry) * 8 +
           entry.matching.size * 3 +
           (entry.exactAnchor ? 8 : 0) -
           (this.isTestFile(entry.result.item.filePath) ? 2 : 0) -
           (entry.result.score ?? 0);
-        const primaryDifference = score(b, keyB) - score(a, keyA);
+        const primaryDifference = score(b) - score(a);
         if (primaryDifference !== 0) return primaryDifference;
         return b.density - a.density || a.result.refIndex - b.result.refIndex;
       })
@@ -1049,16 +1059,10 @@ export class CodebaseSearcher {
         seenFiles.add(key);
         return true;
       })
-      .map(({ result, declarationMatching }) => ({
-        ...result,
-        // Equal document zones: distinct source clues nominate the file;
-        // indexed declaration clues distinguish its own work from mentions in
-        // imports or configuration. This remains bounded to [0, 1].
-        score:
-          1 -
-          ((fileEvidence.get(this.indexedFileKey(result.item.filePath))?.size ?? 0) +
-            declarationMatching.size) /
-            (terms.length * 2)
+      .map((entry) => ({
+        ...entry.result,
+        // Keep the confidence in [0, 1] and attributable to the returned chunk.
+        score: 1 - ownEvidenceWeight(entry) / (totalClueWeight * 2)
       }));
     const current = await this.selectCurrentCandidates(
       nominated,
@@ -1140,7 +1144,7 @@ export class CodebaseSearcher {
       'trigger',
       'dispatch'
     ];
-    if (flowVerbs.some((verb) => lowerQuery.includes(verb))) {
+    if (/\bflow\b/.test(lowerQuery) || flowVerbs.some((verb) => lowerQuery.includes(verb))) {
       return {
         intent: 'FLOW',
         weights: { semantic: 0.6, keyword: 0.4 } // Semantic helps with flow understanding
@@ -2003,6 +2007,10 @@ export class CodebaseSearcher {
     let rescue: FuseResult<CodeChunk>[] = [];
     if (fuseResults.length === 0 || (fuseResults[0].score ?? 0) > KEYWORD_FUSE_OPTIONS.threshold!) {
       rescue = await this.rescueKeywordMatches(query, limit, filters, validation);
+      // Once exact, source-checked multi-clue evidence is available, weak fuzzy
+      // matches must not displace it (including a sibling of its representative).
+      // Keep the fuzzy fallback for typos when no grounded rescue was found.
+      if (rescue.length > 0) fuseResults = [];
     }
     const seen = new Set<string>();
     fuseResults = [...rescue, ...fuseResults, ...pathRescue]

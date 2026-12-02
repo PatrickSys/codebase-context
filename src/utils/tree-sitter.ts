@@ -224,7 +224,8 @@ function maybeGetNameNode(node: Node): Node | null {
 function extractNodeName(node: Node): string {
   if (node.type === 'pair') return staticPropertyName(node.childForFieldName('key')) ?? 'anonymous';
   if (['method_definition', 'field_definition', 'public_field_definition'].includes(node.type)) {
-    return staticPropertyName(node.childForFieldName('name')) ?? 'anonymous';
+    const nameField = node.type === 'field_definition' ? 'property' : 'name';
+    return staticPropertyName(node.childForFieldName(nameField)) ?? 'anonymous';
   }
   const nameNode = maybeGetNameNode(node);
   if (nameNode?.text) {

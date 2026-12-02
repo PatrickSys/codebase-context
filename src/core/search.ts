@@ -42,9 +42,9 @@ import {
 /** Explicit filenames/relative paths and long hyphenated stems in a query. */
 export function extractQueryPathTokens(query: string): string[] {
   const tokens = new Set<string>();
-  for (const match of query.matchAll(
-    /\b(?:[a-z0-9_.-]+\/)*[a-z0-9][a-z0-9_.-]*\.[a-z][a-z0-9]*\b/gi
-  )) {
+  for (const match of query
+    .replace(/\\/g, '/')
+    .matchAll(/\b(?:[a-z0-9_.-]+\/)*[a-z0-9][a-z0-9_.-]*\.[a-z][a-z0-9]*\b/gi)) {
     tokens.add(match[0].toLowerCase());
   }
   for (const match of query.matchAll(/\b([a-z][a-z0-9-]*(?:-[a-z0-9]+){2,})\b/gi)) {

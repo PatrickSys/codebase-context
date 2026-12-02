@@ -148,7 +148,7 @@ async function handlePinned(
     const hasUnitTestFramework = Boolean(patternsData.unitTestFramework?.primary);
     for (const [cat, data] of Object.entries(patternsData)) {
       if (shouldSkipLegacyTestingFrameworkCategory(cat, patternsData)) continue;
-      if (category && category !== 'all' && cat !== category) continue;
+      if (!Object.hasOwn(result.patterns ?? {}, cat)) continue;
       if (!data.primary || !data.alsoDetected?.length) continue;
 
       const primaryFreq = parseFloat(data.primary.frequency) || 100;

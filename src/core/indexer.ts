@@ -829,8 +829,6 @@ export class CodebaseIndexer {
               return lines.slice(start, end).join('\n').trim();
             };
 
-            const relPath = file.split(/[\\/]/).slice(-3).join('/');
-
             // Get file date for pattern momentum tracking
             // Try multiple path formats since git uses forward slashes
             const normalizedRelPath = path.relative(this.rootPath, file).replace(/\\/g, '/');
@@ -849,14 +847,17 @@ export class CodebaseIndexer {
               }>) {
                 // Try to extract a relevant snippet for the pattern
                 // Ask analyzer registry for snippet pattern (framework-agnostic delegation)
-                const analyzer = analyzerRegistry.findAnalyzer(file);
+                const analyzer = analyzerRegistry.findAnalyzer(file, content, {
+                  ...resolvedProjectOptions,
+                  includeScopePrefix: false
+                });
                 const snippetPattern =
                   analyzer?.getSnippetPattern?.(pattern.category, pattern.name) ?? null;
                 const snippet = snippetPattern ? extractSnippet(snippetPattern) : undefined;
                 patternDetector.track(
                   pattern.category,
                   pattern.name,
-                  snippet ? { file: relPath, snippet } : undefined,
+                  snippet ? { file: normalizedRelPath, snippet } : undefined,
                   fileDate
                 );
               }
@@ -877,7 +878,7 @@ export class CodebaseIndexer {
               for (const p of detectedPatterns) {
                 patternFlags[`${p.category}:${p.name}`] = true;
               }
-              patternDetector.trackGoldenFile(relPath, patternScore, patternFlags);
+              patternDetector.trackGoldenFile(normalizedRelPath, patternScore, patternFlags);
             }
 
             // Update component statistics

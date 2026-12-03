@@ -46,6 +46,7 @@ const SYMBOL_CANDIDATE_NODE_TYPES = [
   'pair',
   'field_definition',
   'public_field_definition',
+  'struct_declaration',
   'struct_item',
   'struct_specifier',
   'trait_item',

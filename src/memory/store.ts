@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import type { Memory, MemoryCategory, MemoryScope, MemoryType } from '../types/index.js';
+import { atomicWrite } from '../utils/atomic-write.js';
 
 type RawMemory = Partial<{
   id: unknown;
@@ -106,7 +107,7 @@ export async function readMemoriesFile(memoryPath: string): Promise<Memory[]> {
 
 export async function writeMemoriesFile(memoryPath: string, memories: Memory[]): Promise<void> {
   await fs.mkdir(path.dirname(memoryPath), { recursive: true });
-  await fs.writeFile(memoryPath, JSON.stringify(memories, null, 2));
+  await atomicWrite(memoryPath, JSON.stringify(memories, null, 2));
 }
 
 export async function appendMemoryFile(

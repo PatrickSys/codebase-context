@@ -27,7 +27,6 @@ import { getSupportedExtensions, isBinaryFile, isCodeFile } from '../utils/langu
 import {
   assertEmbeddingRuntimeAvailable,
   getEmbeddingProvider,
-  getConfiguredDimensions,
   DEFAULT_MODEL,
   parseEmbeddingProviderName
 } from '../embeddings/index.js';
@@ -1057,7 +1056,7 @@ export class CodebaseIndexer {
         const storagePath = path.join(generationDirectory, VECTOR_DB_DIRNAME);
         const storageProvider = await getStorageProvider(
           { path: storagePath },
-          diff ? { expectedDimensions: getConfiguredDimensions(this.config.embedding) } : undefined
+          diff ? { expectedDimensions: chunksWithEmbeddings[0]?.embedding.length } : undefined
         );
 
         try {

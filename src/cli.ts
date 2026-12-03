@@ -446,11 +446,26 @@ export async function handleCliCommand(argv: string[]): Promise<void> {
 
   try {
     const result = await dispatchTool(dispatch.toolName, dispatch.toolArgs, ctx);
+    const text = extractText(result);
     if (result.isError) {
-      console.error(extractText(result));
-      process.exit(1);
+      let payload: unknown;
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = null;
+      }
+      const errorJson =
+        typeof payload === 'object' &&
+        payload !== null &&
+        'status' in payload &&
+        payload.status === 'error'
+          ? text
+          : JSON.stringify({ status: 'error', message: text || 'Tool failed.' });
+      formatJson(errorJson, useJson);
+      process.exitCode = 1;
+      return;
     }
-    formatJson(extractText(result), useJson, command, ctx.rootPath, formatQuery, formatIntent);
+    formatJson(text, useJson, command, ctx.rootPath, formatQuery, formatIntent);
   } catch (error) {
     console.error('Error:', error instanceof Error ? error.message : String(error));
     process.exit(1);

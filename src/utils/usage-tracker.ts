@@ -530,7 +530,7 @@ export class PatternDetector {
           detected.unit = 'Jasmine';
         } else if (content.includes('vitest')) {
           detected.unit = 'Vitest';
-        } else {
+        } else if (topUnit.name !== 'Generic Test' || e2eMatches.length === 0) {
           detected.unit = topUnit.name;
         }
       } else {

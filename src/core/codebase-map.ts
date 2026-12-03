@@ -318,10 +318,18 @@ function deriveKeyInterfaces(
   const symbolChunks = chunks.filter(
     (c) => c.metadata?.symbolAware === true && SYMBOL_KINDS.has(c.metadata.symbolKind ?? '')
   );
-  const scored = symbolChunks.map((c) => ({
-    chunk: c,
-    importerCount: graphImportedBy[c.relativePath]?.length ?? 0
-  }));
+  const scored = symbolChunks.flatMap((chunk) => {
+    const { symbolName, symbolPath } = chunk.metadata;
+    const name = symbolPath?.at(-1) ?? symbolName ?? path.basename(chunk.relativePath);
+    // Only the header or first part of a partitioned symbol contains its declaration.
+    if (
+      symbolName?.startsWith(`${name}:`) &&
+      !/^:(?:header(?::1)?|1)$/.test(symbolName.slice(name.length))
+    ) {
+      return [];
+    }
+    return [{ chunk, name, importerCount: graphImportedBy[chunk.relativePath]?.length ?? 0 }];
+  });
   scored.sort((a, b) => {
     if (b.importerCount !== a.importerCount) return b.importerCount - a.importerCount;
     const lenDiff = a.chunk.content.length - b.chunk.content.length;
@@ -329,8 +337,8 @@ function deriveKeyInterfaces(
     return a.chunk.relativePath.localeCompare(b.chunk.relativePath);
   });
   return maybeLimit(scored, BOUNDED_SECTION_LIMITS.keyInterfaces, mode).map(
-    ({ chunk, importerCount }) => ({
-      name: chunk.metadata.symbolName ?? path.basename(chunk.relativePath),
+    ({ chunk, name, importerCount }) => ({
+      name,
       kind: chunk.metadata.symbolKind ?? 'unknown',
       file: chunk.relativePath,
       importerCount,

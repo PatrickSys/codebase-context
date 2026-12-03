@@ -650,6 +650,9 @@ export async function findIdentifierOccurrences(
     return [];
   }
 
+  // The bundled JavaScript grammar also parses JSX.
+  if (language === 'javascriptreact') language = 'javascript';
+
   if (!supportsTreeSitter(language) || !content.trim()) {
     return null;
   }

@@ -1,16 +1,34 @@
 import { expect, it } from 'vitest';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
 
-it('retains top-level source when the file exceeds the AST chunking size limit', async () => {
-  const declaration = 'function tiny() {}';
-  const registration = `registerLongPayload("${'x'.repeat(500_000)}");`;
-  const source = `${declaration}\n${registration}`;
+const declaration = 'function tiny() {}';
 
-  const result = await new GenericAnalyzer().analyze('/virtual/payload.js', source, {
-    includeScopePrefix: false
-  });
+it.each([
+  {
+    limit: 'byte',
+    filePath: '/virtual/payload.js',
+    // Keep the registration beyond the five lines of component context.
+    source: `${declaration}\n${'preparePayload();\n'.repeat(6)}registerLongPayload("${'x'.repeat(500_000)}");`
+  },
+  {
+    limit: 'line',
+    filePath: '/virtual/many-lines.js',
+    source: `${declaration}\n${'// Padding\n'.repeat(10_000)}preparePayload();\nregisterPayload();`
+  }
+])(
+  'retains all source lines when the file exceeds the AST chunking $limit limit',
+  async ({ filePath, source }) => {
+    const result = await new GenericAnalyzer().analyze(filePath, source, {
+      includeScopePrefix: false
+    });
 
-  expect(result.components.map(({ name }) => name)).toContain('tiny');
-  expect(result.chunks.map(({ content }) => content).join('\n') === source).toBe(true);
-  expect(result.metadata.chunkStrategy).toBe('line-or-component');
-});
+    expect(result.components.map(({ name }) => name)).toContain('tiny');
+    const chunkedSource = result.chunks.map(({ content }) => content).join('\n');
+    expect(chunkedSource === source, 'chunks should reconstruct the full source').toBe(true);
+    expect(result.metadata.chunkStrategy).toBe('line-or-component');
+    expect(result.metadata).not.toHaveProperty('symbolAware');
+    for (const chunk of result.chunks) {
+      expect(chunk.metadata).not.toHaveProperty('symbolAware');
+    }
+  }
+);

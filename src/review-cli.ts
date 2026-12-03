@@ -353,7 +353,7 @@ export async function runReviewCli(argv: string[]): Promise<number> {
       parseToolJson<SearchResponse>(
         await dispatchTool(
           'search_codebase',
-          { query, includeSnippets: true, intent: 'edit', limit },
+          { query, includeSnippets: true, intent: 'edit', limit, mode: 'full' },
           toolContext
         ),
         `search_codebase(${query})`

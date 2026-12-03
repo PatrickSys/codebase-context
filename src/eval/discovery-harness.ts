@@ -57,7 +57,9 @@ async function runSearchCodebase(
   const parsed = parseJsonPayload(payload) as SearchResponse & JsonRecord;
   const results = Array.isArray(parsed.results) ? parsed.results : [];
   const topFiles = results
-    .map((entry) => (typeof entry.file === 'string' ? entry.file.split(':')[0] : ''))
+    .map((entry) =>
+      typeof entry.file === 'string' ? entry.file.replace(/:\d+(?:-\d+)?$/, '') : ''
+    )
     .filter((entry): entry is string => Boolean(entry));
   const preflight = parsed.preflight;
   const bestExample =

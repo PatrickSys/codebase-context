@@ -185,6 +185,7 @@ async function handlePinned(
     };
   } catch (error) {
     return {
+      isError: true,
       content: [
         {
           type: 'text',

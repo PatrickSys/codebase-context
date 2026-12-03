@@ -205,6 +205,7 @@ async function handlePinned(
 
   if (ctx.indexState.status === 'error' && !(await hasCommittedIndex(ctx.rootPath))) {
     return {
+      isError: true,
       content: [
         {
           type: 'text',

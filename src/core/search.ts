@@ -1919,6 +1919,10 @@ export class CodebaseSearcher {
     }
 
     const queryVector = await this.embeddingProvider.embed(query);
+    // The vector store applies scalar filters, but tags are stored as JSON.
+    const hasTagFilter = Boolean(filters?.tags?.length);
+    const matchesVectorFilters = (chunk: CodeChunk) =>
+      !hasTagFilter || this.matchesSearchFilters(chunk, filters);
 
     const budget: SourceInspectionBudget = {
       limit: Math.min(limit, MAX_CANDIDATE_WORK),
@@ -1939,8 +1943,11 @@ export class CodebaseSearcher {
         });
       if (results === null) return retained ?? [];
       retrievedWork += results.length;
+      const eligible = hasTagFilter
+        ? results.filter(({ chunk }) => matchesVectorFilters(chunk))
+        : results;
       const current = await this.selectCurrentCandidates(
-        results,
+        eligible,
         limit,
         (result) => result.chunk,
         validation,
@@ -1957,15 +1964,17 @@ export class CodebaseSearcher {
       const staleSources = new Set(
         [...validation.sources].filter(([, source]) => source === null).map(([file]) => file)
       );
-      if (staleSources.size === 0) {
+      if (staleSources.size === 0 && eligible.length === results.length) {
         if (requested < limit && results.length === requested)
           validation.candidateBudgetExhausted = true;
         return retained;
       }
-      const rejectedChunks = this.chunks.filter((chunk) =>
-        staleSources.has(path.resolve(this.rootPath, chunk.filePath))
+      const rejectedChunks = this.chunks.filter(
+        (chunk) =>
+          !matchesVectorFilters(chunk) ||
+          staleSources.has(path.resolve(this.rootPath, chunk.filePath))
       ).length;
-      // Widen by known rejected rows, never by an arbitrary multiplier. Sum of
+      // Widen by known filtered or stale rows, never by an arbitrary multiplier. Sum of
       // retrieved rows is bounded, and the query vector is reused for all retries.
       const next = Math.min(
         retainedCount || requested,

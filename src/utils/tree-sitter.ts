@@ -15,6 +15,7 @@ export interface TreeSitterSymbol {
   endIndex: number;
   content: string;
   nodeType: string;
+  declarationContent?: string;
   symbolPath?: string[];
 }
 
@@ -401,7 +402,7 @@ function shouldSkipNode(language: string, node: Node): boolean {
 
 function getSymbolRangeNode(node: Node): Node {
   const parent = node.parent;
-  if (parent?.type === 'export_statement') {
+  if (parent?.type === 'export_statement' || parent?.type === 'decorated_definition') {
     return parent;
   }
   return node;
@@ -413,6 +414,9 @@ function buildSymbol(node: Node, content: string): TreeSitterSymbol {
   return {
     name: extractNodeName(node),
     kind: getNodeKind(node.type),
+    ...(rangeNode.type === 'decorated_definition' && {
+      declarationContent: extractNodeContent(node, content)
+    }),
     startLine: rangeNode.startPosition.row + 1,
     endLine: rangeNode.endPosition.row + 1,
     startIndex: rangeNode.startIndex,

@@ -450,7 +450,15 @@ export async function handleCliCommand(argv: string[]): Promise<void> {
       console.error(extractText(result));
       process.exit(1);
     }
-    formatJson(extractText(result), useJson, command, ctx.rootPath, formatQuery, formatIntent);
+    const toolReportedError = formatJson(
+      extractText(result),
+      useJson,
+      command,
+      ctx.rootPath,
+      formatQuery,
+      formatIntent
+    );
+    if (toolReportedError && command !== 'status') process.exitCode = 1;
   } catch (error) {
     console.error('Error:', error instanceof Error ? error.message : String(error));
     process.exit(1);

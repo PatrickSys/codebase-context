@@ -858,6 +858,7 @@ export function formatStyleGuide(data: StyleGuideResponse, rootPath: string): vo
   console.log('');
 }
 
+/** Render a tool result and report whether its payload indicates failure. */
 export function formatJson(
   json: string,
   useJson: boolean,
@@ -865,32 +866,32 @@ export function formatJson(
   rootPath?: string,
   query?: string,
   intent?: string
-): void {
-  if (useJson) {
-    console.log(json);
-    return;
-  }
-
+): boolean {
   let data: unknown;
   try {
     data = JSON.parse(json);
   } catch {
     console.log(json);
-    return;
+    return false;
   }
 
-  // Tools return { status: 'error', message: '...' } in their JSON payload but
-  // don't always set isError on the MCP envelope. Route these to stderr before
-  // a command formatter would render a misleading empty box.
-  if (
-    typeof data === 'object' &&
-    data !== null &&
-    (data as Record<string, unknown>).status === 'error'
-  ) {
-    const d = data as Record<string, unknown>;
-    const msg = typeof d.message === 'string' ? d.message : JSON.stringify(d, null, 2);
-    process.stderr.write(`Error: ${msg}\n`);
-    return;
+  // Some tools return an error payload without setting isError on the MCP envelope.
+  if (typeof data === 'object' && data !== null && 'status' in data && data.status === 'error') {
+    if (useJson) {
+      console.log(json);
+    } else {
+      const msg =
+        'message' in data && typeof data.message === 'string'
+          ? data.message
+          : JSON.stringify(data, null, 2);
+      process.stderr.write(`Error: ${msg}\n`);
+    }
+    return true;
+  }
+
+  if (useJson) {
+    console.log(json);
+    return false;
   }
 
   switch (command) {
@@ -954,4 +955,5 @@ export function formatJson(
       console.log(JSON.stringify(data, null, 2));
     }
   }
+  return false;
 }

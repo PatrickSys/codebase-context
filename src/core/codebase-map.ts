@@ -208,7 +208,7 @@ async function buildPinnedCodebaseMap(
   const keyInterfaces = deriveKeyInterfaces(filteredChunks, graphImportedBy, mode);
 
   // --- API surface ---
-  const apiSurface = deriveApiSurface(boundedEntrypoints, graphExports, mode);
+  const apiSurface = deriveApiSurface(entrypoints, graphExports, mode);
 
   // --- Dependency hotspots ---
   const hotspots = deriveHotspots(graphImports, graphImportedBy, mode);

@@ -109,28 +109,46 @@ export async function writeMemoriesFile(memoryPath: string, memories: Memory[]):
   await fs.writeFile(memoryPath, JSON.stringify(memories, null, 2));
 }
 
+const pendingMemoryMutations = new Map<string, Promise<unknown>>();
+
+async function mutateMemoryFile<T>(memoryPath: string, operation: () => Promise<T>): Promise<T> {
+  const key = path.resolve(memoryPath);
+  const previous = pendingMemoryMutations.get(key) ?? Promise.resolve();
+  const current = previous.then(operation, operation);
+  pendingMemoryMutations.set(key, current);
+  try {
+    return await current;
+  } finally {
+    if (pendingMemoryMutations.get(key) === current) pendingMemoryMutations.delete(key);
+  }
+}
+
 export async function appendMemoryFile(
   memoryPath: string,
   memory: Memory
 ): Promise<{ status: 'added' | 'duplicate'; memory: Memory }> {
-  const existing = await readMemoriesFile(memoryPath);
-  const found = existing.find((m) => m.id === memory.id);
-  if (found) return { status: 'duplicate', memory: found };
-  existing.push(memory);
-  await writeMemoriesFile(memoryPath, existing);
-  return { status: 'added', memory };
+  return mutateMemoryFile(memoryPath, async () => {
+    const existing = await readMemoriesFile(memoryPath);
+    const found = existing.find((m) => m.id === memory.id);
+    if (found) return { status: 'duplicate', memory: found };
+    existing.push(memory);
+    await writeMemoriesFile(memoryPath, existing);
+    return { status: 'added', memory };
+  });
 }
 
 export async function removeMemory(
   memoryPath: string,
   id: string
 ): Promise<{ status: 'removed' | 'not_found' }> {
-  const existing = await readMemoriesFile(memoryPath);
-  const index = existing.findIndex((m) => m.id === id);
-  if (index === -1) return { status: 'not_found' };
-  existing.splice(index, 1);
-  await writeMemoriesFile(memoryPath, existing);
-  return { status: 'removed' };
+  return mutateMemoryFile(memoryPath, async () => {
+    const existing = await readMemoriesFile(memoryPath);
+    const index = existing.findIndex((m) => m.id === id);
+    if (index === -1) return { status: 'not_found' };
+    existing.splice(index, 1);
+    await writeMemoriesFile(memoryPath, existing);
+    return { status: 'removed' };
+  });
 }
 
 export function filterMemories(memories: Memory[], filters: MemoryFilters): Memory[] {

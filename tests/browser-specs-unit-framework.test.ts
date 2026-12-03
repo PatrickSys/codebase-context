@@ -42,3 +42,22 @@ it('still counts a plain unit spec without e2e markers as Generic Test', () => {
     primary: { name: 'Generic Test', count: 1 }
   });
 });
+
+it('keeps a unit framework when the same file also has e2e markers', () => {
+  const detector = new PatternDetector();
+  detector.detectFromCode(
+    `describe('button', () => {
+  it('mounts', () => {
+    TestBed.configureTestingModule({});
+    cy.get('button').click();
+  });
+});`,
+    'src/button.spec.ts'
+  );
+
+  const patterns = detector.getAllPatterns();
+  expect(patterns.e2eFramework.primary.name).toBe('Cypress');
+  expect(patterns.unitTestFramework).toMatchObject({
+    primary: { name: 'Angular TestBed', count: 1 }
+  });
+});

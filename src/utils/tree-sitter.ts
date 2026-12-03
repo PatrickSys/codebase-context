@@ -624,13 +624,17 @@ function isInsideNonCodeContext(node: Node): boolean {
   let cursor: Node | null = node;
   let depth = 0;
   while (cursor && depth < 40) {
-    const cursorType = cursor.type;
+    const cursorType: string = cursor.type;
     for (const fragment of NON_CODE_ANCESTOR_TYPE_FRAGMENTS) {
       if (cursorType.includes(fragment)) {
         return true;
       }
     }
-    cursor = cursor.parent;
+    const parent: Node | null = cursor.parent;
+    cursor =
+      cursorType === 'template_substitution' && parent?.type === 'template_string'
+        ? parent.parent
+        : parent;
     depth += 1;
   }
   return false;

@@ -147,27 +147,25 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
       console.warn(`Failed to parse ${filePath}:`, error);
     }
 
+    const lineCount = content.split('\n').length;
+    const exceedsASTChunkingLimits =
+      Buffer.byteLength(content, 'utf8') > MAX_AST_CHUNK_FILE_SIZE ||
+      lineCount > MAX_AST_CHUNK_FILE_LINES;
+    const useASTChunking = usesTreeSitterSymbols && !exceedsASTChunkingLimits;
+
     const metadata: Record<string, unknown> = {
       analyzer: this.name,
       fileSize: content.length,
-      lineCount: content.split('\n').length,
-      chunkStrategy: usesTreeSitterSymbols ? 'ast-aligned' : 'line-or-component'
+      lineCount,
+      chunkStrategy: useASTChunking ? 'ast-aligned' : 'line-or-component'
     };
 
-    if (usesTreeSitterSymbols && treeSitterGrammar) {
+    if (treeSitterGrammar) {
       metadata.treeSitterGrammar = treeSitterGrammar;
+    }
+    if (useASTChunking) {
       metadata.symbolAware = true;
     }
-
-    // Create chunks — use AST-aligned chunker when Tree-sitter symbols are available
-    // File ceiling pre-check: skip AST chunking for very large files
-    const lineCount = content.split('\n').length;
-    const byteSize = Buffer.byteLength(content, 'utf8');
-    const useASTChunking =
-      usesTreeSitterSymbols &&
-      treeSitterSymbols.length > 0 &&
-      byteSize <= MAX_AST_CHUNK_FILE_SIZE &&
-      lineCount <= MAX_AST_CHUNK_FILE_LINES;
 
     let chunks: CodeChunk[];
     if (useASTChunking) {
@@ -208,7 +206,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         filePath,
         relativePath,
         language,
-        components,
+        exceedsASTChunkingLimits ? [] : components,
         metadata
       );
     }

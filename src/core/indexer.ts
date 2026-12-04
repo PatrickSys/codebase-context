@@ -847,7 +847,7 @@ export class CodebaseIndexer {
                 patternDetector.track(
                   pattern.category,
                   pattern.name,
-                  snippet ? { file: normalizedRelPath, snippet } : undefined,
+                  { file: normalizedRelPath, snippet },
                   fileDate
                 );
               }
@@ -1115,10 +1115,18 @@ export class CodebaseIndexer {
         console.error(`Found ${Object.keys(tsconfigPaths).length} path aliases in tsconfig.json`);
       }
 
+      const graphData = internalFileGraph.toJSON();
+      const importedBy: Record<string, string[]> = {};
+      for (const [file, deps] of Object.entries(graphData.imports)) {
+        for (const dep of deps) {
+          (importedBy[dep] ??= []).push(file);
+        }
+      }
+
       const intelligence = {
         header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
         libraryUsage: libraryStats,
-        patterns: patternDetector.getAllPatterns(),
+        patterns: patternDetector.getAllPatterns(importedBy),
         goldenFiles: patternDetector.getGoldenFiles(5),
         // tsconfig paths help AI understand import aliases (e.g., @mycompany/* -> libs/*)
         // This reveals which @scoped packages are internal vs external
@@ -1128,25 +1136,13 @@ export class CodebaseIndexer {
           topUsed: importGraph.getTopUsed(30)
         },
         // Internal file graph for circular dependency and unused export detection
-        internalFileGraph: internalFileGraph.toJSON(),
+        internalFileGraph: graphData,
         generatedAt
       };
       await fs.writeFile(intelligencePath, JSON.stringify(intelligence, null, 2));
 
       // Write relationships sidecar (versioned, for fast lookup)
       const relationshipsPath = path.join(generationDirectory, RELATIONSHIPS_FILENAME);
-      const graphData = internalFileGraph.toJSON();
-
-      // Build reverse import map (importedBy)
-      const importedBy: Record<string, string[]> = {};
-      if (graphData.imports) {
-        for (const [file, deps] of Object.entries(graphData.imports)) {
-          for (const dep of deps as string[]) {
-            if (!importedBy[dep]) importedBy[dep] = [];
-            importedBy[dep].push(file);
-          }
-        }
-      }
 
       // Build symbol export map (exportedBy)
       const exportedBy: Record<string, string[]> = {};

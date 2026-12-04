@@ -244,6 +244,7 @@ import { calculateTrend } from './git-dates.js';
 
 export class PatternDetector {
   private patterns: Map<string, Map<string, number>> = new Map();
+  private exampleFiles = new Map<string, Map<string, boolean>>();
   private canonicalExamples: Map<string, { file: string; snippet: string }> = new Map();
   private patternFileDates: Map<string, number[]> = new Map(); // Track ALL file dates per pattern (timestamps)
   private goldenFiles: GoldenFile[] = [];
@@ -256,7 +257,7 @@ export class PatternDetector {
   track(
     category: string,
     patternName: string,
-    example?: { file: string; snippet: string },
+    example?: { file: string; snippet?: string },
     fileDate?: Date
   ): void {
     if (!this.patterns.has(category)) {
@@ -277,12 +278,18 @@ export class PatternDetector {
       }
     }
 
-    // Smart Canonical Example Selection
     const exampleKey = `${category}:${patternName}`;
-
     if (example) {
+      const files = this.exampleFiles.get(exampleKey) ?? new Map<string, boolean>();
+      files.set(example.file, Boolean(example.snippet) || files.get(example.file) === true);
+      this.exampleFiles.set(exampleKey, files);
+    }
+
+    // Keep the canonical snippet selection independent of the ranked file list.
+    if (example?.snippet) {
+      const canonical = { file: example.file, snippet: example.snippet };
       if (!this.canonicalExamples.has(exampleKey)) {
-        this.canonicalExamples.set(exampleKey, example);
+        this.canonicalExamples.set(exampleKey, canonical);
       } else {
         // Check if new example is better
         const existing = this.canonicalExamples.get(exampleKey)!;
@@ -293,7 +300,7 @@ export class PatternDetector {
         const oldIsPriority = isCoreOrShared(existing.file);
 
         if (newIsPriority && !oldIsPriority) {
-          this.canonicalExamples.set(exampleKey, example);
+          this.canonicalExamples.set(exampleKey, canonical);
         } else if (newIsPriority === oldIsPriority) {
           // Priority 2: Concise length (but not too short)
           const newLen = example.snippet.length;
@@ -301,7 +308,7 @@ export class PatternDetector {
 
           // If current is very long (>200 chars) and new is shorter but substantial (>50), take new
           if (oldLen > 200 && newLen < oldLen && newLen > 50) {
-            this.canonicalExamples.set(exampleKey, example);
+            this.canonicalExamples.set(exampleKey, canonical);
           }
         }
       }
@@ -410,7 +417,23 @@ export class PatternDetector {
     return new Date(dates[p90Index]);
   }
 
-  getConsensus(category: string): PatternUsageStats[string] | null {
+  private rankExampleFiles(key: string, importedBy: Record<string, string[]>): string[] {
+    return [...(this.exampleFiles.get(key) ?? [])]
+      .sort(([fileA, snippetA], [fileB, snippetB]) => {
+        return (
+          Number(snippetB) - Number(snippetA) ||
+          (importedBy[fileB]?.length ?? 0) - (importedBy[fileA]?.length ?? 0) ||
+          fileA.localeCompare(fileB)
+        );
+      })
+      .slice(0, 3)
+      .map(([file]) => file);
+  }
+
+  getConsensus(
+    category: string,
+    importedBy: Record<string, string[]> = {}
+  ): PatternUsageStats[string] | null {
     const categoryPatterns = this.patterns.get(category);
     if (!categoryPatterns || categoryPatterns.size === 0) return null;
 
@@ -458,7 +481,7 @@ export class PatternDetector {
         name: primaryName,
         count: primaryCount,
         frequency: `${primaryFreq}%`,
-        examples: canonicalExample ? [canonicalExample.file] : [],
+        examples: this.rankExampleFiles(exampleKey, importedBy),
         canonicalExample: canonicalExample,
         newestFileDate: primaryDate?.toISOString(),
         trend: primaryTrend,
@@ -474,6 +497,7 @@ export class PatternDetector {
         newestFileDate: alt.date?.toISOString(),
         trend: alt.trend,
         canonicalExample: this.canonicalExamples.get(`${category}:${alt.name}`),
+        examples: this.rankExampleFiles(`${category}:${alt.name}`, importedBy),
         guidance: this.generateGuidance(alt.name, alt.frequency, alt.trend, true)
       }));
     }
@@ -481,11 +505,11 @@ export class PatternDetector {
     return result;
   }
 
-  getAllPatterns(): PatternUsageStats {
+  getAllPatterns(importedBy: Record<string, string[]> = {}): PatternUsageStats {
     const stats: PatternUsageStats = {};
 
     for (const category of this.patterns.keys()) {
-      const consensus = this.getConsensus(category);
+      const consensus = this.getConsensus(category, importedBy);
       if (consensus) {
         stats[category] = consensus;
       }

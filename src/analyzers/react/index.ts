@@ -317,6 +317,12 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
     return metadata;
   }
 
+  getSnippetPattern(category: string, name: string): RegExp | null {
+    return category === 'stateManagement' && name === 'React Context'
+      ? /\bcreateContext\s*[<(]/
+      : null;
+  }
+
   summarize(chunk: CodeChunk): string {
     const componentName =
       typeof chunk.metadata.componentName === 'string' ? chunk.metadata.componentName : undefined;

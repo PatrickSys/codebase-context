@@ -1,13 +1,43 @@
 import { withToolIndexSnapshot } from './index-snapshot.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { promises as fs } from 'fs';
-import type { ToolContext, ToolResponse } from './types.js';
+import type { PatternResponse, ToolContext, ToolResponse } from './types.js';
 import { readMemoriesFile } from '../memory/store.js';
 import {
   isComplementaryPatternConflict,
   shouldSkipLegacyTestingFrameworkCategory
 } from '../patterns/semantics.js';
 import type { IntelligenceData, IntelligenceGoldenFile, PatternsData } from '../types/index.js';
+
+const MAX_EXEMPLARS = 3;
+
+function rankExemplars(patterns: PatternsData): NonNullable<PatternResponse['results']> {
+  const groups = Object.entries(patterns).flatMap(([category, { primary, alsoDetected }]) => {
+    const candidates = [...(primary ? [primary] : []), ...(alsoDetected ?? [])];
+    return candidates.map((candidate) => ({
+      category,
+      pattern: candidate.name,
+      files: candidate.examples?.length
+        ? candidate.examples
+        : candidate.canonicalExample?.file
+          ? [candidate.canonicalExample.file]
+          : []
+    }));
+  });
+  const ranked: NonNullable<PatternResponse['results']> = [];
+  const seen = new Set<string>();
+  // Give each detected variant one exemplar before taking a second example from it.
+  for (let rank = 0; rank < MAX_EXEMPLARS; rank++) {
+    for (const { category, pattern, files } of groups) {
+      const file = files[rank];
+      if (!file || seen.has(file)) continue;
+      seen.add(file);
+      ranked.push({ file, category, pattern });
+      if (ranked.length === MAX_EXEMPLARS) return ranked;
+    }
+  }
+  return ranked;
+}
 
 /**
  * Filter golden files by category prefix keys in their patterns map.
@@ -112,6 +142,11 @@ async function handlePinned(
       if (intel.tsconfigPaths) {
         result.tsconfigPaths = intel.tsconfigPaths;
       }
+    }
+
+    const exemplars = rankExemplars((result.patterns as PatternsData | undefined) ?? {});
+    if (exemplars.length > 0) {
+      result.results = exemplars;
     }
 
     // Load and append matching memories

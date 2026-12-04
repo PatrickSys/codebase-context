@@ -512,6 +512,7 @@ export interface CodebaseConfig {
     provider?: 'transformers' | 'openai' | 'ollama' | 'custom';
     model?: string;
     batchSize?: number;
+    requestTimeoutMs?: number;
   };
 
   // Optimization flags

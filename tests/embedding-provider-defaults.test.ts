@@ -139,3 +139,39 @@ it('indexes with the Ollama default model when only the provider is set in index
     await rm(rootPath, { recursive: true, force: true });
   }
 });
+
+it('uses the indexer’s configured Ollama timeout ahead of the environment timeout', async () => {
+  vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', '60000');
+  const apiEndpoint = 'http://127.0.0.1:11434';
+  const requestTimeoutMs = 200;
+  vi.stubGlobal('fetch', async (_url: string, { signal }: RequestInit) => {
+    signal?.throwIfAborted();
+    return Response.json({}, { status: 404 });
+  });
+  const { CodebaseIndexer } = await import('../src/core/indexer.js');
+  const rootPath = await mkdtemp(join(tmpdir(), 'cbc-ollama-timeout-'));
+  // Expire the request immediately so a dropped option cannot stall the test.
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(AbortSignal.abort());
+
+  try {
+    await writeFile(
+      join(rootPath, 'source.ts'),
+      'export function greeting() { return "hello"; }\n'
+    );
+    const indexer = new CodebaseIndexer({
+      rootPath,
+      config: {
+        skipEmbedding: false,
+        embedding: { provider: 'ollama', apiEndpoint, requestTimeoutMs }
+      }
+    });
+
+    await expect(indexer.index()).rejects.toThrow(
+      `Ollama request to ${apiEndpoint}/api/show timed out after ${requestTimeoutMs} ms`
+    );
+    expect(timeout).toHaveBeenCalledWith(requestTimeoutMs);
+  } finally {
+    timeout.mockRestore();
+    await rm(rootPath, { recursive: true, force: true });
+  }
+});

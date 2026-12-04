@@ -75,6 +75,8 @@ EMBEDDING_PROVIDER=ollama node /path/to/codebase-context/dist/index.js reindex -
 
 Native Ollama uses `http://localhost:11434` by default. Set `OLLAMA_HOST` to use a different server. This provider needs LanceDB storage and uses Ollama's native API without an API key. To use the OpenAI API or a compatible endpoint instead, set `EMBEDDING_PROVIDER=openai` and `OPENAI_API_KEY`. Set `OPENAI_BASE_URL` to the compatible API base, including `/v1` where required.
 
+Each Ollama request has a 120-second deadline. Set `OLLAMA_REQUEST_TIMEOUT_MS` to a positive integer in milliseconds to change it. For programmatic indexing, `embedding.requestTimeoutMs` takes precedence over the environment variable.
+
 Your AI client may send returned code to its own model provider; CBC does not control that connection. Project memory also travels with the repository if you commit and push it.
 
 Generated index data should stay out of version control. To share project memory while ignoring the generated index:

@@ -96,10 +96,22 @@ export function normalizeMemories(raw: unknown): Memory[] {
   return out;
 }
 
+async function loadMemoriesFile(memoryPath: string): Promise<Memory[]> {
+  const content = await fs.readFile(memoryPath, 'utf-8').catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  });
+  if (content === undefined) return [];
+  const raw: unknown = JSON.parse(content);
+  if (!Array.isArray(raw)) throw new Error('Memory file must contain an array.');
+  return normalizeMemories(raw);
+}
+
 export async function readMemoriesFile(memoryPath: string): Promise<Memory[]> {
   try {
-    const content = await fs.readFile(memoryPath, 'utf-8');
-    return normalizeMemories(JSON.parse(content));
+    return await loadMemoriesFile(memoryPath);
   } catch {
     return [];
   }
@@ -129,7 +141,7 @@ export async function appendMemoryFile(
   memory: Memory
 ): Promise<{ status: 'added' | 'duplicate'; memory: Memory }> {
   return mutateMemoryFile(memoryPath, async () => {
-    const existing = await readMemoriesFile(memoryPath);
+    const existing = await loadMemoriesFile(memoryPath);
     const found = existing.find((m) => m.id === memory.id);
     if (found) return { status: 'duplicate', memory: found };
     existing.push(memory);

@@ -783,7 +783,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
   }
 
   private determineLayer(filePath: string, components: CodeComponent[]): ArchitecturalLayer {
-    const lowerPath = filePath.toLowerCase();
+    const lowerPath = filePath.replace(/\\/g, '/').toLowerCase();
 
     // Check path-based patterns
     if (

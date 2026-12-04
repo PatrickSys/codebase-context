@@ -48,7 +48,14 @@ const APP_ROUTE_FILE_KINDS: Readonly<Record<string, NextRouteKind>> = {
   template: 'template',
   default: 'default',
   forbidden: 'forbidden',
-  unauthorized: 'unauthorized'
+  unauthorized: 'unauthorized',
+  robots: 'route',
+  sitemap: 'route',
+  manifest: 'route',
+  'opengraph-image': 'route',
+  'twitter-image': 'route',
+  icon: 'route',
+  'apple-icon': 'route'
 };
 
 interface NextRoutingInfo {
@@ -367,13 +374,13 @@ function matchesNextAppRouterConvention(filePath: string): boolean {
 }
 
 function isInAppRouter(filePath: string): boolean {
-  const normalizedPath = filePath.replace(/\\/g, '/');
-  return normalizedPath.includes('/app/') || normalizedPath.includes('/src/app/');
+  return /(^|\/)app\//.test(filePath.replace(/\\/g, '/'));
 }
 
 function isInPagesRouter(filePath: string): boolean {
   const normalizedPath = filePath.replace(/\\/g, '/');
-  return normalizedPath.includes('/pages/') || normalizedPath.includes('/src/pages/');
+  // app/pages can contain Nuxt pages or be a segment of the App Router.
+  return /(^|\/)pages\//.test(normalizedPath) && !/(^|\/)app\/pages\//.test(normalizedPath);
 }
 
 function computeRoutePath(

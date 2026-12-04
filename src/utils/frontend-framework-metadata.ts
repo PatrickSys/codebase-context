@@ -1,98 +1,82 @@
 import type { FrameworkInfo } from '../types/index.js';
 import { normalizeAnalyzerVersion } from '../analyzers/shared/metadata.js';
 
-function hasDep(deps: Record<string, string>, name: string): boolean {
-  return Object.prototype.hasOwnProperty.call(deps, name);
-}
+const FRONTEND_FRAMEWORKS = [
+  {
+    name: 'Nuxt',
+    type: 'vue',
+    anchors: ['nuxt', '@nuxt/kit'],
+    dependencies: ['nuxt', '@nuxt/kit', '@nuxt/schema', 'vue']
+  },
+  {
+    name: 'SvelteKit',
+    type: 'svelte',
+    anchors: ['@sveltejs/kit'],
+    dependencies: ['@sveltejs/kit', 'svelte', '@sveltejs/vite-plugin-svelte', 'vite']
+  },
+  {
+    name: 'Vue',
+    type: 'vue',
+    anchors: ['vue'],
+    dependencies: ['vue', '@vitejs/plugin-vue', 'vue-router', 'pinia', 'vite']
+  },
+  {
+    name: 'Svelte',
+    type: 'svelte',
+    anchors: ['svelte'],
+    dependencies: ['svelte', '@sveltejs/vite-plugin-svelte', 'vite']
+  }
+] as const;
 
-/**
- * Detect Vue / Nuxt / Svelte / SvelteKit from merged package dependencies.
- * Uses the same MIN_INDICATORS=3 gate as indexer.selectFramework.
- */
+/** Use the same three-indicator threshold as indexer.selectFramework for each candidate. */
 export function detectFrontendFrameworkFromDeps(
   deps: Record<string, string>
 ): FrameworkInfo | undefined {
-  const indicators: string[] = [];
+  for (const { name, type, anchors, dependencies } of FRONTEND_FRAMEWORKS) {
+    const anchor = anchors.find((dependency) => Object.hasOwn(deps, dependency));
+    if (!anchor) continue;
 
-  if (hasDep(deps, 'nuxt')) indicators.push('dep:nuxt');
-  if (hasDep(deps, '@nuxt/kit')) indicators.push('dep:@nuxt/kit');
-  if (hasDep(deps, '@nuxt/schema')) indicators.push('dep:@nuxt/schema');
-  if (hasDep(deps, 'vue')) indicators.push('dep:vue');
-  if (hasDep(deps, '@sveltejs/kit')) indicators.push('dep:@sveltejs/kit');
-  if (hasDep(deps, '@sveltejs/vite-plugin-svelte')) {
-    indicators.push('dep:@sveltejs/vite-plugin-svelte');
-  }
-  if (hasDep(deps, 'svelte')) indicators.push('dep:svelte');
-  if (hasDep(deps, 'vite')) indicators.push('dep:vite');
+    const indicators = dependencies
+      .filter((dependency) => Object.hasOwn(deps, dependency))
+      .map((dependency) => `dep:${dependency}`);
+    if (indicators.length < 3) continue;
 
-  if (indicators.length < 3) {
-    return undefined;
-  }
-
-  if (indicators.includes('dep:nuxt') || indicators.includes('dep:@nuxt/kit')) {
     return {
-      name: 'Nuxt',
-      version: normalizeAnalyzerVersion(deps.nuxt ?? deps['@nuxt/kit'] ?? 'unknown'),
-      type: 'vue',
-      variant: 'nuxt',
-      uiLibraries: hasDep(deps, 'tailwindcss') ? ['Tailwind'] : undefined,
-      indicators
-    };
-  }
-
-  if (indicators.includes('dep:@sveltejs/kit')) {
-    return {
-      name: 'SvelteKit',
-      version: normalizeAnalyzerVersion(deps['@sveltejs/kit']),
-      type: 'svelte',
-      indicators
-    };
-  }
-
-  if (indicators.includes('dep:vue')) {
-    return {
-      name: 'Vue',
-      version: normalizeAnalyzerVersion(deps.vue),
-      type: 'vue',
-      indicators
-    };
-  }
-
-  if (indicators.includes('dep:svelte')) {
-    return {
-      name: 'Svelte',
-      version: normalizeAnalyzerVersion(deps.svelte),
-      type: 'svelte',
-      indicators
+      name,
+      type,
+      version: normalizeAnalyzerVersion(deps[anchor]),
+      indicators,
+      ...(name === 'Nuxt' && { variant: 'nuxt' }),
+      ...(name === 'Nuxt' && Object.hasOwn(deps, 'tailwindcss') && { uiLibraries: ['Tailwind'] })
     };
   }
 
   return undefined;
 }
 
-export function extractSingleFileComponentScript(
-  content: string,
-  kind: 'vue' | 'svelte'
-): { body: string; language: 'typescript' | 'javascript' } | null {
-  const tag = 'script';
-  const match = content.match(new RegExp(`<${tag}([^>]*)>([\\s\\S]*?)<\\/${tag}>`, 'i'));
-  if (!match?.[2]) {
-    return null;
+interface ComponentScript {
+  body: string;
+  lineOffset: number;
+  jsx: boolean;
+}
+
+export function extractSingleFileComponentScripts(content: string): ComponentScript[] {
+  // Match comments as a whole so examples inside them are skipped, and allow > inside quoted attributes.
+  const tags =
+    /<!--[\s\S]*?-->|<script(?=[\s>])((?:"[^"]*"|'[^']*'|[^"'<>])*)>([\s\S]*?)<\/script\s*>/gi;
+  const scripts: ComponentScript[] = [];
+  for (const { 1: attrs, 2: body, index } of content.matchAll(tags)) {
+    if (!body?.trim()) continue;
+
+    const bodyStart = index + '<script'.length + attrs.length + 1;
+    const attributes = attrs.matchAll(/([^\s=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s]+)))?/g);
+    const lang = Array.from(attributes).find(([, name]) => name.toLowerCase() === 'lang');
+    const language = (lang?.[2] ?? lang?.[3] ?? lang?.[4])?.toLowerCase();
+    scripts.push({
+      body,
+      lineOffset: content.slice(0, bodyStart).split('\n').length - 1,
+      jsx: language === 'tsx' || language === 'jsx'
+    });
   }
-
-  const attrs = match[1] ?? '';
-  const body = match[2].trim();
-  if (!body) {
-    return null;
-  }
-
-  const isTypeScript =
-    /\blang\s*=\s*['"]ts['"]/i.test(attrs) ||
-    /\blang\s*=\s*['"]typescript['"]/i.test(attrs) ||
-    (kind === 'svelte' && attrs.includes('lang="ts"'));
-
-  return {
-    body,
-    language: isTypeScript ? 'typescript' : 'javascript'
-  };
+  return scripts;
 }

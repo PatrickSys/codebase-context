@@ -15,7 +15,7 @@ describe('NextJsAnalyzer', () => {
     expect(analyzer.canAnalyze('/tmp/file.tsx', 'import React from "react";')).toBe(false);
   });
 
-  it('ignores SvelteKit route files and Nuxt app/pages vue files', () => {
+  it('keeps SvelteKit and Nuxt files out of Next.js Pages Router detection', () => {
     const analyzer = new NextJsAnalyzer();
 
     expect(
@@ -24,9 +24,32 @@ describe('NextJsAnalyzer', () => {
         'export async function load() { return {}; }'
       )
     ).toBe(false);
-    expect(
-      analyzer.canAnalyze('/repo/app/pages/home.vue', '<template><main /></template>')
-    ).toBe(false);
+    expect(analyzer.canAnalyze('/repo/app/pages/home.ts', 'export default {};')).toBe(false);
+    expect(analyzer.canAnalyze('/repo/src/pages/home.tsx', 'export default () => null;')).toBe(
+      true
+    );
+    expect(analyzer.canAnalyze('/repo/app/pages/page.tsx', 'export default () => null;')).toBe(
+      true
+    );
+  });
+
+  it.each([
+    'app/robots.ts',
+    'src/app/sitemap.js',
+    'app/shop/opengraph-image.tsx',
+    'app/shop/twitter-image.tsx',
+    'app/manifest.ts',
+    'app/shop/icon.tsx',
+    'app/shop/apple-icon.tsx'
+  ])('recognizes the App Router metadata route %s without Next.js imports', async (file) => {
+    const analyzer = new NextJsAnalyzer();
+    const filePath = path.resolve(file);
+    const source = 'export default function handle() { return null; }';
+    expect(analyzer.canAnalyze(filePath, source)).toBe(true);
+    expect((await analyzer.analyze(filePath, source)).metadata.nextjs).toMatchObject({
+      router: 'app',
+      kind: 'route'
+    });
   });
 
   it('detects app router pages, client components, and metadata exports', async () => {

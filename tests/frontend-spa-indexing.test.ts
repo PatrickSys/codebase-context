@@ -1,16 +1,40 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { isCodeFile, detectLanguage } from '../src/utils/language-detection.js';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
-import { NextJsAnalyzer } from '../src/analyzers/nextjs/index.js';
-import {
-  detectFrontendFrameworkFromDeps,
-  extractSingleFileComponentScript
-} from '../src/utils/frontend-framework-metadata.js';
+import { CodebaseIndexer } from '../src/core/indexer.js';
+import { resolveIndexArtifact } from '../src/core/index-generation.js';
+import type { CodeChunk } from '../src/types/index.js';
+import { detectFrontendFrameworkFromDeps } from '../src/utils/frontend-framework-metadata.js';
+import { detectLanguage, isCodeFile } from '../src/utils/language-detection.js';
 
-describe('frontend single-file component support', () => {
+const vueSource = [
+  '<template>',
+  '  <button>Save</button>',
+  '</template>',
+  '',
+  '<script lang="ts">',
+  '',
+  'import { ref } from "vue";',
+  'export function buttonCount() { return ref(0); }',
+  '</script>'
+].join('\r\n');
+
+const svelteSource = [
+  '<script module>',
+  'import { get } from "svelte/store";',
+  'export const read = get;',
+  '</script>',
+  '<script lang="ts">',
+  'import { tick } from "svelte";',
+  'async function render(): Promise<void> { await tick(); }',
+  'export { render };',
+  '</script>',
+  '<button onclick={render}>Refresh</button>'
+].join('\n');
+
+describe('frontend single-file components', () => {
   it('treats .vue and .svelte as code files', () => {
     expect(isCodeFile('src/Button.vue')).toBe(true);
     expect(isCodeFile('routes/+page.svelte')).toBe(true);
@@ -18,98 +42,154 @@ describe('frontend single-file component support', () => {
     expect(detectLanguage('Page.svelte')).toBe('svelte');
   });
 
-  it('extracts script blocks from vue and svelte files', () => {
-    const vue = extractSingleFileComponentScript(
-      '<script setup lang="ts">export const x = 1</script><template></template>',
-      'vue'
-    );
-    expect(vue).toEqual({ body: 'export const x = 1', language: 'typescript' });
-
-    const svelte = extractSingleFileComponentScript(
-      '<script lang="ts">export let name = "";</script>',
-      'svelte'
-    );
-    expect(svelte?.language).toBe('typescript');
+  it('keeps script positions relative to a template-first Vue file', async () => {
+    const result = await new GenericAnalyzer().analyze('Button.vue', vueSource);
+    expect(result.imports).toMatchObject([{ source: 'vue', line: 7 }]);
+    expect(result.components).toMatchObject([{ name: 'buttonCount', startLine: 8, endLine: 8 }]);
+    expect(result.chunks[0]).toMatchObject({ metadata: { componentName: 'buttonCount' } });
+    expect(result.chunks[0]?.content).toContain('export function buttonCount()');
   });
 
-  it('indexes vue components through the generic analyzer', async () => {
-    const fixture = path.join(process.cwd(), 'tests/fixtures/frontend-vue-mini/Button.vue');
-    const analyzer = new GenericAnalyzer();
-    expect(analyzer.canAnalyze(fixture)).toBe(true);
-
-    const content = await import('node:fs/promises').then((fs) => fs.readFile(fixture, 'utf-8'));
-    const result = await analyzer.analyze(fixture, content);
-    expect(result.chunks.length).toBeGreaterThan(0);
-    const serialized = JSON.stringify(result);
-    expect(serialized.includes('ButtonProps')).toBe(true);
+  it('parses Vue setup attributes with quoted angle brackets and skips an empty script', async () => {
+    const source = [
+      '<script>  </script>',
+      '<script setup lang="ts" generic="T extends Foo<Bar>">',
+      'const props = defineProps<T>();',
+      '</script>'
+    ].join('\n');
+    const result = await new GenericAnalyzer().analyze('Button.vue', source);
+    expect(result.components).toMatchObject([{ name: 'props', startLine: 3 }]);
   });
 
-  it('does not classify SvelteKit +page files or Nuxt app/pages vue as Next.js', () => {
-    const analyzer = new NextJsAnalyzer();
-    expect(
-      analyzer.canAnalyze(
-        '/repo/packages/kit/test/+page.server.js',
-        'export async function load() { return {}; }'
-      )
-    ).toBe(false);
-    expect(
-      analyzer.canAnalyze(
-        '/repo/playgrounds/nuxt/app/pages/typography.vue',
-        '<template><div /></template>'
-      )
-    ).toBe(false);
-    expect(
-      analyzer.canAnalyze(
-        path.join(process.cwd(), 'app', 'dashboard', 'page.tsx'),
-        'export default function Page() { return null; }'
-      )
-    ).toBe(true);
+  it('keeps both Vue script blocks even when they declare the same local name', async () => {
+    const source = [
+      '<script>',
+      'const local = 1;',
+      'export { local as defaultValue };',
+      '</script>',
+      '<script setup lang="tsx">',
+      'const local = () => <button>Save</button>;',
+      '</script>'
+    ].join('\n');
+    const result = await new GenericAnalyzer().analyze('Button.vue', source);
+    expect(result.exports.map((item) => item.name)).toEqual(['defaultValue']);
+    expect(result.components).toMatchObject([
+      { name: 'local', type: 'variable', startLine: 2 },
+      { name: 'local', type: 'function', startLine: 6 }
+    ]);
   });
 
-  it('detects Nuxt and SvelteKit framework metadata from dependencies', () => {
+  it('collects imports, exports and declarations from both Svelte script scopes', async () => {
+    const result = await new GenericAnalyzer().analyze('+page.svelte', svelteSource);
+    expect(result.imports).toMatchObject([
+      { source: 'svelte/store', line: 2 },
+      { source: 'svelte', line: 6 }
+    ]);
+    expect(result.exports.map((item) => item.name)).toEqual(['read', 'render']);
+    expect(result.components).toMatchObject([
+      { name: 'read', startLine: 3 },
+      { name: 'render', startLine: 7 }
+    ]);
+  });
+
+  it('indexes both component types and detects the framework from the temp repo manifest', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-frontend-'));
+    try {
+      await Promise.all([
+        writeFile(path.join(root, 'Button.vue'), vueSource),
+        writeFile(path.join(root, '+page.svelte'), svelteSource),
+        writeFile(
+          path.join(root, 'package.json'),
+          JSON.stringify({
+            name: 'frontend-test',
+            dependencies: { vue: '^3.5.0' },
+            devDependencies: { '@vitejs/plugin-vue': '^6.0.0', vite: '^7.0.0' }
+          })
+        )
+      ]);
+      const indexer = new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } });
+      await indexer.index();
+      const { chunks }: { chunks: CodeChunk[] } = JSON.parse(
+        await readFile(await resolveIndexArtifact(root, 'index.json'), 'utf8')
+      );
+      expect(chunks).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ relativePath: 'package.json', language: 'json' }),
+          expect.objectContaining({
+            relativePath: 'Button.vue',
+            language: 'vue',
+            content: expect.stringContaining('export function buttonCount()'),
+            metadata: expect.objectContaining({ analyzer: 'generic', componentName: 'buttonCount' })
+          }),
+          expect.objectContaining({
+            relativePath: '+page.svelte',
+            language: 'svelte',
+            content: expect.stringContaining('async function render()'),
+            metadata: expect.objectContaining({ analyzer: 'generic', componentName: 'render' })
+          })
+        ])
+      );
+      expect((await indexer.detectMetadata()).framework).toMatchObject({
+        name: 'Vue',
+        type: 'vue'
+      });
+      for (const [file, source] of [
+        ['Button.vue', vueSource],
+        ['+page.svelte', svelteSource]
+      ]) {
+        const lines = source.split(/\r?\n/);
+        for (const chunk of chunks.filter((item) => item.relativePath === file)) {
+          expect(chunk.content).toBe(lines.slice(chunk.startLine - 1, chunk.endLine).join('\n'));
+        }
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('frontend framework dependency indicators', () => {
+  it('uses only Nuxt or SvelteKit ecosystem indicators even in a mixed workspace', () => {
     const nuxt = detectFrontendFrameworkFromDeps({
       nuxt: '^4.0.0',
       '@nuxt/kit': 'catalog:',
-      vue: '^3.5.0'
+      vue: '^3.5.0',
+      svelte: '^5.0.0'
     });
-    expect(nuxt?.type).toBe('vue');
-    expect(nuxt?.name).toBe('Nuxt');
+    expect(nuxt).toMatchObject({
+      type: 'vue',
+      name: 'Nuxt',
+      indicators: ['dep:nuxt', 'dep:@nuxt/kit', 'dep:vue']
+    });
 
     const kit = detectFrontendFrameworkFromDeps({
       '@sveltejs/kit': '^2.0.0',
       svelte: '^5.0.0',
-      vite: '^6.0.0'
+      vite: '^6.0.0',
+      vue: '^3.5.0'
     });
-    expect(kit?.type).toBe('svelte');
-    expect(kit?.name).toBe('SvelteKit');
-  });
-});
-
-describe('frontend fixture indexing smoke', () => {
-  it('writes vue files into a temp project manifest via glob include patterns', async () => {
-    const root = path.join(process.cwd(), 'tests/fixtures/frontend-vue-mini');
-    const analyzer = new GenericAnalyzer();
-    const filePath = path.join(root, 'Button.vue');
-    const content = await import('node:fs/promises').then((fs) => fs.readFile(filePath, 'utf-8'));
-    const result = await analyzer.analyze(filePath, content);
-    expect(result.language).toBe('vue');
-    expect(result.chunks[0]?.metadata.analyzer).toBe('generic');
+    expect(kit).toMatchObject({
+      type: 'svelte',
+      name: 'SvelteKit',
+      indicators: ['dep:@sveltejs/kit', 'dep:svelte', 'dep:vite']
+    });
   });
 
-  it('creates an isolated vue file for incremental tests', async () => {
-    const dir = path.join(process.cwd(), 'tests/fixtures/.tmp', randomUUID());
-    const filePath = path.join(dir, 'Widget.vue');
-    const source =
-      '<script setup lang="ts">export type WidgetProps = { id: string };</script><template></template>';
-    await mkdir(dir, { recursive: true });
-    try {
-      await writeFile(filePath, source);
-      const analyzer = new GenericAnalyzer();
-      expect(analyzer.canAnalyze(filePath)).toBe(true);
-      const result = await analyzer.analyze(filePath, source);
-      expect(result.chunks.length).toBeGreaterThan(0);
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
+  it('recognizes plain Vue with its Vite plugin and ignores a weak competing Nuxt claim', () => {
+    const vue = detectFrontendFrameworkFromDeps({
+      nuxt: '^4.0.0',
+      vue: '^3.5.0',
+      '@vitejs/plugin-vue': '^6.0.0',
+      vite: '^7.0.0'
+    });
+    expect(vue).toMatchObject({
+      type: 'vue',
+      name: 'Vue',
+      indicators: ['dep:vue', 'dep:@vitejs/plugin-vue', 'dep:vite']
+    });
+  });
+
+  it('does not pool weak signals across ecosystems to meet the threshold', () => {
+    expect(detectFrontendFrameworkFromDeps({ nuxt: '4', svelte: '5', vite: '6' })).toBeUndefined();
   });
 });

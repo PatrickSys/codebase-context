@@ -46,8 +46,11 @@ describe('frontend single-file components', () => {
     const result = await new GenericAnalyzer().analyze('Button.vue', vueSource);
     expect(result.imports).toMatchObject([{ source: 'vue', line: 7 }]);
     expect(result.components).toMatchObject([{ name: 'buttonCount', startLine: 8, endLine: 8 }]);
-    expect(result.chunks[0]).toMatchObject({ metadata: { componentName: 'buttonCount' } });
-    expect(result.chunks[0]?.content).toContain('export function buttonCount()');
+    const declarationChunk = result.chunks.find(
+      (chunk) => chunk.metadata.componentName === 'buttonCount'
+    );
+    expect(declarationChunk).toMatchObject({ startLine: 3, endLine: 9 });
+    expect(declarationChunk?.content).toContain('export function buttonCount()');
   });
 
   it('parses Vue setup attributes with quoted angle brackets and skips an empty script', async () => {
@@ -93,11 +96,26 @@ describe('frontend single-file components', () => {
   });
 
   it('indexes both component types and detects the framework from the temp repo manifest', async () => {
+    const markupRows = Array.from({ length: 12 }, (_, row) => `<p>Row ${row + 1}</p>`);
+    const indexedVueSource = [
+      '<style>.vue-save { color: teal; }</style>',
+      '<template>',
+      '<button class="vue-save">Save draft</button>',
+      ...markupRows,
+      '</template>',
+      vueSource.slice(vueSource.indexOf('<script'))
+    ].join('\r\n');
+    const indexedSvelteSource = [
+      svelteSource,
+      ...markupRows,
+      '<button class="svelte-reload">Reload draft</button>',
+      '<style>.svelte-reload { color: orange; }</style>'
+    ].join('\n');
     const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-frontend-'));
     try {
       await Promise.all([
-        writeFile(path.join(root, 'Button.vue'), vueSource),
-        writeFile(path.join(root, '+page.svelte'), svelteSource),
+        writeFile(path.join(root, 'Button.vue'), indexedVueSource),
+        writeFile(path.join(root, '+page.svelte'), indexedSvelteSource),
         writeFile(
           path.join(root, 'package.json'),
           JSON.stringify({
@@ -133,14 +151,26 @@ describe('frontend single-file components', () => {
         name: 'Vue',
         type: 'vue'
       });
-      for (const [file, source] of [
-        ['Button.vue', vueSource],
-        ['+page.svelte', svelteSource]
-      ]) {
+      for (const [file, source, markup, style] of [
+        ['Button.vue', indexedVueSource, 'Save draft', '.vue-save { color: teal; }'],
+        ['+page.svelte', indexedSvelteSource, 'Reload draft', '.svelte-reload { color: orange; }']
+      ] as const) {
+        const fileChunks = chunks.filter((item) => item.relativePath === file);
+        const indexedText = fileChunks.map((chunk) => chunk.content).join('\n');
+        expect.soft(indexedText, file).toContain(markup);
+        expect.soft(indexedText, file).toContain(style);
+
         const lines = source.split(/\r?\n/);
-        for (const chunk of chunks.filter((item) => item.relativePath === file)) {
+        for (const chunk of fileChunks) {
           expect(chunk.content).toBe(lines.slice(chunk.startLine - 1, chunk.endLine).join('\n'));
         }
+        const uncoveredLines = lines.flatMap((_, index) => {
+          const line = index + 1;
+          return fileChunks.some((chunk) => chunk.startLine <= line && line <= chunk.endLine)
+            ? []
+            : [line];
+        });
+        expect.soft(uncoveredLines, file).toEqual([]);
       }
     } finally {
       await rm(root, { recursive: true, force: true });

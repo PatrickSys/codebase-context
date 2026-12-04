@@ -113,6 +113,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
   ): Promise<AnalysisResult> {
     const language = detectLanguage(filePath);
     const relativePath = path.relative(process.cwd(), filePath);
+    const isSingleFileComponent = language === 'vue' || language === 'svelte';
 
     // Parse based on language
     let components: CodeComponent[] = [];
@@ -132,10 +133,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         usesTreeSitterSymbols = true;
       }
 
-      const scripts =
-        language === 'vue' || language === 'svelte'
-          ? extractSingleFileComponentScripts(content)
-          : [];
+      const scripts = isSingleFileComponent ? extractSingleFileComponentScripts(content) : [];
       if (scripts.length > 0) {
         // Module and instance/setup scripts have separate scopes and may use different syntax.
         components = [];
@@ -238,7 +236,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         metadata
       );
 
-      if (exceedsASTChunkingLimits && chunkComponents.length > 0) {
+      if ((exceedsASTChunkingLimits || isSingleFileComponent) && chunkComponents.length > 0) {
         const componentChunks = chunks.sort((a, b) => a.startLine - b.startLine);
         chunks = [];
         let coveredThrough = 0;

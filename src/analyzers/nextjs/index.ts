@@ -26,6 +26,7 @@ type NextRouteKind =
   | 'page'
   | 'layout'
   | 'route'
+  | 'metadata'
   | 'api'
   | 'loading'
   | 'error'
@@ -48,15 +49,23 @@ const APP_ROUTE_FILE_KINDS: Readonly<Record<string, NextRouteKind>> = {
   template: 'template',
   default: 'default',
   forbidden: 'forbidden',
-  unauthorized: 'unauthorized',
-  robots: 'route',
-  sitemap: 'route',
-  manifest: 'route',
-  'opengraph-image': 'route',
-  'twitter-image': 'route',
-  icon: 'route',
-  'apple-icon': 'route'
+  unauthorized: 'unauthorized'
 };
+
+type AppMetadataFile =
+  | { kind: 'root'; suffix: '.txt' | '.webmanifest' }
+  | { kind: 'sitemap' }
+  | { kind: 'image' };
+
+const APP_METADATA_FILES: ReadonlyMap<string, AppMetadataFile> = new Map<string, AppMetadataFile>([
+  ['robots', { kind: 'root', suffix: '.txt' }],
+  ['manifest', { kind: 'root', suffix: '.webmanifest' }],
+  ['sitemap', { kind: 'sitemap' }],
+  ['opengraph-image', { kind: 'image' }],
+  ['twitter-image', { kind: 'image' }],
+  ['icon', { kind: 'image' }],
+  ['apple-icon', { kind: 'image' }]
+]);
 
 interface NextRoutingInfo {
   router: NextRouter;
@@ -106,7 +115,6 @@ export class NextJsAnalyzer implements FrameworkAnalyzer {
         ? 'typescript'
         : 'javascript';
     const relativePath = path.relative(process.cwd(), filePath);
-    const routing = analyzeRouting(filePath, content);
 
     const imports: ImportStatement[] = [];
     const exports: ExportStatement[] = [];
@@ -114,37 +122,20 @@ export class NextJsAnalyzer implements FrameworkAnalyzer {
     const components: CodeComponent[] = [];
     const detectedPatterns: DetectedPattern[] = [];
 
-    if (routing.router === 'app') {
-      detectedPatterns.push({ category: 'routing', name: 'Next.js App Router' });
-    }
-    if (routing.router === 'pages') {
-      detectedPatterns.push({ category: 'routing', name: 'Next.js Pages Router' });
-    }
-    if (routing.isClientComponent) {
-      detectedPatterns.push({ category: 'componentStyle', name: '"use client"' });
-    }
-    if (routing.kind === 'route') {
-      detectedPatterns.push({ category: 'routing', name: 'Route Handler' });
-    }
-    if (routing.kind === 'api') {
-      detectedPatterns.push({ category: 'routing', name: 'API Route' });
-    }
-    if (routing.kind === 'proxy') {
-      detectedPatterns.push({ category: 'routing', name: 'Proxy' });
-    }
-    if (routing.hasMetadata) {
-      detectedPatterns.push({ category: 'metadata', name: 'Next.js metadata' });
-    }
-
+    let program: ReturnType<typeof parse> | undefined;
     try {
-      const program = parse(content, {
+      program = parse(content, {
         loc: true,
         range: true,
         comment: true,
         jsx: extension.includes('x'),
         sourceType: 'module'
       });
+    } catch (error) {
+      console.warn(`Failed to parse Next.js file ${filePath}:`, error);
+    }
 
+    if (program) {
       for (const statement of program.body) {
         if (statement.type === 'ImportDeclaration' && typeof statement.source.value === 'string') {
           const source = statement.source.value;
@@ -164,21 +155,52 @@ export class NextJsAnalyzer implements FrameworkAnalyzer {
 
         appendExports(exports, statement);
       }
+    }
 
-      if (routing.kind !== 'unknown') {
-        components.push({
-          name: routing.routePath || path.basename(filePath),
-          type: 'module',
-          componentType: routing.kind,
-          startLine: 1,
-          endLine: content.split('\n').length,
-          metadata: {
-            nextjs: routing
-          }
-        });
-      }
-    } catch (error) {
-      console.warn(`Failed to parse Next.js file ${filePath}:`, error);
+    const exportNames =
+      program?.body.some(
+        (statement) =>
+          statement.type === 'ExportAllDeclaration' &&
+          !statement.exported &&
+          statement.exportKind !== 'type'
+      ) || !program
+        ? undefined
+        : exports.map((item) => item.name);
+    const routing = analyzeRouting(filePath, content, exportNames);
+
+    if (routing.router === 'app') {
+      detectedPatterns.push({ category: 'routing', name: 'Next.js App Router' });
+    }
+    if (routing.router === 'pages') {
+      detectedPatterns.push({ category: 'routing', name: 'Next.js Pages Router' });
+    }
+    if (routing.isClientComponent) {
+      detectedPatterns.push({ category: 'componentStyle', name: '"use client"' });
+    }
+    if (routing.kind === 'route') {
+      detectedPatterns.push({ category: 'routing', name: 'Route Handler' });
+    }
+    if (routing.kind === 'api') {
+      detectedPatterns.push({ category: 'routing', name: 'API Route' });
+    }
+    if (routing.kind === 'proxy') {
+      detectedPatterns.push({ category: 'routing', name: 'Proxy' });
+    }
+    if (routing.hasMetadata || routing.kind === 'metadata') {
+      detectedPatterns.push({ category: 'metadata', name: 'Next.js metadata' });
+    }
+
+    if (program && routing.kind !== 'unknown') {
+      components.push({
+        name: routing.routePath || path.basename(filePath),
+        type: 'module',
+        componentType: routing.kind,
+        startLine: 1,
+        endLine: content.split('\n').length,
+        metadata: {
+          nextjs: routing
+        }
+      });
     }
 
     const chunks = await createChunksFromCode(
@@ -322,7 +344,11 @@ export class NextJsAnalyzer implements FrameworkAnalyzer {
   }
 }
 
-function analyzeRouting(filePath: string, content: string): NextRoutingInfo {
+function analyzeRouting(
+  filePath: string,
+  content: string,
+  exportNames: readonly string[] | undefined
+): NextRoutingInfo {
   const normalizedPath = filePath.replace(/\\/g, '/');
   const baseName = path.basename(normalizedPath, path.extname(normalizedPath));
   const router: NextRouter = isProxyFile(filePath)
@@ -333,15 +359,21 @@ function analyzeRouting(filePath: string, content: string): NextRoutingInfo {
         ? 'pages'
         : 'unknown';
 
+  const metadataFile = router === 'app' ? APP_METADATA_FILES.get(baseName) : undefined;
+  const routePath =
+    router === 'app' || router === 'pages'
+      ? computeRoutePath(router, normalizedPath, metadataFile, exportNames)
+      : null;
+
   let kind: NextRouteKind = 'unknown';
   if (router === 'proxy') {
     kind = 'proxy';
   } else if (router === 'app') {
-    const fileName = path.basename(normalizedPath);
-    const appFileKind = getAppRouteFileKind(fileName);
-    if (appFileKind) {
-      kind = appFileKind;
-    }
+    kind = metadataFile
+      ? routePath
+        ? 'route'
+        : 'metadata'
+      : (getAppRouteFileKind(baseName) ?? 'unknown');
   } else if (router === 'pages') {
     if (normalizedPath.includes('/pages/api/') || normalizedPath.includes('/src/pages/api/')) {
       kind = 'api';
@@ -353,8 +385,7 @@ function analyzeRouting(filePath: string, content: string): NextRoutingInfo {
   return {
     router,
     kind,
-    routePath:
-      router === 'app' || router === 'pages' ? computeRoutePath(router, normalizedPath) : null,
+    routePath,
     isClientComponent: hasUseClientDirective(content),
     hasMetadata:
       /\bexport\s+(?:const|async\s+function|function)\s+(metadata|generateMetadata)\b/.test(content)
@@ -370,7 +401,8 @@ function matchesNextAppRouterConvention(filePath: string): boolean {
   if (!isInAppRouter(filePath)) {
     return false;
   }
-  return getAppRouteFileKind(path.basename(filePath)) !== null;
+  const baseName = path.basename(filePath, path.extname(filePath));
+  return getAppRouteFileKind(baseName) !== null || APP_METADATA_FILES.has(baseName);
 }
 
 function isInAppRouter(filePath: string): boolean {
@@ -385,7 +417,9 @@ function isInPagesRouter(filePath: string): boolean {
 
 function computeRoutePath(
   router: Extract<NextRouter, 'app' | 'pages'>,
-  normalizedFilePath: string
+  normalizedFilePath: string,
+  metadataFile: AppMetadataFile | undefined,
+  exportNames: readonly string[] | undefined
 ): string | null {
   const pathSegments = normalizedFilePath.split('/').filter(Boolean);
   const routerDirectory = router === 'app' ? 'app' : 'pages';
@@ -401,6 +435,9 @@ function computeRoutePath(
   }
 
   const baseName = path.basename(fileName, path.extname(fileName));
+  if (metadataFile) {
+    return computeMetadataRoutePath(routeSegments, baseName, metadataFile, exportNames);
+  }
   if (router === 'pages' && isPagesSystemFile(baseName)) {
     return null;
   }
@@ -409,12 +446,41 @@ function computeRoutePath(
   }
 
   const cleanedSegments = routeSegments
-    .filter((segment) => !segment.startsWith('(') && !segment.startsWith('@'))
+    .filter((segment) => !isAppRoutingSegment(segment))
     .map((segment) => (segment === 'index' ? '' : segment))
     .filter((segment) => segment.length > 0);
 
   const route = `/${cleanedSegments.join('/')}`;
   return route === '/' ? '/' : route.replace(/\/+/g, '/');
+}
+
+function computeMetadataRoutePath(
+  routeSegments: string[],
+  baseName: string,
+  metadataFile: AppMetadataFile,
+  exportNames: readonly string[] | undefined
+): string | null {
+  if (metadataFile.kind === 'root') {
+    return routeSegments.length === 0 ? `/${baseName}${metadataFile.suffix}` : null;
+  }
+
+  const generator = metadataFile.kind === 'sitemap' ? 'generateSitemaps' : 'generateImageMetadata';
+  if (!exportNames || exportNames.includes(generator)) {
+    return null;
+  }
+
+  const urlSegments = routeSegments.filter((segment) => !isAppRoutingSegment(segment));
+  // Next adds a hash to image paths under route groups and parallel slots.
+  if (metadataFile.kind === 'image' && urlSegments.length !== routeSegments.length) {
+    return null;
+  }
+
+  const endpoint = metadataFile.kind === 'sitemap' ? `${baseName}.xml` : baseName;
+  return `/${[...urlSegments, endpoint].join('/')}`;
+}
+
+function isAppRoutingSegment(segment: string): boolean {
+  return segment.startsWith('(') || segment.startsWith('@');
 }
 
 function hasUseClientDirective(content: string): boolean {
@@ -425,9 +491,8 @@ function isPagesSystemFile(baseName: string): boolean {
   return ['_app', '_document', '_error', '_middleware'].includes(baseName);
 }
 
-function getAppRouteFileKind(fileName: string): NextRouteKind | null {
-  const baseName = path.basename(fileName, path.extname(fileName));
-  return APP_ROUTE_FILE_KINDS[baseName] || null;
+function getAppRouteFileKind(baseName: string): NextRouteKind | null {
+  return Object.hasOwn(APP_ROUTE_FILE_KINDS, baseName) ? APP_ROUTE_FILE_KINDS[baseName] : null;
 }
 
 function isProxyFile(filePath: string): boolean {
@@ -505,9 +570,9 @@ function appendExports(exports: ExportStatement[], statement: TSESTree.Statement
       return;
     }
     for (const specifier of statement.specifiers) {
-      if (specifier.exported.type === 'Identifier') {
-        exports.push({ name: specifier.exported.name, isDefault: false, type: 're-export' });
-      }
+      const name =
+        'value' in specifier.exported ? String(specifier.exported.value) : specifier.exported.name;
+      exports.push({ name, isDefault: false, type: 're-export' });
     }
     return;
   }

@@ -34,22 +34,54 @@ describe('NextJsAnalyzer', () => {
   });
 
   it.each([
-    'app/robots.ts',
-    'src/app/sitemap.js',
-    'app/shop/opengraph-image.tsx',
-    'app/shop/twitter-image.tsx',
-    'app/manifest.ts',
-    'app/shop/icon.tsx',
-    'app/shop/apple-icon.tsx'
-  ])('recognizes the App Router metadata route %s without Next.js imports', async (file) => {
+    ['app/robots.ts', '/robots.txt'],
+    ['src/app/sitemap.js', '/sitemap.xml'],
+    ['app/(catalog)/index/sitemap.ts', '/index/sitemap.xml'],
+    ['app/shop/opengraph-image.tsx', '/shop/opengraph-image'],
+    ['app/shop/twitter-image.tsx', '/shop/twitter-image'],
+    ['app/manifest.ts', '/manifest.webmanifest'],
+    ['app/shop/icon.tsx', '/shop/icon'],
+    ['app/shop/apple-icon.tsx', '/shop/apple-icon']
+  ])('reports the endpoint for App Router metadata file %s', async (file, routePath) => {
     const analyzer = new NextJsAnalyzer();
     const filePath = path.resolve(file);
     const source = 'export default function handle() { return null; }';
     expect(analyzer.canAnalyze(filePath, source)).toBe(true);
-    expect((await analyzer.analyze(filePath, source)).metadata.nextjs).toMatchObject({
+    const result = await analyzer.analyze(filePath, source);
+    expect(result.metadata.nextjs).toMatchObject({
       router: 'app',
-      kind: 'route'
+      kind: 'route',
+      routePath
     });
+    expect(analyzer.summarize(result.chunks[0])).toBe(
+      `Next.js route for "${routePath}" (app, server).`
+    );
+  });
+
+  it.each([
+    ['app/shop/sitemap.ts', 'export function generateSitemaps() { return [{ id: 0 }]; }'],
+    ['app/shop/icon.tsx', 'export { images as generateImageMetadata } from "./images";'],
+    ['app/(catalog)/shop/opengraph-image.tsx', ''],
+    ['app/shop/@modal/twitter-image.tsx', '']
+  ])('identifies metadata in %s without claiming one fixed endpoint', async (file, generator) => {
+    const analyzer = new NextJsAnalyzer();
+    const result = await analyzer.analyze(
+      path.resolve(file),
+      `${generator}\nexport default function handle() { return null; }`
+    );
+
+    expect(result.metadata.nextjs).toMatchObject({
+      router: 'app',
+      kind: 'metadata',
+      routePath: null
+    });
+    expect(result.metadata.detectedPatterns).not.toContainEqual({
+      category: 'routing',
+      name: 'Route Handler'
+    });
+    expect(analyzer.summarize(result.chunks[0])).toBe(
+      `Next.js code in ${path.basename(file)}: lines 1-2.`
+    );
   });
 
   it('detects app router pages, client components, and metadata exports', async () => {

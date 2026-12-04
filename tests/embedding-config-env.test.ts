@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 describe('DEFAULT_EMBEDDING_CONFIG environment', () => {
   beforeEach(() => {
     vi.resetModules();
+    vi.stubEnv('EMBEDDING_PROVIDER', undefined);
     vi.stubEnv('EMBEDDING_MODEL', undefined);
     vi.stubEnv('OPENAI_BASE_URL', undefined);
   });
@@ -12,7 +13,6 @@ describe('DEFAULT_EMBEDDING_CONFIG environment', () => {
   });
 
   it('uses OPENAI_BASE_URL when set', async () => {
-    vi.stubEnv('EMBEDDING_PROVIDER', 'openai');
     vi.stubEnv('OPENAI_BASE_URL', 'http://127.0.0.1:11434/v1/');
     const { DEFAULT_EMBEDDING_CONFIG } = await import('../src/embeddings/types.js');
     expect(DEFAULT_EMBEDDING_CONFIG.apiEndpoint).toBe('http://127.0.0.1:11434/v1');

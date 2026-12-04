@@ -27,7 +27,6 @@ import { getSupportedExtensions, isBinaryFile, isCodeFile } from '../utils/langu
 import {
   assertEmbeddingRuntimeAvailable,
   getEmbeddingProvider,
-  getConfiguredDimensions,
   DEFAULT_MODEL,
   resolveEmbeddingModel,
   resolveEmbeddingProvider
@@ -142,6 +141,8 @@ export interface IndexerOptions {
 interface PersistedIndexingStats {
   indexedFiles: number;
   totalChunks: number;
+  searchableChunks?: number;
+  chunkLimitApplied?: boolean;
   totalFiles: number;
   generatedAt: string;
 }
@@ -561,6 +562,8 @@ export class CodebaseIndexer {
           this.updateProgress('complete', 100);
           stats.duration = Date.now() - startTime;
           stats.completedAt = new Date();
+          // The counts below are restored from the baseline generation, which stays published.
+          if (baselineMeta) stats.buildId = baselineMeta.buildId;
 
           let restoredFromPersistedStats = false;
 
@@ -819,8 +822,6 @@ export class CodebaseIndexer {
               return lines.slice(start, end).join('\n').trim();
             };
 
-            const relPath = file.split(/[\\/]/).slice(-3).join('/');
-
             // Get file date for pattern momentum tracking
             // Try multiple path formats since git uses forward slashes
             const normalizedRelPath = path.relative(this.rootPath, file).replace(/\\/g, '/');
@@ -830,23 +831,23 @@ export class CodebaseIndexer {
             // Framework analyzers return detectedPatterns in metadata - we just forward them
             // This keeps the indexer framework-agnostic
             if (
-              result.metadata?.detectedPatterns &&
-              Array.isArray(result.metadata.detectedPatterns)
+              Array.isArray(result.metadata?.detectedPatterns) &&
+              result.metadata.detectedPatterns.length > 0
             ) {
+              // Ask analyzer registry for snippet pattern (framework-agnostic delegation)
+              const analyzer = analyzerRegistry.findAnalyzer(file, content, resolvedProjectOptions);
               for (const pattern of result.metadata.detectedPatterns as Array<{
                 category: string;
                 name: string;
               }>) {
                 // Try to extract a relevant snippet for the pattern
-                // Ask analyzer registry for snippet pattern (framework-agnostic delegation)
-                const analyzer = analyzerRegistry.findAnalyzer(file);
                 const snippetPattern =
                   analyzer?.getSnippetPattern?.(pattern.category, pattern.name) ?? null;
                 const snippet = snippetPattern ? extractSnippet(snippetPattern) : undefined;
                 patternDetector.track(
                   pattern.category,
                   pattern.name,
-                  snippet ? { file: relPath, snippet } : undefined,
+                  snippet ? { file: normalizedRelPath, snippet } : undefined,
                   fileDate
                 );
               }
@@ -867,7 +868,7 @@ export class CodebaseIndexer {
               for (const p of detectedPatterns) {
                 patternFlags[`${p.category}:${p.name}`] = true;
               }
-              patternDetector.trackGoldenFile(relPath, patternScore, patternFlags);
+              patternDetector.trackGoldenFile(normalizedRelPath, patternScore, patternFlags);
             }
 
             // Update component statistics
@@ -950,7 +951,9 @@ export class CodebaseIndexer {
       let chunksToEmbed = chunksForEmbedding;
       if (chunksForEmbedding.length > maxChunks) {
         console.warn(
-          `WARNING: ${chunksForEmbedding.length} chunks exceed limit. Indexing first ${maxChunks} chunks.`
+          `WARNING: ${chunksForEmbedding.length} chunks exceed the searchable limit (${maxChunks}). ` +
+            `Only the first ${maxChunks} chunks are indexed for search. ` +
+            `Raise projects[].parsing.maxChunks in ~/.codebase-context/config.json for this repo root.`
         );
         chunksToEmbed = chunksForEmbedding.slice(0, maxChunks);
       }
@@ -1045,7 +1048,7 @@ export class CodebaseIndexer {
         const storagePath = path.join(generationDirectory, VECTOR_DB_DIRNAME);
         const storageProvider = await getStorageProvider(
           { path: storagePath },
-          diff ? { expectedDimensions: getConfiguredDimensions(this.config.embedding) } : undefined
+          diff ? { expectedDimensions: chunksWithEmbeddings[0]?.embedding.length } : undefined
         );
 
         try {
@@ -1092,8 +1095,10 @@ export class CodebaseIndexer {
       // Keyword index always uses ALL chunks (full regen)
       const indexPath = path.join(generationDirectory, KEYWORD_INDEX_FILENAME);
       // Memory safety: cap keyword index too
-      const keywordChunks =
-        allChunks.length > maxChunks ? allChunks.slice(0, maxChunks) : allChunks;
+      const chunkLimitApplied = allChunks.length > maxChunks;
+      const keywordChunks = chunkLimitApplied ? allChunks.slice(0, maxChunks) : allChunks;
+      stats.searchableChunks = keywordChunks.length;
+      stats.chunkLimitApplied = chunkLimitApplied;
       await fs.writeFile(
         indexPath,
         JSON.stringify({
@@ -1200,6 +1205,8 @@ export class CodebaseIndexer {
       const persistedStats: PersistedIndexingStats = {
         indexedFiles: stats.indexedFiles,
         totalChunks: stats.totalChunks,
+        searchableChunks: stats.searchableChunks,
+        chunkLimitApplied: stats.chunkLimitApplied,
         totalFiles: stats.totalFiles,
         generatedAt
       };
@@ -1243,6 +1250,7 @@ export class CodebaseIndexer {
       // post-commit housekeeping fault must not enter the staging rollback path.
       stagingDir = null;
       await publishIndexGeneration(this.rootPath, generationMeta);
+      stats.buildId = buildId;
 
       // Phase 5: Complete
       this.updateProgress('complete', 100);
@@ -1258,7 +1266,7 @@ export class CodebaseIndexer {
         );
       } else {
         console.error(`Indexing complete in ${stats.duration}ms`);
-        console.error(`Indexed ${stats.indexedFiles} files, ${stats.totalChunks} chunks`);
+        console.error(formatIndexingProgressSummary(stats));
       }
 
       return stats;
@@ -1526,7 +1534,7 @@ export class CodebaseIndexer {
         `${(incoming as FrameworkInfo).type}(${(incoming as FrameworkInfo).indicators?.length ?? 0})`
       );
     if (claimed.length > 0) {
-      console.debug(
+      console.error(
         '[selectFramework] dropped %d claim(s) below MIN_INDICATORS=%d: %s',
         claimed.length,
         MIN_INDICATORS,
@@ -1582,4 +1590,24 @@ export class CodebaseIndexer {
   getProgress(): IndexingProgress {
     return { ...this.progress };
   }
+}
+
+export function formatIndexingProgressSummary(stats: IndexingStats): string {
+  const searchable = stats.searchableChunks ?? stats.totalChunks;
+  if (stats.chunkLimitApplied && searchable < stats.totalChunks) {
+    return (
+      `Indexed ${stats.indexedFiles} files, ${stats.totalChunks} chunks analyzed, ` +
+      `${searchable} chunks searchable (limit applied)`
+    );
+  }
+  return `Indexed ${stats.indexedFiles} files, ${stats.totalChunks} chunks`;
+}
+
+export function formatIndexingCompleteLine(stats: IndexingStats): string {
+  const searchable = stats.searchableChunks ?? stats.totalChunks;
+  const durationSec = (stats.duration / 1000).toFixed(2);
+  if (stats.chunkLimitApplied && searchable < stats.totalChunks) {
+    return `Complete: ${stats.indexedFiles} files, ${searchable}/${stats.totalChunks} chunks searchable in ${durationSec}s`;
+  }
+  return `Complete: ${stats.indexedFiles} files, ${stats.totalChunks} chunks in ${durationSec}s`;
 }

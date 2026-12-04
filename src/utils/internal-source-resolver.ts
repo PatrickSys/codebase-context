@@ -146,7 +146,12 @@ export class InternalSourceResolver {
       return { status: 'unresolved', reason: 'outside-root' };
     const matchingAlias = matchesPathAlias(specifier, this.compilerOptions.paths ?? {});
     const bareSpecifier = !specifier.startsWith('.') && !path.isAbsolute(specifier);
-    if (bareSpecifier && matchingAlias.length === 0 && !this.compilerOptions.baseUrl) {
+    if (
+      bareSpecifier &&
+      !specifier.startsWith('#') &&
+      matchingAlias.length === 0 &&
+      !this.compilerOptions.baseUrl
+    ) {
       return { status: 'unresolved', reason: 'external' };
     }
     const resolved = ts.resolveModuleName(specifier, importerPath, this.compilerOptions, ts.sys)

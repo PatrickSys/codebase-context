@@ -39,6 +39,22 @@ import {
   VECTOR_DB_DIRNAME
 } from '../constants/codebase-context.js';
 
+/** Explicit filenames/relative paths and long hyphenated stems in a query. */
+export function extractQueryPathTokens(query: string): string[] {
+  const tokens = new Set<string>();
+  for (const match of query
+    .replace(/\\/g, '/')
+    .matchAll(/\b(?:[a-z0-9_.-]+\/)*[a-z0-9][a-z0-9_.-]*\.[a-z][a-z0-9]*\b/gi)) {
+    tokens.add(match[0].toLowerCase());
+  }
+  for (const match of query.matchAll(/\b([a-z][a-z0-9-]*(?:-[a-z0-9]+){2,})\b/gi)) {
+    if (match[1].length >= 12) {
+      tokens.add(match[1].toLowerCase());
+    }
+  }
+  return [...tokens];
+}
+
 export interface SearchOptions {
   useSemanticSearch?: boolean;
   useKeywordSearch?: boolean;
@@ -853,7 +869,29 @@ export class CodebaseSearcher {
       ({ item }) => checkedSources.get(path.resolve(this.rootPath, item.filePath)) !== null
     );
     if (availableCandidates.length > candidateLimit) validation.candidateBudgetExhausted = true;
-    const candidates = availableCandidates.slice(0, candidateLimit);
+    // Nomination already scans indexed text. Use its distinct query clues to
+    // choose the bounded evidence window, rather than letting corpus order
+    // hide relevant implementations behind hundreds of one-clue mentions.
+    // Substrings only nominate; exact lexical and current-source checks below
+    // still govern admission and confidence.
+    const candidates = availableCandidates
+      .map((result) => {
+        const text = [
+          result.item.content,
+          path.basename(result.item.relativePath),
+          ...this.indexedDeclarationNames(result.item),
+          ...(result.item.exports ?? [])
+        ]
+          .join(' ')
+          .toLowerCase();
+        const clues = [...queryTerms.values()].filter((aliases) =>
+          aliases.some((alias) => text.includes(alias))
+        ).length;
+        return { result, clues };
+      })
+      .sort((a, b) => b.clues - a.clues || a.result.refIndex - b.result.refIndex)
+      .slice(0, candidateLimit)
+      .map(({ result }) => result);
     const unavailableBefore = [...checkedSources.values()].filter(
       (source) => source === null
     ).length;
@@ -1419,6 +1457,15 @@ export class CodebaseSearcher {
       );
     }
 
+    const pathTokens = extractQueryPathTokens(query);
+    if (pathTokens.length > 0) {
+      scoredResults.sort(
+        (a, b) =>
+          this.pathTokenMatchStrength(b.filePath, pathTokens) -
+          this.pathTokenMatchStrength(a.filePath, pathTokens)
+      );
+    }
+
     // File-level deduplication
     const seenFiles = new Set<string>();
     const deduped: SearchResult[] = [];
@@ -1758,6 +1805,15 @@ export class CodebaseSearcher {
       }
     }
 
+    const pathTokens = extractQueryPathTokens(query);
+    if (pathTokens.length > 0) {
+      bestResults.sort(
+        (a, b) =>
+          this.pathTokenMatchStrength(b.filePath, pathTokens) -
+          this.pathTokenMatchStrength(a.filePath, pathTokens)
+      );
+    }
+
     const results = bestResults.map((result) => {
       const lines = checkedSources.get(path.resolve(this.rootPath, result.filePath));
       if (lines == null) {
@@ -1863,6 +1919,10 @@ export class CodebaseSearcher {
     }
 
     const queryVector = await this.embeddingProvider.embed(query);
+    // The vector store applies scalar filters, but tags are stored as JSON.
+    const hasTagFilter = Boolean(filters?.tags?.length);
+    const matchesVectorFilters = (chunk: CodeChunk) =>
+      !hasTagFilter || this.matchesSearchFilters(chunk, filters);
 
     const budget: SourceInspectionBudget = {
       limit: Math.min(limit, MAX_CANDIDATE_WORK),
@@ -1883,8 +1943,11 @@ export class CodebaseSearcher {
         });
       if (results === null) return retained ?? [];
       retrievedWork += results.length;
+      const eligible = hasTagFilter
+        ? results.filter(({ chunk }) => matchesVectorFilters(chunk))
+        : results;
       const current = await this.selectCurrentCandidates(
-        results,
+        eligible,
         limit,
         (result) => result.chunk,
         validation,
@@ -1901,15 +1964,17 @@ export class CodebaseSearcher {
       const staleSources = new Set(
         [...validation.sources].filter(([, source]) => source === null).map(([file]) => file)
       );
-      if (staleSources.size === 0) {
+      if (staleSources.size === 0 && eligible.length === results.length) {
         if (requested < limit && results.length === requested)
           validation.candidateBudgetExhausted = true;
         return retained;
       }
-      const rejectedChunks = this.chunks.filter((chunk) =>
-        staleSources.has(path.resolve(this.rootPath, chunk.filePath))
+      const rejectedChunks = this.chunks.filter(
+        (chunk) =>
+          !matchesVectorFilters(chunk) ||
+          staleSources.has(path.resolve(this.rootPath, chunk.filePath))
       ).length;
-      // Widen by known rejected rows, never by an arbitrary multiplier. Sum of
+      // Widen by known filtered or stale rows, never by an arbitrary multiplier. Sum of
       // retrieved rows is bounded, and the query vector is reused for all retries.
       const next = Math.min(
         retainedCount || requested,
@@ -1940,20 +2005,23 @@ export class CodebaseSearcher {
       fuseResults = fuseResults.filter(({ item }) => this.matchesSearchFilters(item, filters));
     }
 
-    if (fuseResults.length === 0 || (fuseResults[0].score ?? 0) > KEYWORD_FUSE_OPTIONS.threshold!) {
-      const rescue = await this.rescueKeywordMatches(query, limit, filters, validation);
-      const seen = new Set(rescue.map(({ item }) => item.id));
-      fuseResults = [...rescue, ...fuseResults.filter(({ item }) => !seen.has(item.id))].sort(
-        (a, b) => (a.score ?? 0) - (b.score ?? 0)
-      );
-    }
-    const current = await this.selectCurrentCandidates(
-      fuseResults,
-      limit,
-      (result) => result.item,
-      validation
+    const pathTokens = extractQueryPathTokens(query);
+    const pathRescue: FuseResult<CodeChunk>[] = this.matchChunksByPathTokens(query, filters).map(
+      (chunk, refIndex) => ({ item: chunk, refIndex, score: 1 })
     );
-    return current
+    let rescue: FuseResult<CodeChunk>[] = [];
+    if (fuseResults.length === 0 || (fuseResults[0].score ?? 0) > KEYWORD_FUSE_OPTIONS.threshold!) {
+      rescue = await this.rescueKeywordMatches(query, limit, filters, validation);
+    }
+    const seen = new Set<string>();
+    fuseResults = [...rescue, ...fuseResults, ...pathRescue]
+      .sort((a, b) => (a.score ?? 0) - (b.score ?? 0))
+      .filter(({ item }) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
+    const scored = fuseResults
       .map((r) => {
         const chunk = r.item;
         let score = 1 - (r.score || 0);
@@ -1984,6 +2052,9 @@ export class CodebaseSearcher {
           score = Math.min(1.0, score + 0.1);
         }
 
+        const pathStrength = this.pathTokenMatchStrength(relativePathLower, pathTokens);
+        if (pathStrength > 0) score = Math.min(1.0, score + (pathStrength >= 2 ? 0.45 : 0.25));
+
         return {
           chunk,
           score
@@ -1991,9 +2062,81 @@ export class CodebaseSearcher {
       })
       .sort(
         (a, b) =>
+          this.pathTokenMatchStrength(b.chunk.relativePath, pathTokens) -
+            this.pathTokenMatchStrength(a.chunk.relativePath, pathTokens) ||
           Number(this.hasExactQueryDeclaration(b.chunk, query)) -
-            Number(this.hasExactQueryDeclaration(a.chunk, query)) || b.score - a.score
+            Number(this.hasExactQueryDeclaration(a.chunk, query)) ||
+          b.score - a.score
       );
+    if (pathTokens.length === 0) {
+      return this.selectCurrentCandidates(scored, limit, (result) => result.chunk, validation);
+    }
+    const seenFiles = new Set<string>();
+    const distinct = scored.filter(({ chunk }) => {
+      const key = this.indexedFileKey(chunk.filePath);
+      if (seenFiles.has(key)) return false;
+      seenFiles.add(key);
+      return true;
+    });
+    const current = await this.selectCurrentCandidates(
+      distinct,
+      limit,
+      (result) => result.chunk,
+      validation
+    );
+    const currentFiles = new Set(current.map(({ chunk }) => this.indexedFileKey(chunk.filePath)));
+    // Keep every returned witness inside the bounded body-check window, then
+    // admit siblings against already cached sources. Uninspected siblings are
+    // outside this window and must leave coverage explicitly partial.
+    const returnedIds = new Set(current.map(({ chunk }) => chunk.id));
+    const siblings = scored.filter(
+      ({ chunk }) =>
+        currentFiles.has(this.indexedFileKey(chunk.filePath)) && !returnedIds.has(chunk.id)
+    );
+    const siblingLimit = Math.max(0, MAX_CANDIDATE_WORK - current.length);
+    if (siblings.length > siblingLimit) validation.candidateBudgetExhausted = true;
+    await this.validateCandidateSources(
+      siblings.slice(0, siblingLimit).map(({ chunk }) => chunk),
+      validation
+    );
+    return current;
+  }
+
+  private pathTokenMatchStrength(file: string, tokens: string[]): number {
+    const normalizedPath = file.replace(/\\/g, '/').toLowerCase();
+    const relativePath = path.isAbsolute(file)
+      ? path.relative(this.rootPath, file).replace(/\\/g, '/').toLowerCase()
+      : normalizedPath;
+    // A project-relative match outranks a coincidental suffix in a nested tree.
+    if (relativePath.includes('/') && tokens.includes(relativePath)) return 3;
+
+    const base = path.posix.basename(normalizedPath);
+    const stem = base.replace(/\.[^.]+$/, '');
+    let strength = 0;
+    for (const token of tokens) {
+      if (
+        base === token ||
+        normalizedPath.endsWith(`/${token}`) ||
+        (!token.includes('.') && stem === token)
+      )
+        return 2;
+      if (normalizedPath.includes(token) || stem.includes(token.replace(/\.[^.]+$/, '')))
+        strength = 1;
+    }
+    return strength;
+  }
+
+  private matchChunksByPathTokens(query: string, filters?: SearchFilters): CodeChunk[] {
+    const tokens = extractQueryPathTokens(query);
+    if (tokens.length === 0) {
+      return [];
+    }
+    return this.chunks.filter((item) => {
+      if (!this.matchesSearchFilters(item, filters)) {
+        return false;
+      }
+      return this.pathTokenMatchStrength(item.relativePath, tokens) > 0;
+    });
   }
 
   private generateRelevanceReason(chunk: CodeChunk, query: string): string {

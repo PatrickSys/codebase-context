@@ -101,5 +101,6 @@ export const DEFAULT_EMBEDDING_CONFIG: EmbeddingConfig = {
   batchSize: 32,
   maxRetries: 3,
   apiKey: process.env.OPENAI_API_KEY,
-  apiEndpoint: resolveDefaultApiEndpoint(defaultProvider)
+  // Preserve the exported OpenAI base for callers that select OpenAI by spreading these defaults.
+  apiEndpoint: resolveDefaultApiEndpoint(defaultProvider) ?? resolveOpenAiApiEndpoint()
 };

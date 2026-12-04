@@ -126,6 +126,33 @@ describe('buildCodebaseMap', () => {
     expect(map.architecture.entrypoints).toEqual(['src/cli.ts', 'src/index.ts']);
   });
 
+  it('excludes vendored raw bundles from bounded map entrypoints and layers', async () => {
+    const rootPath = await createTempMapProject({
+      graph: {
+        imports: {
+          'live-from-ai/raw/index-BMtpUqT3.js': ['live-from-ai/raw/vendor.js'],
+          'NOW.md': [],
+          'scripts/context-route.mjs': ['NOW.md']
+        },
+        importedBy: {
+          'live-from-ai/raw/index-BMtpUqT3.js': [],
+          'NOW.md': ['scripts/context-route.mjs'],
+          'scripts/context-route.mjs': []
+        },
+        exports: {}
+      }
+    });
+    try {
+      const project = createProjectState(rootPath);
+      const map = await buildCodebaseMap(project);
+      expect(map.architecture.layers.map((layer) => layer.name)).not.toContain('live-from-ai');
+      expect(map.architecture.entrypoints.some((ep) => ep.includes('index-BMtpUqT3'))).toBe(false);
+      expect(map.architecture.entrypoints).toContain('scripts/context-route.mjs');
+    } finally {
+      await removeTempMapProject(rootPath);
+    }
+  });
+
   it('derives hub files: top 5 by importedBy count, sorted count-desc then alpha', async () => {
     const project = createProjectState(FIXTURE_ROOT);
     const map = await buildCodebaseMap(project, { mode: 'full' });
@@ -319,6 +346,28 @@ describe('buildCodebaseMap', () => {
         { file: 'src/core/map.ts', score: 0.95, reason: 'Factory' },
         { file: 'src/index.ts', score: 0.91, reason: 'Factory' }
       ]);
+    } finally {
+      await removeTempMapProject(rootPath);
+    }
+  });
+
+  it('keeps ordinary hyphenated source names while excluding fingerprinted bundles', async () => {
+    const files = ['src/query-builder.js', 'scripts/sync-grammars.mjs', 'assets/index-A1b2C3.js'];
+    const rootPath = await createTempMapProject({
+      goldenFiles: files.map((file) => ({ file, score: 0.9 })),
+      graph: {
+        imports: Object.fromEntries(files.map((file) => [file, ['src/common.js']])),
+        exports: Object.fromEntries(
+          files.map((file) => [file, [{ name: 'build', type: 'function' }]])
+        )
+      }
+    });
+    try {
+      const map = await buildCodebaseMap(createProjectState(rootPath));
+      expect(map.bestExamples.map((item) => item.file)).toEqual(files.slice(0, 2));
+      expect(map.architecture.apiSurface.map((item) => item.file).sort()).toEqual(
+        files.slice(0, 2).sort()
+      );
     } finally {
       await removeTempMapProject(rootPath);
     }

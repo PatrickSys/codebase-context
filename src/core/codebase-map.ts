@@ -78,6 +78,9 @@ const MAP_EXCLUDED_PATH_PATTERNS = [
   /(?:^|\/)(?:fixtures?|__fixtures__)(?:\/|$)/i,
   /(?:^|\/)(?:generated|__generated__)(?:\/|$)/i,
   /(?:^|\/)[^/]*\.(?:generated|gen|min)\.[^/]+$/i,
+  /(?:^|\/)raw(?:\/|$)/i,
+  /(?:^|\/)live-from-ai(?:\/|$)/i,
+  /[^/]+-(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{6,}\.(?:js|css|mjs|cjs)$/i,
   /\.snap$/i
 ] as const;
 
@@ -180,6 +183,7 @@ async function buildPinnedCodebaseMap(
   const entrypoints: string[] = [];
   for (const [file, imports] of Object.entries(graphImports)) {
     if (imports.length === 0) continue; // no imports — not an entrypoint
+    if (!isMapEligiblePath(file, mode)) continue;
     const importers = graphImportedBy[file];
     if (!importers || importers.length === 0) {
       entrypoints.push(file);
@@ -193,7 +197,7 @@ async function buildPinnedCodebaseMap(
     graphImportedBy
   ).map(([file, importers]) => ({ file, count: importers.length }));
   const hubFiles: string[] = sortByCountThenAlpha(
-    importedByCounts,
+    importedByCounts.filter(({ file }) => isMapEligiblePath(file, mode)),
     (x) => x.count,
     (x) => x.file
   )
@@ -204,7 +208,7 @@ async function buildPinnedCodebaseMap(
   const keyInterfaces = deriveKeyInterfaces(filteredChunks, graphImportedBy, mode);
 
   // --- API surface ---
-  const apiSurface = deriveApiSurface(boundedEntrypoints, graphExports, mode);
+  const apiSurface = deriveApiSurface(entrypoints, graphExports, mode);
 
   // --- Dependency hotspots ---
   const hotspots = deriveHotspots(graphImports, graphImportedBy, mode);
@@ -314,10 +318,18 @@ function deriveKeyInterfaces(
   const symbolChunks = chunks.filter(
     (c) => c.metadata?.symbolAware === true && SYMBOL_KINDS.has(c.metadata.symbolKind ?? '')
   );
-  const scored = symbolChunks.map((c) => ({
-    chunk: c,
-    importerCount: graphImportedBy[c.relativePath]?.length ?? 0
-  }));
+  const scored = symbolChunks.flatMap((chunk) => {
+    const { symbolName, symbolPath } = chunk.metadata;
+    const name = symbolPath?.at(-1) ?? symbolName ?? path.basename(chunk.relativePath);
+    // Only the header or first part of a partitioned symbol contains its declaration.
+    if (
+      symbolName?.startsWith(`${name}:`) &&
+      !/^:(?:header(?::1)?|1)$/.test(symbolName.slice(name.length))
+    ) {
+      return [];
+    }
+    return [{ chunk, name, importerCount: graphImportedBy[chunk.relativePath]?.length ?? 0 }];
+  });
   scored.sort((a, b) => {
     if (b.importerCount !== a.importerCount) return b.importerCount - a.importerCount;
     const lenDiff = a.chunk.content.length - b.chunk.content.length;
@@ -325,8 +337,8 @@ function deriveKeyInterfaces(
     return a.chunk.relativePath.localeCompare(b.chunk.relativePath);
   });
   return maybeLimit(scored, BOUNDED_SECTION_LIMITS.keyInterfaces, mode).map(
-    ({ chunk, importerCount }) => ({
-      name: chunk.metadata.symbolName ?? path.basename(chunk.relativePath),
+    ({ chunk, name, importerCount }) => ({
+      name,
       kind: chunk.metadata.symbolKind ?? 'unknown',
       file: chunk.relativePath,
       importerCount,

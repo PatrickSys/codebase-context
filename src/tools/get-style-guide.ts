@@ -75,6 +75,10 @@ async function handlePinned(
           const rawContent = await fs.readFile(file, 'utf-8');
           const content = rawContent.replace(/\r\n/g, '\n');
           const relativePath = path.relative(ctx.rootPath, file);
+          const categoryMatchesPath =
+            !categoryLower || relativePath.toLowerCase().includes(categoryLower);
+          const matchesCategory = (section: string): boolean =>
+            categoryMatchesPath || section.toLowerCase().includes(categoryLower);
 
           // Find relevant sections based on query
           const sections = content.split(/^##\s+/m);
@@ -82,11 +86,12 @@ async function handlePinned(
           if (limitedMode) {
             const headings = (content.match(/^##\s+.+$/gm) || [])
               .map((h) => h.trim())
-              .filter(Boolean)
-              .slice(0, LIMITED_MAX_SECTIONS_PER_FILE);
+              .filter(Boolean);
 
             if (headings.length > 0) {
-              relevantSections.push(...headings);
+              relevantSections.push(
+                ...headings.filter(matchesCategory).slice(0, LIMITED_MAX_SECTIONS_PER_FILE)
+              );
             } else {
               const words = content.split(/\s+/).filter(Boolean);
               if (words.length > 0) {
@@ -108,11 +113,7 @@ async function handlePinned(
             }
           }
 
-          const categoryMatch =
-            !categoryLower ||
-            relativePath.toLowerCase().includes(categoryLower) ||
-            relevantSections.some((section) => section.toLowerCase().includes(categoryLower));
-          if (!categoryMatch) {
+          if (!categoryMatchesPath && !relevantSections.some(matchesCategory)) {
             continue;
           }
 

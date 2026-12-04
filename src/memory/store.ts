@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import type { Memory, MemoryCategory, MemoryScope, MemoryType } from '../types/index.js';
+import { atomicWrite } from '../utils/atomic-write.js';
 
 type RawMemory = Partial<{
   id: unknown;
@@ -95,10 +96,22 @@ export function normalizeMemories(raw: unknown): Memory[] {
   return out;
 }
 
+async function loadMemoriesFile(memoryPath: string): Promise<Memory[]> {
+  const content = await fs.readFile(memoryPath, 'utf-8').catch((error: unknown) => {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  });
+  if (content === undefined) return [];
+  const raw: unknown = JSON.parse(content);
+  if (!Array.isArray(raw)) throw new Error('Memory file must contain an array.');
+  return normalizeMemories(raw);
+}
+
 export async function readMemoriesFile(memoryPath: string): Promise<Memory[]> {
   try {
-    const content = await fs.readFile(memoryPath, 'utf-8');
-    return normalizeMemories(JSON.parse(content));
+    return await loadMemoriesFile(memoryPath);
   } catch {
     return [];
   }
@@ -106,31 +119,49 @@ export async function readMemoriesFile(memoryPath: string): Promise<Memory[]> {
 
 export async function writeMemoriesFile(memoryPath: string, memories: Memory[]): Promise<void> {
   await fs.mkdir(path.dirname(memoryPath), { recursive: true });
-  await fs.writeFile(memoryPath, JSON.stringify(memories, null, 2));
+  await atomicWrite(memoryPath, JSON.stringify(memories, null, 2));
+}
+
+const pendingMemoryMutations = new Map<string, Promise<unknown>>();
+
+async function mutateMemoryFile<T>(memoryPath: string, operation: () => Promise<T>): Promise<T> {
+  const key = path.resolve(memoryPath);
+  const previous = pendingMemoryMutations.get(key) ?? Promise.resolve();
+  const current = previous.then(operation, operation);
+  pendingMemoryMutations.set(key, current);
+  try {
+    return await current;
+  } finally {
+    if (pendingMemoryMutations.get(key) === current) pendingMemoryMutations.delete(key);
+  }
 }
 
 export async function appendMemoryFile(
   memoryPath: string,
   memory: Memory
 ): Promise<{ status: 'added' | 'duplicate'; memory: Memory }> {
-  const existing = await readMemoriesFile(memoryPath);
-  const found = existing.find((m) => m.id === memory.id);
-  if (found) return { status: 'duplicate', memory: found };
-  existing.push(memory);
-  await writeMemoriesFile(memoryPath, existing);
-  return { status: 'added', memory };
+  return mutateMemoryFile(memoryPath, async () => {
+    const existing = await loadMemoriesFile(memoryPath);
+    const found = existing.find((m) => m.id === memory.id);
+    if (found) return { status: 'duplicate', memory: found };
+    existing.push(memory);
+    await writeMemoriesFile(memoryPath, existing);
+    return { status: 'added', memory };
+  });
 }
 
 export async function removeMemory(
   memoryPath: string,
   id: string
 ): Promise<{ status: 'removed' | 'not_found' }> {
-  const existing = await readMemoriesFile(memoryPath);
-  const index = existing.findIndex((m) => m.id === id);
-  if (index === -1) return { status: 'not_found' };
-  existing.splice(index, 1);
-  await writeMemoriesFile(memoryPath, existing);
-  return { status: 'removed' };
+  return mutateMemoryFile(memoryPath, async () => {
+    const existing = await readMemoriesFile(memoryPath);
+    const index = existing.findIndex((m) => m.id === id);
+    if (index === -1) return { status: 'not_found' };
+    existing.splice(index, 1);
+    await writeMemoriesFile(memoryPath, existing);
+    return { status: 'removed' };
+  });
 }
 
 export function filterMemories(memories: Memory[], filters: MemoryFilters): Memory[] {

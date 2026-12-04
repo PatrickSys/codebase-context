@@ -15,6 +15,7 @@ export interface TreeSitterSymbol {
   endIndex: number;
   content: string;
   nodeType: string;
+  declarationContent?: string;
   symbolPath?: string[];
 }
 
@@ -46,6 +47,7 @@ const SYMBOL_CANDIDATE_NODE_TYPES = [
   'pair',
   'field_definition',
   'public_field_definition',
+  'struct_declaration',
   'struct_item',
   'struct_specifier',
   'trait_item',
@@ -224,7 +226,8 @@ function maybeGetNameNode(node: Node): Node | null {
 function extractNodeName(node: Node): string {
   if (node.type === 'pair') return staticPropertyName(node.childForFieldName('key')) ?? 'anonymous';
   if (['method_definition', 'field_definition', 'public_field_definition'].includes(node.type)) {
-    return staticPropertyName(node.childForFieldName('name')) ?? 'anonymous';
+    const nameField = node.type === 'field_definition' ? 'property' : 'name';
+    return staticPropertyName(node.childForFieldName(nameField)) ?? 'anonymous';
   }
   const nameNode = maybeGetNameNode(node);
   if (nameNode?.text) {
@@ -401,7 +404,7 @@ function shouldSkipNode(language: string, node: Node): boolean {
 
 function getSymbolRangeNode(node: Node): Node {
   const parent = node.parent;
-  if (parent?.type === 'export_statement') {
+  if (parent?.type === 'export_statement' || parent?.type === 'decorated_definition') {
     return parent;
   }
   return node;
@@ -413,6 +416,9 @@ function buildSymbol(node: Node, content: string): TreeSitterSymbol {
   return {
     name: extractNodeName(node),
     kind: getNodeKind(node.type),
+    ...(rangeNode.type === 'decorated_definition' && {
+      declarationContent: extractNodeContent(node, content)
+    }),
     startLine: rangeNode.startPosition.row + 1,
     endLine: rangeNode.endPosition.row + 1,
     startIndex: rangeNode.startIndex,
@@ -605,6 +611,7 @@ const IDENTIFIER_NODE_TYPES = [
   'identifier',
   'type_identifier',
   'property_identifier',
+  'private_property_identifier',
   'field_identifier',
   'shorthand_property_identifier_pattern',
   'shorthand_property_identifier',
@@ -624,13 +631,17 @@ function isInsideNonCodeContext(node: Node): boolean {
   let cursor: Node | null = node;
   let depth = 0;
   while (cursor && depth < 40) {
-    const cursorType = cursor.type;
+    const cursorType: string = cursor.type;
     for (const fragment of NON_CODE_ANCESTOR_TYPE_FRAGMENTS) {
       if (cursorType.includes(fragment)) {
         return true;
       }
     }
-    cursor = cursor.parent;
+    const parent: Node | null = cursor.parent;
+    cursor =
+      cursorType === 'template_substitution' && parent?.type === 'template_string'
+        ? parent.parent
+        : parent;
     depth += 1;
   }
   return false;
@@ -649,6 +660,9 @@ export async function findIdentifierOccurrences(
   if (!normalizedSymbol) {
     return [];
   }
+
+  // The bundled JavaScript grammar also parses JSX.
+  if (language === 'javascriptreact') language = 'javascript';
 
   if (!supportsTreeSitter(language) || !content.trim()) {
     return null;

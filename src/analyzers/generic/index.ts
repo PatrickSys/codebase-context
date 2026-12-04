@@ -147,27 +147,26 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
       console.warn(`Failed to parse ${filePath}:`, error);
     }
 
+    const lines = content.split('\n');
+    const lineCount = lines.length;
+    const exceedsASTChunkingLimits =
+      Buffer.byteLength(content, 'utf8') > MAX_AST_CHUNK_FILE_SIZE ||
+      lineCount > MAX_AST_CHUNK_FILE_LINES;
+    const useASTChunking = usesTreeSitterSymbols && !exceedsASTChunkingLimits;
+
     const metadata: Record<string, unknown> = {
       analyzer: this.name,
       fileSize: content.length,
-      lineCount: content.split('\n').length,
-      chunkStrategy: usesTreeSitterSymbols ? 'ast-aligned' : 'line-or-component'
+      lineCount,
+      chunkStrategy: useASTChunking ? 'ast-aligned' : 'line-or-component'
     };
 
-    if (usesTreeSitterSymbols && treeSitterGrammar) {
+    if (treeSitterGrammar) {
       metadata.treeSitterGrammar = treeSitterGrammar;
+    }
+    if (useASTChunking) {
       metadata.symbolAware = true;
     }
-
-    // Create chunks — use AST-aligned chunker when Tree-sitter symbols are available
-    // File ceiling pre-check: skip AST chunking for very large files
-    const lineCount = content.split('\n').length;
-    const byteSize = Buffer.byteLength(content, 'utf8');
-    const useASTChunking =
-      usesTreeSitterSymbols &&
-      treeSitterSymbols.length > 0 &&
-      byteSize <= MAX_AST_CHUNK_FILE_SIZE &&
-      lineCount <= MAX_AST_CHUNK_FILE_LINES;
 
     let chunks: CodeChunk[];
     if (useASTChunking) {
@@ -203,14 +202,48 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         );
       }
     } else {
+      const chunkComponents = exceedsASTChunkingLimits
+        ? components.map((component) => ({
+            ...component,
+            componentType: component.componentType ?? component.type
+          }))
+        : components;
       chunks = await createChunksFromCode(
         content,
         filePath,
         relativePath,
         language,
-        components,
+        chunkComponents,
         metadata
       );
+
+      if (exceedsASTChunkingLimits && chunkComponents.length > 0) {
+        const componentChunks = chunks.sort((a, b) => a.startLine - b.startLine);
+        chunks = [];
+        let coveredThrough = 0;
+        for (const componentChunk of [...componentChunks, undefined]) {
+          const gapEnd = (componentChunk?.startLine ?? lineCount + 1) - 1;
+          if (coveredThrough < gapEnd) {
+            const gapChunks = await createChunksFromCode(
+              lines.slice(coveredThrough, gapEnd).join('\n'),
+              filePath,
+              relativePath,
+              language,
+              [],
+              metadata
+            );
+            for (const chunk of gapChunks) {
+              chunk.startLine += coveredThrough;
+              chunk.endLine += coveredThrough;
+              chunks.push(chunk);
+            }
+          }
+          if (componentChunk) {
+            chunks.push(componentChunk);
+            coveredThrough = Math.max(coveredThrough, componentChunk.endLine);
+          }
+        }
+      }
     }
 
     return {

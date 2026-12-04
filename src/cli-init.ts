@@ -18,9 +18,13 @@ import { atomicWrite } from './utils/atomic-write.js';
 import { checkbox } from '@inquirer/prompts';
 import { homedir } from 'node:os';
 import { constants } from 'node:fs';
+import { PKG_VERSION } from './package-version.js';
 
-export const CODEX_BETA_SETUP_COMMAND =
-  'codex mcp add codebase-context -- npx -y codebase-context@2.3.1-beta.0';
+const isPrerelease = PKG_VERSION.split('+', 1)[0].includes('-');
+export const CODEX_SETUP_LABEL = isPrerelease
+  ? 'Codex prerelease setup line:'
+  : 'Codex setup line:';
+export const CODEX_SETUP_COMMAND = `codex mcp add codebase-context -- npx -y codebase-context@${PKG_VERSION}`;
 
 export type Client = (typeof CLIENTS)[number]['id'];
 
@@ -510,7 +514,7 @@ function printInitUsage(): void {
   console.log(
     'Each config saves this Node binary and the package file from the npx cache, plus the project folder.'
   );
-  console.log(`Codex beta setup line: ${CODEX_BETA_SETUP_COMMAND}`);
+  console.log(`${CODEX_SETUP_LABEL} ${CODEX_SETUP_COMMAND}`);
   console.log(
     '  --client <name>  Choose a tool (repeatable): ' +
       CLIENTS.map((client) => client.id).join(', ')

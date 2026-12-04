@@ -108,13 +108,17 @@ describe('CLI', () => {
     expect(toolMocks.dispatchTool).not.toHaveBeenCalled();
   });
 
-  it('help gives the same pinned beta setup command as the README', async () => {
+  it('help pins the Codex setup command to the running package version', async () => {
     await handleCliCommand(['--help']);
 
-    const command = 'codex mcp add codebase-context -- npx -y codebase-context@2.3.1-beta.0';
-    const output = logSpy.mock.calls.map((call) => String(call[0] ?? '')).join('\n');
-    expect(output).toContain(command);
-    expect(await fs.readFile(new URL('../README.md', import.meta.url), 'utf8')).toContain(command);
+    const { version } = JSON.parse(
+      await fs.readFile(new URL('../package.json', import.meta.url), 'utf8')
+    ) as { version: string };
+    const output = logSpy.mock.calls.map((call) => String(call[0] ?? '').trim());
+    expect(output).toContain(`codex mcp add codebase-context -- npx -y codebase-context@${version}`);
+    expect(output).toContain(
+      version.split('+', 1)[0].includes('-') ? 'Codex prerelease setup line:' : 'Codex setup line:'
+    );
     expect(cliContextMocks.loadProjectConfig).not.toHaveBeenCalled();
     expect(toolMocks.dispatchTool).not.toHaveBeenCalled();
   });
@@ -187,7 +191,7 @@ describe('CLI', () => {
     expect(output).not.toContain('Search stopped early');
   });
 
-  it('does not claim an early stop for current search coverage', async () => {
+  it('omits source coverage warnings for current search coverage', async () => {
     toolMocks.dispatchTool.mockResolvedValue({
       content: [
         {
@@ -204,7 +208,12 @@ describe('CLI', () => {
 
     await handleCliCommand(['search', '--query', 'example']);
 
-    const output = logSpy.mock.calls.map((call) => String(call[0] ?? '')).join('\n');
+    const output = logSpy.mock.calls
+      .map((call) => String(call[0] ?? ''))
+      .join('\n')
+      .replace(/[│|]/g, '')
+      .replace(/\s+/g, ' ');
+    expect(output).not.toContain('Source coverage:');
     expect(output).not.toContain('Search stopped early');
     expect(output).toContain('low confidence');
   });

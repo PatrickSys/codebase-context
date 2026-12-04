@@ -67,6 +67,14 @@ Dedicated analyzers in the source cover Angular, React, Next.js and NestJS. Othe
 
 The default keyword index is built locally. Docker, a GPU and an API key are not required. Optional local embeddings also run on the machine. If you explicitly configure a remote embedding provider, code chunks are sent to that provider.
 
+The source candidate supports native Ollama embeddings. Start Ollama and pull `nomic-embed-text` (or set `EMBEDDING_MODEL` to another installed embedding model). From the project root, run:
+
+```bash
+EMBEDDING_PROVIDER=ollama node /path/to/codebase-context/dist/index.js reindex --embeddings
+```
+
+Native Ollama uses `http://localhost:11434` by default. Set `OLLAMA_HOST` to use a different server. This provider needs LanceDB storage and uses Ollama's native API without an API key. To use the OpenAI API or a compatible endpoint instead, set `EMBEDDING_PROVIDER=openai` and `OPENAI_API_KEY`. Set `OPENAI_BASE_URL` to the compatible API base, including `/v1` where required.
+
 Your AI client may send returned code to its own model provider; CBC does not control that connection. Project memory also travels with the repository if you commit and push it.
 
 Generated index data should stay out of version control. To share project memory while ignoring the generated index:

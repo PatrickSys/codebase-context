@@ -611,6 +611,7 @@ const IDENTIFIER_NODE_TYPES = [
   'identifier',
   'type_identifier',
   'property_identifier',
+  'private_property_identifier',
   'field_identifier',
   'shorthand_property_identifier_pattern',
   'shorthand_property_identifier',

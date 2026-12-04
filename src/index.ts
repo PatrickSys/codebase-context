@@ -1130,6 +1130,7 @@ export function registerHandlers(target: Server): void {
               !(await hasCommittedIndex(project.rootPath))
             ) {
               return {
+                isError: true,
                 content: [
                   {
                     type: 'text',

@@ -126,8 +126,6 @@ export interface SearchResultItem {
   symbolKind?: string;
   scope?: string;
   signaturePreview?: string;
-  previewRange?: { startLine: number; endLine: number };
-  readRange?: { startLine: number; endLine: number };
   imports?: string[];
   exports?: string[];
   complexity?: number;

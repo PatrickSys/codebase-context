@@ -21,10 +21,7 @@ import {
   DependencyCategory
 } from '../../types/index.js';
 import { createChunksFromCode } from '../../utils/chunking.js';
-import {
-  CODEBASE_CONTEXT_DIRNAME,
-  KEYWORD_INDEX_FILENAME
-} from '../../constants/codebase-context.js';
+import { KEYWORD_INDEX_FILENAME } from '../../constants/codebase-context.js';
 import { registerComplementaryPatterns } from '../../patterns/semantics.js';
 import { isFileNotFoundError } from '../shared/metadata.js';
 
@@ -288,6 +285,9 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     }
 
     // State Management pattern
+    if (imports.some(({ source }) => source.startsWith('@ngrx/'))) {
+      detectedPatterns.push({ category: 'stateManagement', name: 'NgRx' });
+    }
     if (/BehaviorSubject|ReplaySubject|Subject|Observable/.test(content)) {
       detectedPatterns.push({ category: 'stateManagement', name: 'RxJS' });
     }
@@ -783,7 +783,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
   }
 
   private determineLayer(filePath: string, components: CodeComponent[]): ArchitecturalLayer {
-    const lowerPath = filePath.toLowerCase();
+    const lowerPath = filePath.replace(/\\/g, '/').toLowerCase();
 
     // Check path-based patterns
     if (
@@ -1205,6 +1205,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
       'Constructor injection': /constructor\s*\(/
     },
     stateManagement: {
+      NgRx: /\b(?:createReducer|createFeature|signalStore)\s*[<(]/,
       RxJS: /BehaviorSubject|ReplaySubject|Subject|Observable/,
       Signals: /\bsignal\s*[<(]/
     },

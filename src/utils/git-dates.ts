@@ -44,10 +44,13 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
   try {
     // Single git command to get all file dates
     // Format: ":::ISO_DATE" followed by affected files on new lines
-    const { stdout } = await execAsync('git log --format=":::%cd" --name-only --date=iso-strict', {
-      cwd: rootPath,
-      maxBuffer: 50 * 1024 * 1024 // 50MB buffer for large repos
-    });
+    const { stdout } = await execAsync(
+      'git log --relative --format=":::%cd" --name-only --date=iso-strict',
+      {
+        cwd: rootPath,
+        maxBuffer: 50 * 1024 * 1024 // 50MB buffer for large repos
+      }
+    );
 
     let currentDate: Date | null = null;
 

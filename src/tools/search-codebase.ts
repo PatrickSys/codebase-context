@@ -1,9 +1,11 @@
+import { currentIndexSnapshot } from '../core/index-generation.js';
 import { hasCommittedIndex } from '../core/index-meta.js';
 import { withToolIndexSnapshot } from './index-snapshot.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { promises as fs } from 'fs';
 import path from 'path';
-import type { ToolContext, ToolResponse, DecisionCard } from './types.js';
+import type { ToolContext, ToolResponse, DecisionCard, SearchNextHop } from './types.js';
+import { presentSourceCoverage } from '../core/source-coverage-action.js';
 import { CodebaseSearcher } from '../core/search.js';
 import type { SearchIntentProfile, SearchSourceCoverage } from '../core/search.js';
 import type {
@@ -204,6 +206,7 @@ async function handlePinned(
 
   if (ctx.indexState.status === 'error' && !(await hasCommittedIndex(ctx.rootPath))) {
     return {
+      isError: true,
       content: [
         {
           type: 'text',
@@ -232,7 +235,7 @@ async function handlePinned(
       profile: searchProfile
     });
     results = outcome.results;
-    sourceCoverage = outcome.sourceCoverage;
+    sourceCoverage = presentSourceCoverage(outcome.sourceCoverage);
   } catch (error) {
     if (error instanceof IndexCorruptedError) {
       console.error('[Auto-Heal] Index corrupted. Requesting background re-index...');
@@ -399,12 +402,20 @@ async function handlePinned(
     return null;
   }
 
+  const graphRoots = [
+    ctx.rootPath,
+    currentIndexSnapshot(ctx.rootPath)?.realRoot ??
+      (await fs.realpath(ctx.rootPath).catch(() => ctx.rootPath))
+  ];
+
   function normalizeGraphPath(filePath: string): string {
     const normalized = filePath.replace(/\\/g, '/');
-    if (path.isAbsolute(filePath)) {
-      const rel = path.relative(ctx.rootPath, filePath).replace(/\\/g, '/');
-      if (rel && !rel.startsWith('..')) {
-        return rel;
+    if (path.isAbsolute(normalized)) {
+      for (const root of graphRoots) {
+        const rel = path.relative(root, normalized).replace(/\\/g, '/');
+        if (rel && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel)) {
+          return rel;
+        }
       }
     }
     return normalized.replace(/^\.\//, '');
@@ -415,7 +426,7 @@ async function handlePinned(
   }
 
   function pathsMatch(a: string, b: string): boolean {
-    return a === b || a.endsWith(b) || b.endsWith(a);
+    return normalizeGraphPath(a) === normalizeGraphPath(b);
   }
 
   const resultPathSet = new Set(results.map((result) => normalizeGraphPath(result.filePath)));
@@ -642,15 +653,12 @@ async function handlePinned(
   }
 
   function buildRelationshipHints(result: SearchResult): RelationshipHints {
-    const rPath = result.filePath;
-    // Graph keys are relative paths with forward slashes; normalize for comparison
-    const rPathNorm =
-      path.relative(ctx.rootPath, rPath).replace(/\\/g, '/') || rPath.replace(/\\/g, '/');
+    const rPathNorm = normalizeGraphPath(result.filePath);
 
     // importedBy: files that import this result (reverse lookup), collect with counts
     const importedByMap = new Map<string, number>();
     for (const [dep, importers] of reverseImports) {
-      if (dep === rPathNorm || dep.endsWith(rPathNorm) || rPathNorm.endsWith(dep)) {
+      if (pathsMatch(dep, rPathNorm)) {
         for (const importer of importers) {
           importedByMap.set(importer, (importedByMap.get(importer) || 0) + 1);
         }
@@ -723,7 +731,7 @@ async function handlePinned(
     const rPathNorm = normalizeGraphPath(result.filePath);
     const importers = new Set<string>();
     for (const [dep, imps] of reverseImports) {
-      if (dep === rPathNorm || dep.endsWith(rPathNorm) || rPathNorm.endsWith(dep)) {
+      if (pathsMatch(dep, rPathNorm)) {
         for (const imp of imps) importers.add(imp);
       }
     }
@@ -841,11 +849,8 @@ async function handlePinned(
   }
 
   // Build up to 2 dynamic next-hop suggestions (compact mode)
-  function buildNextHops(
-    compactResults: SearchResult[],
-    sq: { status: string }
-  ): Array<{ tool: string; args?: Record<string, string>; why: string }> {
-    const hops: Array<{ tool: string; args?: Record<string, string>; why: string }> = [];
+  function buildNextHops(compactResults: SearchResult[], sq: { status: string }): SearchNextHop[] {
+    const hops: SearchNextHop[] = [];
     // Only advertise tools this MCP server actually supplies. Source reads belong
     // to the host; returned result paths already identify what to open there.
     if (compactResults.length > 0) {
@@ -855,9 +860,12 @@ async function handlePinned(
         relativeFile !== '..' &&
         !relativeFile.startsWith(`..${path.sep}`)
       ) {
+        const file = relativeFile.replace(/\\/g, '/');
+        const direction = 'outgoing';
         hops.push({
           tool: 'get_code_relationships',
-          args: { file: relativeFile.replace(/\\/g, '/'), direction: 'outgoing' },
+          args: { file, direction },
+          cli: ['relationships', '--file', file, '--direction', direction, '--json'],
           why:
             sq.status === 'low_confidence'
               ? 'Follow current import evidence while continuing source discovery'
@@ -942,10 +950,10 @@ async function handlePinned(
         const impactCandidates = computeImpactCandidates(resultPaths);
 
         // Compute impact coverage (callers of result files that appear in results)
-        const callerFiles = resultPaths.flatMap((p) => {
+        const callerFiles = Array.from(resultPathSet).flatMap((p) => {
           const importers: string[] = [];
           for (const [dep, importerList] of reverseImports) {
-            if (dep.endsWith(p) || p.endsWith(dep)) {
+            if (pathsMatch(dep, p)) {
               importers.push(...importerList);
             }
           }
@@ -953,7 +961,7 @@ async function handlePinned(
         });
         const uniqueCallers = new Set(callerFiles);
         const callersCovered = Array.from(uniqueCallers).filter((f) =>
-          resultPaths.some((rp) => f.endsWith(rp) || rp.endsWith(f))
+          resultPathSet.has(normalizeGraphPath(f))
         ).length;
         const callersTotal = uniqueCallers.size;
         const impactCoverage =

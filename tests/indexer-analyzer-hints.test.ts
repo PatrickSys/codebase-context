@@ -9,6 +9,7 @@ import { AngularAnalyzer } from '../src/analyzers/angular/index.js';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
+  INTELLIGENCE_FILENAME,
   KEYWORD_INDEX_FILENAME
 } from '../src/constants/codebase-context.js';
 
@@ -150,5 +151,43 @@ describe('Indexer analyzer hints', () => {
 
     expect(stats.indexedFiles).toBe(0);
     expect(chunks).toEqual([]);
+  });
+
+  it('stores pattern examples and golden files as project-relative paths', async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-analyzer-hints-'));
+    const web = 'apps/web/src/app/core/session.service.ts';
+    const admin = 'apps/admin/src/app/core/session.service.ts';
+    const service = [
+      "import { Injectable, inject } from '@angular/core';",
+      "import { HttpClient } from '@angular/common/http';",
+      "import { BehaviorSubject } from 'rxjs';",
+      '',
+      "@Injectable({ providedIn: 'root' })",
+      'export class SessionService {',
+      '  private readonly http = inject(HttpClient);',
+      '  readonly user$ = new BehaviorSubject<string | null>(null);',
+      '}'
+    ].join('\n');
+    await fs.writeFile(
+      path.join(tempDir, 'package.json'),
+      JSON.stringify({ dependencies: { '@angular/core': '^17.0.0' } })
+    );
+    for (const file of [web, admin]) {
+      await fs.mkdir(path.dirname(path.join(tempDir, file)), { recursive: true });
+      await fs.writeFile(path.join(tempDir, file), service);
+    }
+
+    await new CodebaseIndexer({ rootPath: tempDir, config: { skipEmbedding: true } }).index();
+
+    const intelligencePath = await resolveIndexArtifact(tempDir, INTELLIGENCE_FILENAME);
+    const intelligence = JSON.parse(await fs.readFile(intelligencePath, 'utf-8'));
+    // Golden files need two pattern kinds (inject + BehaviorSubject). Both files share their
+    // last three path segments; each keeps its own entry.
+    expect(intelligence.goldenFiles.map((entry: { file: string }) => entry.file).sort()).toEqual([
+      admin,
+      web
+    ]);
+    const example = intelligence.patterns.dependencyInjection?.primary?.canonicalExample?.file;
+    expect([web, admin]).toContain(example);
   });
 });

@@ -433,6 +433,12 @@ export interface IndexingStats {
   indexedFiles: number;
   skippedFiles: number;
   totalChunks: number;
+  /** Chunks written to the keyword index (may be lower than totalChunks when capped). */
+  searchableChunks?: number;
+  /** True when parsing.maxChunks (default 5000) truncated the searchable index. */
+  chunkLimitApplied?: boolean;
+  /** Build id of the published generation these counts describe; lets status match them to disk. */
+  buildId?: string;
   totalLines: number;
   duration: number; // milliseconds
   avgChunkSize: number;
@@ -506,6 +512,7 @@ export interface CodebaseConfig {
     provider?: 'transformers' | 'openai' | 'ollama' | 'custom';
     model?: string;
     batchSize?: number;
+    requestTimeoutMs?: number;
   };
 
   // Optimization flags
@@ -673,6 +680,7 @@ export interface PatternCandidateBase {
 /** A single detected pattern variant within a category (serialized form) */
 export interface PatternCandidate extends PatternCandidateBase {
   canonicalExample?: { file: string; snippet?: string };
+  examples?: string[];
   count?: number;
 }
 

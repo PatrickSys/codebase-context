@@ -96,6 +96,7 @@ export interface SearchNextHop {
   tool: string;
   why: string;
   args?: Record<string, string>;
+  cli?: string[];
 }
 
 export interface SearchBudget {
@@ -180,6 +181,7 @@ export interface LibraryEntry {
 
 export interface PatternResponse {
   patterns?: Record<string, PatternCategory>;
+  results?: Array<{ file: string; category: string; pattern: string }>;
   goldenFiles?: GoldenFile[];
   memories?: Array<{ type: string; memory: string }>;
   conflicts?: PatternConflict[];

@@ -104,6 +104,7 @@ export async function handle(
     };
   } catch (error) {
     return {
+      isError: true,
       content: [
         {
           type: 'text',

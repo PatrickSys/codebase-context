@@ -4,6 +4,7 @@
  */
 
 import path from 'path';
+import { z } from 'zod';
 import type {
   PatternResponse,
   PatternEntry,
@@ -182,7 +183,7 @@ export function getCycleFiles(cycle: CycleItem): string[] {
 
 export function formatPatterns(data: PatternResponse): void {
   const g = getGlyphs();
-  const { patterns, goldenFiles, memories, conflicts } = data;
+  const { patterns, results, goldenFiles, memories, conflicts } = data;
   const lines: string[] = [];
 
   if (patterns) {
@@ -232,6 +233,13 @@ export function formatPatterns(data: PatternResponse): void {
     for (const lib of topUsed.slice(0, 15) as LibraryEntry[]) {
       const src = padRight(lib.source ?? '', 52);
       lines.push(`  ${src} ${lib.count} imports`);
+    }
+  }
+
+  if (results?.length) {
+    lines.push('', g.box.h.repeat(66), 'PATTERN EXAMPLES');
+    for (const { file, pattern } of results) {
+      lines.push(`  ${file} (${pattern})`);
     }
   }
 
@@ -723,6 +731,8 @@ type IndexingStatusPayload = {
     totalFiles?: number;
     indexedFiles?: number;
     totalChunks?: number;
+    searchableChunks?: number;
+    omittedChunks?: number;
     duration?: string;
     incremental?: boolean;
   };
@@ -761,6 +771,16 @@ export function formatStatus(data: IndexingStatusPayload, rootPath: string): voi
     if (s.duration) parts.push(s.duration);
     if (typeof s.incremental === 'boolean') parts.push(s.incremental ? 'incremental' : 'full');
     if (parts.length > 0) lines.push(`Stats: ${parts.join(` ${g.dot} `)}`);
+    if (
+      s.omittedChunks &&
+      s.omittedChunks > 0 &&
+      s.searchableChunks != null &&
+      s.totalChunks != null
+    ) {
+      lines.push(
+        `Searchable: ${s.searchableChunks} of ${s.totalChunks} chunks (keyword index cap)`
+      );
+    }
   }
 
   if (data.progress) {
@@ -846,6 +866,55 @@ export function formatStyleGuide(data: StyleGuideResponse, rootPath: string): vo
   console.log('');
 }
 
+const RelationshipDisplayPayload = z.object({
+  file: z.string().optional(),
+  direction: z.enum(['incoming', 'outgoing']).optional(),
+  message: z.string(),
+  detail: z.string().optional(),
+  outputNote: z.string().optional(),
+  paths: z
+    .array(
+      z.object({
+        edges: z.array(
+          z.object({
+            from: z.string(),
+            to: z.string(),
+            kind: z.string(),
+            source: z.object({ line: z.number(), specifier: z.string() })
+          })
+        )
+      })
+    )
+    .optional(),
+  unresolved: z.array(z.unknown()).optional(),
+  staleEdges: z.array(z.unknown()).optional(),
+  staleUnresolvedEdges: z.array(z.unknown()).optional()
+});
+
+function formatRelationships(data: z.infer<typeof RelationshipDisplayPayload>): void {
+  const { arrow } = getGlyphs();
+  const title = data.file ? `Relationships for ${data.file}` : 'Relationships';
+  const heading = data.direction ? `${title} (${data.direction})` : title;
+  const edges = new Set(
+    data.paths?.flatMap(({ edges }) =>
+      edges.map(
+        ({ from, to, kind, source }) =>
+          `  ${from}:${source.line} ${arrow} ${to} (${kind} '${source.specifier}')`
+      )
+    )
+  );
+  const diagnostics = [data.unresolved, data.staleEdges, data.staleUnresolvedEdges].some(
+    (entries) => entries?.length
+  );
+  const lines = [heading, ...edges];
+  if (data.paths?.length === 0) lines.push('No verified relationships found.');
+  lines.push(data.message);
+  if (data.detail) lines.push(data.detail);
+  if (data.outputNote) lines.push(data.outputNote);
+  if (diagnostics) lines.push('Use --json for relationship diagnostics.');
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
 export function formatJson(
   json: string,
   useJson: boolean,
@@ -928,6 +997,12 @@ export function formatJson(
       } catch {
         console.log(JSON.stringify(data, null, 2));
       }
+      break;
+    }
+    case 'relationships': {
+      const payload = RelationshipDisplayPayload.safeParse(data);
+      if (payload.success) formatRelationships(payload.data);
+      else process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
       break;
     }
     case 'cycles': {

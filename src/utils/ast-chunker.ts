@@ -71,7 +71,9 @@ export function generateScopePrefix(node: SymbolNode, ancestors: SymbolNode[]): 
 /**
  * Extract a short signature hint from a symbol's content.
  */
-function extractSignatureHint(sym: Pick<TreeSitterSymbol, 'kind' | 'content'>): string {
+function extractSignatureHint(
+  sym: Pick<TreeSitterSymbol, 'kind' | 'content' | 'declarationContent'>
+): string {
   const kind = sym.kind;
 
   if (kind === 'class') return 'class';
@@ -83,7 +85,7 @@ function extractSignatureHint(sym: Pick<TreeSitterSymbol, 'kind' | 'content'>): 
 
   // For functions/methods, try to extract parameter list and return type
   if (kind === 'function' || kind === 'method') {
-    const content = sym.content;
+    const content = sym.declarationContent ?? sym.content;
     // Match params and optional return type: (params): ReturnType
     const match = content.match(/\(([^)]*)\)(?:\s*:\s*([^{=>\n]*))?/);
     if (match) {

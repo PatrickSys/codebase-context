@@ -8,7 +8,6 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { IndexCorruptedError, InvalidSourceChunkError } from '../errors/index.js';
 import { glob } from 'glob';
-import ignore from 'ignore';
 import {
   CodebaseMetadata,
   CodeChunk,
@@ -46,6 +45,7 @@ import {
 } from '../utils/usage-tracker.js';
 import { mergeSmallChunks, validateSourceChunks } from '../utils/chunking.js';
 import { getFileCommitDates } from '../utils/git-dates.js';
+import { createGitignoreMatcher } from '../utils/gitignore.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
   EXCLUDED_GLOB_PATTERNS,
@@ -1289,17 +1289,9 @@ export class CodebaseIndexer {
     const seen = new Set<string>();
     this.rootPath = await fs.realpath(this.rootPath);
 
-    // Read .gitignore if respecting it
-    let ig: ReturnType<typeof ignore.default> | null = null;
-    if (this.config.respectGitignore) {
-      try {
-        const gitignorePath = path.join(this.rootPath, '.gitignore');
-        const gitignoreContent = await fs.readFile(gitignorePath, 'utf-8');
-        ig = ignore.default().add(gitignoreContent);
-      } catch (_error) {
-        // No .gitignore or couldn't read it
-      }
-    }
+    const isGitIgnored = this.config.respectGitignore
+      ? createGitignoreMatcher(this.rootPath)
+      : undefined;
 
     // Scan with glob
     const includePatterns = this.getIncludePatterns();
@@ -1320,7 +1312,6 @@ export class CodebaseIndexer {
         }
         seen.add(normalizedFile);
 
-        const relativePath = path.relative(this.rootPath, file);
         const sourcePath = await resolveContainedSourcePath(file, this.rootPath);
         if (sourcePath.status !== 'contained') {
           addSkippedFile(
@@ -1336,8 +1327,7 @@ export class CodebaseIndexer {
           continue;
         }
 
-        // Check gitignore
-        if (ig && ig.ignores(relativePath)) {
+        if (isGitIgnored && (await isGitIgnored(path.relative(this.rootPath, file)))) {
           addSkippedFile(scan, file, 'ignored by .gitignore', this.rootPath);
           continue;
         }

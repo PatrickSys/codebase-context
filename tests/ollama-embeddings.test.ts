@@ -1,4 +1,7 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { getEmbeddingProvider } from '../src/embeddings/index.js';
 import { OllamaEmbeddingProvider } from '../src/embeddings/ollama.js';
 
 function makeFetchResponse(body: unknown, ok = true, status = 200) {
@@ -103,4 +106,60 @@ describe('OllamaEmbeddingProvider', () => {
     const provider = new OllamaEmbeddingProvider('nomic-embed-text');
     await expect(provider.embed('hello')).resolves.toEqual([0.5, 0.6]);
   });
+
+  it.each([
+    { path: '/api/show', sendHeaders: false },
+    { path: '/api/embed', sendHeaders: false },
+    { path: '/api/show', sendHeaders: true },
+    { path: '/api/embed', sendHeaders: true }
+  ])(
+    'times out $path when the server stalls (headers sent: $sendHeaders)',
+    async ({ path, sendHeaders }) => {
+      const requests: (string | undefined)[] = [];
+      const server = createServer((request, response) => {
+        requests.push(request.url);
+        if (request.url !== path) {
+          response.end('{}');
+        } else if (sendHeaders) {
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.write('{');
+        }
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+
+      try {
+        const address = server.address();
+        if (address === null || typeof address === 'string')
+          throw new Error('Expected TCP address');
+        const apiEndpoint = `http://127.0.0.1:${address.port}`;
+        const timeoutMs = 200;
+        vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', path === '/api/show' ? '60000' : String(timeoutMs));
+        const config = { provider: 'ollama', model: 'nomic-embed-text', apiEndpoint } as const;
+        const call =
+          path === '/api/show'
+            ? getEmbeddingProvider({ ...config, requestTimeoutMs: timeoutMs })
+            : getEmbeddingProvider(config).then((provider) => provider.embed('source'));
+
+        // Bound the regression test even when the application deadline is absent.
+        let guard: NodeJS.Timeout | undefined;
+        const deadline = new Promise<never>((_, reject) => {
+          guard = setTimeout(() => reject(new Error('Request exceeded test deadline')), 2000);
+        });
+        try {
+          await expect(Promise.race([call, deadline])).rejects.toThrow(
+            `Ollama request to ${apiEndpoint}${path} timed out after ${timeoutMs} ms`
+          );
+          expect(requests).toContain(path);
+        } finally {
+          clearTimeout(guard);
+        }
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+          server.closeAllConnections();
+        });
+      }
+    }
+  );
 });

@@ -16,6 +16,7 @@ export interface EmbeddingConfig {
   maxRetries?: number;
   apiKey?: string;
   apiEndpoint?: string;
+  requestTimeoutMs?: number;
 }
 
 export function parseEmbeddingProviderName(
@@ -44,6 +45,8 @@ export const DEFAULT_MODEL = process.env.EMBEDDING_MODEL || DEFAULT_TRANSFORMERS
 
 const DEFAULT_OPENAI_API_ENDPOINT = 'https://api.openai.com/v1';
 const DEFAULT_OLLAMA_HOST = 'http://localhost:11434';
+const DEFAULT_OLLAMA_REQUEST_TIMEOUT_MS = 120_000;
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 function stripTrailingSlashes(value: string): string {
   return value.replace(/\/+$/, '');
@@ -63,6 +66,19 @@ export function resolveOllamaHost(): string {
     return DEFAULT_OLLAMA_HOST;
   }
   return stripTrailingSlashes(fromEnv);
+}
+
+export function resolveOllamaRequestTimeoutMs(configured?: number): number {
+  const timeoutMs = configured ?? Number(process.env.OLLAMA_REQUEST_TIMEOUT_MS);
+  if (Number.isInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= MAX_TIMER_DELAY_MS) {
+    return timeoutMs;
+  }
+  if (configured !== undefined) {
+    throw new RangeError(
+      `Ollama requestTimeoutMs must be an integer from 1 to ${MAX_TIMER_DELAY_MS}`
+    );
+  }
+  return DEFAULT_OLLAMA_REQUEST_TIMEOUT_MS;
 }
 
 export function resolveEmbeddingModel(

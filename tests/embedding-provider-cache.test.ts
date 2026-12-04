@@ -65,4 +65,20 @@ describe('getEmbeddingProvider cache key', () => {
       })
     );
   });
+
+  it('rebuilds the Ollama provider when the effective timeout changes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({}))
+    );
+    vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', '500');
+    const { getEmbeddingProvider } = await import('../src/embeddings/index.js');
+    const config = { provider: 'ollama', model: 'nomic-embed-text' } as const;
+
+    const first = await getEmbeddingProvider(config);
+    await expect(getEmbeddingProvider({ ...config, requestTimeoutMs: 500 })).resolves.toBe(first);
+
+    vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', '1000');
+    await expect(getEmbeddingProvider(config)).resolves.not.toBe(first);
+  });
 });

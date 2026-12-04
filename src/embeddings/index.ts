@@ -7,7 +7,8 @@ import {
   DEFAULT_EMBEDDING_CONFIG,
   resolveDefaultApiEndpoint,
   resolveEmbeddingModel,
-  resolveEmbeddingProvider
+  resolveEmbeddingProvider,
+  resolveOllamaRequestTimeoutMs
 } from './types.js';
 import { TransformersEmbeddingProvider, MODEL_CONFIGS } from './transformers.js';
 import { getOllamaModelDimensions, OllamaEmbeddingProvider } from './ollama.js';
@@ -46,7 +47,9 @@ export async function getEmbeddingProvider(
   const model = config.model || resolveEmbeddingModel(providerName);
   const apiEndpoint = config.apiEndpoint ?? resolveDefaultApiEndpoint(providerName);
   const { apiKey = DEFAULT_EMBEDDING_CONFIG.apiKey } = config;
-  const providerKey = JSON.stringify([providerName, model, apiEndpoint, apiKey]);
+  const requestTimeoutMs =
+    providerName === 'ollama' ? resolveOllamaRequestTimeoutMs(config.requestTimeoutMs) : undefined;
+  const providerKey = JSON.stringify([providerName, model, apiEndpoint, apiKey, requestTimeoutMs]);
 
   if (cachedProvider && cachedProviderKey === providerKey) {
     return cachedProvider;
@@ -61,7 +64,7 @@ export async function getEmbeddingProvider(
     const { OpenAIEmbeddingProvider } = await import('./openai.js');
     provider = new OpenAIEmbeddingProvider(model, apiKey, apiEndpoint);
   } else if (providerName === 'ollama') {
-    provider = new OllamaEmbeddingProvider(model, apiEndpoint);
+    provider = new OllamaEmbeddingProvider(model, apiEndpoint, requestTimeoutMs);
   } else {
     provider = new TransformersEmbeddingProvider(model);
   }

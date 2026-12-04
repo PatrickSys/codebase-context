@@ -1,4 +1,4 @@
-import { EmbeddingProvider } from './types.js';
+import { EmbeddingProvider, resolveOllamaRequestTimeoutMs } from './types.js';
 
 /** Common Ollama embedding models and their vector sizes (for LanceDB dimension checks). */
 export const OLLAMA_MODEL_DIMENSIONS: Record<string, number> = {
@@ -49,13 +49,16 @@ export function getOllamaModelDimensions(modelName: string): number {
 export class OllamaEmbeddingProvider implements EmbeddingProvider {
   readonly name = 'ollama';
   private resolvedDimensions: number;
+  private readonly requestTimeoutMs: number;
   private ready = false;
 
   constructor(
     readonly modelName: string,
-    private host: string = 'http://localhost:11434'
+    private host: string = 'http://localhost:11434',
+    requestTimeoutMs?: number
   ) {
     this.host = normalizeOllamaHost(host);
+    this.requestTimeoutMs = resolveOllamaRequestTimeoutMs(requestTimeoutMs);
     this.resolvedDimensions = getOllamaModelDimensions(modelName);
   }
 
@@ -65,31 +68,7 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
 
   async initialize(): Promise<void> {
     this.ready = false;
-    let response: Response;
-    try {
-      response = await fetch(`${this.host}/api/show`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: this.modelName })
-      });
-    } catch (error) {
-      throw new Error(
-        `Cannot reach Ollama at ${this.host}. Start the server (ollama serve) or set OLLAMA_HOST. ${String(error)}`
-      );
-    }
-
-    if (response.status === 404) {
-      throw new Error(
-        `Ollama model "${this.modelName}" is not available. Pull it first: ollama pull ${this.modelName}`
-      );
-    }
-
-    if (!response.ok) {
-      const error = await response.text();
-      throw new Error(`Ollama API Error ${response.status}: ${error}`);
-    }
-
-    const show = (await response.json()) as OllamaShowResponse;
+    const show = (await this.request('/api/show', { name: this.modelName })) as OllamaShowResponse;
     const embeddingLength = parseEmbeddingLengthFromShow(show);
     if (embeddingLength !== undefined) {
       this.resolvedDimensions = embeddingLength;
@@ -110,26 +89,10 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
     if (!texts.length) return [];
 
     try {
-      const response = await fetch(`${this.host}/api/embed`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model: this.modelName,
-          input: texts.length === 1 ? texts[0] : texts
-        })
-      });
-
-      if (!response.ok) {
-        const error = await response.text();
-        if (response.status === 404 && error.includes('not found')) {
-          throw new Error(
-            `Ollama model "${this.modelName}" is not available. Pull it first: ollama pull ${this.modelName}`
-          );
-        }
-        throw new Error(`Ollama API Error ${response.status}: ${error}`);
-      }
-
-      const data = (await response.json()) as OllamaEmbedResponse;
+      const data = (await this.request('/api/embed', {
+        model: this.modelName,
+        input: texts.length === 1 ? texts[0] : texts
+      })) as OllamaEmbedResponse;
       if (!Array.isArray(data.embeddings) || data.embeddings.length !== texts.length) {
         throw new Error(
           `Ollama returned ${data.embeddings?.length ?? 0} embeddings for ${texts.length} inputs`
@@ -143,6 +106,47 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
       return data.embeddings;
     } catch (error) {
       console.error('Ollama Embedding Failed:', error);
+      throw error;
+    }
+  }
+  private async request(
+    path: '/api/show' | '/api/embed',
+    body: Record<string, string | string[]>
+  ): Promise<unknown> {
+    const url = `${this.host}${path}`;
+    const signal = AbortSignal.timeout(this.requestTimeoutMs);
+    let response: Response | undefined;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal
+      });
+
+      if (!response.ok) {
+        const missingOnShow = response.status === 404 && path === '/api/show';
+        const error = missingOnShow ? '' : await response.text();
+        if (missingOnShow || (response.status === 404 && error.includes('not found'))) {
+          throw new Error(
+            `Ollama model "${this.modelName}" is not available. Pull it first: ollama pull ${this.modelName}`
+          );
+        }
+        throw new Error(`Ollama API Error ${response.status}: ${error}`);
+      }
+
+      return await response.json();
+    } catch (error) {
+      if (signal.aborted) {
+        throw new Error(`Ollama request to ${url} timed out after ${this.requestTimeoutMs} ms`, {
+          cause: error
+        });
+      }
+      if (!response && path === '/api/show') {
+        throw new Error(
+          `Cannot reach Ollama at ${this.host}. Start the server (ollama serve) or set OLLAMA_HOST. ${String(error)}`
+        );
+      }
       throw error;
     }
   }

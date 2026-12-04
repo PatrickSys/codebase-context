@@ -339,6 +339,14 @@ describe('search_codebase compact/full mode', () => {
     expect(payload.nextHops?.length ?? 0).toBeGreaterThan(0);
     expect(payload.nextHops?.some((hop) => hop.tool === 'read_file')).toBe(false);
     expect(payload.nextHops?.[0].tool).toBe('get_code_relationships');
+    expect(payload.nextHops?.[0].cli).toEqual([
+      'relationships',
+      '--file',
+      'src/auth/auth.service.ts',
+      '--direction',
+      'outgoing',
+      '--json'
+    ]);
   });
 
   it('does not recommend an unrelated golden example for a different source result', async () => {

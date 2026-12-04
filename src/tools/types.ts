@@ -96,6 +96,7 @@ export interface SearchNextHop {
   tool: string;
   why: string;
   args?: Record<string, string>;
+  cli?: string[];
 }
 
 export interface SearchBudget {

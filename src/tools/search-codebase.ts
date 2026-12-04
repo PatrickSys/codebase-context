@@ -4,7 +4,7 @@ import { withToolIndexSnapshot } from './index-snapshot.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { promises as fs } from 'fs';
 import path from 'path';
-import type { ToolContext, ToolResponse, DecisionCard } from './types.js';
+import type { ToolContext, ToolResponse, DecisionCard, SearchNextHop } from './types.js';
 import { presentSourceCoverage } from '../core/source-coverage-action.js';
 import { CodebaseSearcher } from '../core/search.js';
 import type { SearchIntentProfile, SearchSourceCoverage } from '../core/search.js';
@@ -849,11 +849,8 @@ async function handlePinned(
   }
 
   // Build up to 2 dynamic next-hop suggestions (compact mode)
-  function buildNextHops(
-    compactResults: SearchResult[],
-    sq: { status: string }
-  ): Array<{ tool: string; args?: Record<string, string>; why: string }> {
-    const hops: Array<{ tool: string; args?: Record<string, string>; why: string }> = [];
+  function buildNextHops(compactResults: SearchResult[], sq: { status: string }): SearchNextHop[] {
+    const hops: SearchNextHop[] = [];
     // Only advertise tools this MCP server actually supplies. Source reads belong
     // to the host; returned result paths already identify what to open there.
     if (compactResults.length > 0) {
@@ -863,9 +860,12 @@ async function handlePinned(
         relativeFile !== '..' &&
         !relativeFile.startsWith(`..${path.sep}`)
       ) {
+        const file = relativeFile.replace(/\\/g, '/');
+        const direction = 'outgoing';
         hops.push({
           tool: 'get_code_relationships',
-          args: { file: relativeFile.replace(/\\/g, '/'), direction: 'outgoing' },
+          args: { file, direction },
+          cli: ['relationships', '--file', file, '--direction', direction, '--json'],
           why:
             sq.status === 'low_confidence'
               ? 'Follow current import evidence while continuing source discovery'

@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import { INDEX_FORMAT_VERSION, KEYWORD_INDEX_FILENAME } from '../src/constants/codebase-context.js';
 import { IndexMetaSchema, validateKeywordIndexArtifact } from '../src/core/index-meta.js';
 import { resolveIndexArtifact } from '../src/core/index-generation.js';
@@ -19,6 +20,24 @@ type MapJson = {
 };
 
 describe('CLI entrypoint runtime', () => {
+  it('runs relationships through the executable CLI route without starting MCP', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-cli-relationships-'));
+    try {
+      const help = runCli(['relationships', '--help'], projectRoot);
+      expect(help.status, help.stderr).toBe(0);
+      expect(help.stdout).toContain('relationships --file <path>');
+      const result = runCli(['relationships', '--file', 'missing.ts', '--json'], projectRoot);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        status: 'not_indexed_or_outside_root',
+        file: 'missing.ts'
+      });
+      expect(await readdir(projectRoot)).toEqual([]);
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   function runCli(args: string[], projectRoot = root) {
     return spawnSync(
       process.execPath,
@@ -34,6 +53,68 @@ describe('CLI entrypoint runtime', () => {
       }
     );
   }
+
+  it('follows a search result into verified relationships in JSON and text', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-cli-search-hop-'));
+    const importer = 'session.ts';
+    const target = 'clock.ts';
+    try {
+      await writeFile(join(projectRoot, target), 'export const now = () => Date.now();\n');
+      await writeFile(
+        join(projectRoot, importer),
+        "import { now } from './clock';\nexport const sessionExpiry = () => now() + 60_000;\n"
+      );
+
+      const index = runCli(['reindex', '--no-embeddings', '--json'], projectRoot);
+      expect(index.status, index.stderr).toBe(0);
+
+      const search = runCli(['search', '--query', 'sessionExpiry', '--json'], projectRoot);
+      expect(search.status, search.stderr).toBe(0);
+      const payload = z
+        .object({ nextHops: z.array(z.object({ cli: z.array(z.string()) })).min(1) })
+        .parse(JSON.parse(search.stdout));
+      const args = payload.nextHops[0].cli;
+      expect(args).toEqual([
+        'relationships',
+        '--file',
+        importer,
+        '--direction',
+        'outgoing',
+        '--json'
+      ]);
+
+      const json = runCli(args, projectRoot);
+      expect(json.status, json.stderr).toBe(0);
+      expect(JSON.parse(json.stdout)).toMatchObject({
+        status: 'success',
+        file: importer,
+        direction: 'outgoing',
+        paths: [
+          {
+            nodes: [importer, target],
+            edges: [
+              {
+                from: importer,
+                to: target,
+                kind: 'import',
+                source: { line: 1, specifier: './clock' }
+              }
+            ]
+          }
+        ]
+      });
+
+      const text = runCli(
+        args.filter((arg) => arg !== '--json'),
+        projectRoot
+      );
+      expect(text.status, text.stderr).toBe(0);
+      expect(text.stdout).toContain(`Relationships for ${importer} (outgoing)`);
+      expect(text.stdout).toMatch(/session\.ts:1 (?:->|→) clock\.ts \(import '\.\/clock'\)/);
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
 
   it('dispatches map without loading MCP server runtime on the CLI path', async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-cli-map-runtime-'));

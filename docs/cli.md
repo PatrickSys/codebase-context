@@ -41,6 +41,7 @@ CODEBASE_CONTEXT_ASCII=1 node /path/to/codebase-context/dist/index.js patterns
 - `patterns` — team conventions + adoption/trends
 - `search --query <q>` — ranked results; add `--intent edit` for a preflight card
 - `refs --symbol <name>` — concrete reference evidence
+- `relationships --file <path>` — verified imports and re-exports; `--direction incoming|outgoing`, `--max-hops 1..3`, `--max-nodes 1..100`
 - `cycles` — circular dependency detection
 - `status` — index status/progress
 - `reindex` — rebuild index (full or incremental)
@@ -74,6 +75,10 @@ node /path/to/codebase-context/dist/index.js reindex
 node /path/to/codebase-context/dist/index.js map
 node /path/to/codebase-context/dist/index.js search --query "auth middleware"
 ```
+
+When `search --json` returns `nextHops`, pass a hop's `cli` argument array after the
+executable to follow it. `relationships` prints verified import and re-export edges
+with source lines. Use `--json` for the full structured response and diagnostics.
 
 This is the CLI preparation flow. It is separate from MCP client registration and does not by itself show that an MCP client connected successfully.
 

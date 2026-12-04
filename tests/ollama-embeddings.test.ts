@@ -3,6 +3,42 @@ import { createServer } from 'node:http';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { getEmbeddingProvider } from '../src/embeddings/index.js';
 import { OllamaEmbeddingProvider } from '../src/embeddings/ollama.js';
+import { resolveOllamaRequestTimeoutMs } from '../src/embeddings/types.js';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe('resolveOllamaRequestTimeoutMs', () => {
+  it('defaults to 120 seconds when the environment setting is absent', () => {
+    vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', undefined);
+    expect(resolveOllamaRequestTimeoutMs()).toBe(120_000);
+  });
+
+  it.each([1, 2 ** 31 - 1])('accepts a configured boundary of %i ms', (timeoutMs) => {
+    vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', '1000');
+    expect(resolveOllamaRequestTimeoutMs(timeoutMs)).toBe(timeoutMs);
+  });
+
+  it.each([0, -1, 1.5, NaN, 2 ** 31])('rejects an invalid configured value of %s', (timeoutMs) => {
+    vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', '1000');
+    expect(() => resolveOllamaRequestTimeoutMs(timeoutMs)).toThrow(RangeError);
+  });
+
+  it.each(['30s', '0', '-1', '1.5', '2147483648'])(
+    'uses the default for an invalid environment value of %s',
+    (timeoutMs) => {
+      vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', timeoutMs);
+      expect(resolveOllamaRequestTimeoutMs()).toBe(120_000);
+    }
+  );
+
+  it('uses the environment timeout when the caller leaves the option unset', () => {
+    vi.stubEnv('OLLAMA_REQUEST_TIMEOUT_MS', '2500');
+    expect(resolveOllamaRequestTimeoutMs()).toBe(2500);
+  });
+});
 
 function makeFetchResponse(body: unknown, ok = true, status = 200) {
   return Promise.resolve({
@@ -14,11 +50,6 @@ function makeFetchResponse(body: unknown, ok = true, status = 200) {
 }
 
 describe('OllamaEmbeddingProvider', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
-
   it('uses known dimensions for nomic-embed-text', () => {
     const provider = new OllamaEmbeddingProvider('nomic-embed-text');
     expect(provider.dimensions).toBe(768);

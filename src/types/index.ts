@@ -679,6 +679,7 @@ export interface PatternCandidateBase {
 /** A single detected pattern variant within a category (serialized form) */
 export interface PatternCandidate extends PatternCandidateBase {
   canonicalExample?: { file: string; snippet?: string };
+  examples?: string[];
   count?: number;
 }
 

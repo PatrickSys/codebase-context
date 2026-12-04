@@ -332,6 +332,7 @@ export async function runReviewCli(argv: string[]): Promise<number> {
       '--find-renames',
       range,
       '--',
+      ...(file.status === 'R' && file.previousPath ? [file.previousPath] : []),
       file.path
     ]);
     patchesByPath.set(file.path, patch);

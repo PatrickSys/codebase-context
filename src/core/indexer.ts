@@ -1540,7 +1540,7 @@ export class CodebaseIndexer {
         `${(incoming as FrameworkInfo).type}(${(incoming as FrameworkInfo).indicators?.length ?? 0})`
       );
     if (claimed.length > 0) {
-      console.debug(
+      console.error(
         '[selectFramework] dropped %d claim(s) below MIN_INDICATORS=%d: %s',
         claimed.length,
         MIN_INDICATORS,

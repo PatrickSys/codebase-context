@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import path from 'path';
+import { readFileSync } from 'node:fs';
 
 // Mock node:fs/promises at the top level so Vitest can hoist it correctly.
 vi.mock('node:fs', async (importOriginal) => {
@@ -656,8 +657,14 @@ describe('handleInitCli', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
       await handleInitCli(['--help']);
-      expect(log.mock.calls.flat().join('\n')).toContain(
-        'codex mcp add codebase-context -- npx -y codebase-context@2.3.1-beta.0'
+      const { version } = JSON.parse(
+        readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+      ) as { version: string };
+      const label = version.split('+', 1)[0].includes('-')
+        ? 'Codex prerelease setup line:'
+        : 'Codex setup line:';
+      expect(log.mock.calls.flat()).toContain(
+        `${label} codex mcp add codebase-context -- npx -y codebase-context@${version}`
       );
     } finally {
       log.mockRestore();

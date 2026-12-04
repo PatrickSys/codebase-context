@@ -26,6 +26,7 @@ export type { IndexSignal } from './core/index-signal.js';
 import { IndexCorruptedError } from './errors/index.js';
 import { appendMemoryFile } from './memory/store.js';
 import { handleCliCommand } from './cli.js';
+import { PKG_VERSION } from './package-version.js';
 import { startFileWatcher } from './core/file-watcher.js';
 import { parseGitLogLineToMemory } from './memory/git-memory.js';
 import {
@@ -985,11 +986,6 @@ async function migrateToNewStructure(
 }
 
 export type { IndexState } from './tools/types.js';
-
-// Read version from package.json so it never drifts
-const PKG_VERSION: string = JSON.parse(
-  await fs.readFile(new URL('../package.json', import.meta.url), 'utf-8')
-).version;
 
 /**
  * Register all MCP request handlers on a Server instance.

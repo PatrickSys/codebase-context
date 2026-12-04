@@ -1117,6 +1117,7 @@ export function registerHandlers(target: Server): void {
               !(await hasCommittedIndex(project.rootPath))
             ) {
               return {
+                isError: true,
                 content: [
                   {
                     type: 'text',
@@ -1336,6 +1337,7 @@ async function performIndexingOnce(
   incrementalOnly?: boolean
 ): Promise<void> {
   project.indexState.status = 'indexing';
+  delete project.indexState.error;
   const mode = incrementalOnly ? 'incremental' : 'full';
   console.error(`Indexing (${mode}): ${project.rootPath}`);
 

@@ -72,6 +72,7 @@ async function handlePinned(
 
     if (!graphDataSource) {
       return {
+        isError: true,
         content: [
           {
             type: 'text',
@@ -143,6 +144,7 @@ async function handlePinned(
     };
   } catch (error) {
     return {
+      isError: true,
       content: [
         {
           type: 'text',

@@ -165,6 +165,5 @@ export async function loadServerConfig(): Promise<ServerConfig | null> {
 
 export async function loadProjectConfig(rootPath: string): Promise<ProjectConfig | undefined> {
   const serverConfig = await loadServerConfig();
-  const resolvedRoot = path.resolve(rootPath);
-  return serverConfig?.projects?.find((project) => project.root === resolvedRoot);
+  return serverConfig?.projects?.find((project) => path.relative(project.root, rootPath) === '');
 }

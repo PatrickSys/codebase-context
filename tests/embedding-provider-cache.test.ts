@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 describe('getEmbeddingProvider cache key', () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.resetModules();
     vi.doUnmock('../src/embeddings/openai.js');
   });
@@ -35,5 +37,32 @@ describe('getEmbeddingProvider cache key', () => {
     });
 
     expect(endpoints).toEqual(['http://127.0.0.1:11434/v1', 'http://127.0.0.1:8080/v1']);
+  });
+
+  it('uses the new API key on the same OpenAI-compatible endpoint', async () => {
+    vi.stubEnv('EMBEDDING_PROVIDER', 'openai');
+    vi.stubEnv('EMBEDDING_MODEL', 'test-embedding-model');
+    vi.stubEnv('OPENAI_BASE_URL', 'http://127.0.0.1:8080/v1/');
+    const fetch = vi.fn(async () => Response.json({ data: [{ embedding: [0.1] }] }));
+    vi.stubGlobal('fetch', fetch);
+    const { getEmbeddingProvider } = await import('../src/embeddings/index.js');
+
+    const first = await getEmbeddingProvider({ apiKey: 'fixture-first' });
+    const second = await getEmbeddingProvider({ apiKey: 'fixture-second' });
+    await expect(second.embed('source')).resolves.toEqual([0.1]);
+
+    expect(second).not.toBe(first);
+    await expect(getEmbeddingProvider({ apiKey: 'fixture-second' })).resolves.toBe(second);
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:8080/v1/embeddings',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer fixture-second' }),
+        body: JSON.stringify({
+          model: 'test-embedding-model',
+          input: ['source'],
+          encoding_format: 'float'
+        })
+      })
+    );
   });
 });

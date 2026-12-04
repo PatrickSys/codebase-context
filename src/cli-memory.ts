@@ -44,11 +44,20 @@ export async function handleMemoryCli(args: string[]): Promise<void> {
   const subcommand = args[0]; // list | add | remove
   const useJson = args.includes('--json');
 
+  const memoryUsage = 'Usage: codebase-context memory <list|add|remove>';
   const listUsage =
     'Usage: codebase-context memory list [--category <cat>] [--type <type>] [--query <text>] [--json]';
   const addUsage =
     'Usage: codebase-context memory add --type <type> --category <category> --memory <text> --reason <text> [--scope-kind global|file|symbol] [--scope-file <path>] [--scope-symbol <name>] [--json]';
   const removeUsage = 'Usage: codebase-context memory remove <id> [--json]';
+
+  if (args.includes('--help')) {
+    if (subcommand === 'list') console.log(listUsage);
+    else if (subcommand === 'add') console.log(addUsage);
+    else if (subcommand === 'remove') console.log(removeUsage);
+    else console.log(memoryUsage);
+    return;
+  }
 
   const exitWithUsageError = (message: string, usage?: string): never => {
     if (useJson) {
@@ -323,9 +332,6 @@ export async function handleMemoryCli(args: string[]): Promise<void> {
 
     console.log(`Removed: ${id}`);
   } else {
-    exitWithUsageError(
-      'Error: unknown subcommand. Expected: list | add | remove',
-      'Usage: codebase-context memory <list|add|remove>'
-    );
+    exitWithUsageError('Error: unknown subcommand. Expected: list | add | remove', memoryUsage);
   }
 }

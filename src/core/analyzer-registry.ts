@@ -90,7 +90,9 @@ export class AnalyzerRegistry {
         return analyzer;
       }
     }
-    return null;
+    return this.isExtraExtension(filePath, options?.extraFileExtensions)
+      ? (this.analyzers.get('generic') ?? null)
+      : null;
   }
 
   /**

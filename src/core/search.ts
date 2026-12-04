@@ -42,9 +42,9 @@ import {
 /** Explicit filenames/relative paths and long hyphenated stems in a query. */
 export function extractQueryPathTokens(query: string): string[] {
   const tokens = new Set<string>();
-  for (const match of query.matchAll(
-    /\b(?:[a-z0-9_.-]+\/)*[a-z0-9][a-z0-9_.-]*\.[a-z][a-z0-9]*\b/gi
-  )) {
+  for (const match of query
+    .replace(/\\/g, '/')
+    .matchAll(/\b(?:[a-z0-9_.-]+\/)*[a-z0-9][a-z0-9_.-]*\.[a-z][a-z0-9]*\b/gi)) {
     tokens.add(match[0].toLowerCase());
   }
   for (const match of query.matchAll(/\b([a-z][a-z0-9-]*(?:-[a-z0-9]+){2,})\b/gi)) {
@@ -1919,6 +1919,10 @@ export class CodebaseSearcher {
     }
 
     const queryVector = await this.embeddingProvider.embed(query);
+    // The vector store applies scalar filters, but tags are stored as JSON.
+    const hasTagFilter = Boolean(filters?.tags?.length);
+    const matchesVectorFilters = (chunk: CodeChunk) =>
+      !hasTagFilter || this.matchesSearchFilters(chunk, filters);
 
     const budget: SourceInspectionBudget = {
       limit: Math.min(limit, MAX_CANDIDATE_WORK),
@@ -1939,8 +1943,11 @@ export class CodebaseSearcher {
         });
       if (results === null) return retained ?? [];
       retrievedWork += results.length;
+      const eligible = hasTagFilter
+        ? results.filter(({ chunk }) => matchesVectorFilters(chunk))
+        : results;
       const current = await this.selectCurrentCandidates(
-        results,
+        eligible,
         limit,
         (result) => result.chunk,
         validation,
@@ -1957,15 +1964,17 @@ export class CodebaseSearcher {
       const staleSources = new Set(
         [...validation.sources].filter(([, source]) => source === null).map(([file]) => file)
       );
-      if (staleSources.size === 0) {
+      if (staleSources.size === 0 && eligible.length === results.length) {
         if (requested < limit && results.length === requested)
           validation.candidateBudgetExhausted = true;
         return retained;
       }
-      const rejectedChunks = this.chunks.filter((chunk) =>
-        staleSources.has(path.resolve(this.rootPath, chunk.filePath))
+      const rejectedChunks = this.chunks.filter(
+        (chunk) =>
+          !matchesVectorFilters(chunk) ||
+          staleSources.has(path.resolve(this.rootPath, chunk.filePath))
       ).length;
-      // Widen by known rejected rows, never by an arbitrary multiplier. Sum of
+      // Widen by known filtered or stale rows, never by an arbitrary multiplier. Sum of
       // retrieved rows is bounded, and the query vector is reused for all retries.
       const next = Math.min(
         retainedCount || requested,
@@ -2044,7 +2053,7 @@ export class CodebaseSearcher {
         }
 
         const pathStrength = this.pathTokenMatchStrength(relativePathLower, pathTokens);
-        if (pathStrength > 0) score = Math.min(1.0, score + (pathStrength === 2 ? 0.45 : 0.25));
+        if (pathStrength > 0) score = Math.min(1.0, score + (pathStrength >= 2 ? 0.45 : 0.25));
 
         return {
           chunk,
@@ -2094,18 +2103,24 @@ export class CodebaseSearcher {
   }
 
   private pathTokenMatchStrength(file: string, tokens: string[]): number {
-    const relativePath = file.replace(/\\/g, '/').toLowerCase();
-    const base = path.posix.basename(relativePath);
+    const normalizedPath = file.replace(/\\/g, '/').toLowerCase();
+    const relativePath = path.isAbsolute(file)
+      ? path.relative(this.rootPath, file).replace(/\\/g, '/').toLowerCase()
+      : normalizedPath;
+    // A project-relative match outranks a coincidental suffix in a nested tree.
+    if (relativePath.includes('/') && tokens.includes(relativePath)) return 3;
+
+    const base = path.posix.basename(normalizedPath);
     const stem = base.replace(/\.[^.]+$/, '');
     let strength = 0;
     for (const token of tokens) {
       if (
         base === token ||
-        relativePath.endsWith(`/${token}`) ||
+        normalizedPath.endsWith(`/${token}`) ||
         (!token.includes('.') && stem === token)
       )
         return 2;
-      if (relativePath.includes(token) || stem.includes(token.replace(/\.[^.]+$/, '')))
+      if (normalizedPath.includes(token) || stem.includes(token.replace(/\.[^.]+$/, '')))
         strength = 1;
     }
     return strength;

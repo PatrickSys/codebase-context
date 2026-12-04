@@ -6,6 +6,7 @@
 import type {
   PatternTrend,
   PatternCandidateBase,
+  PatternCandidate,
   IntelligenceGoldenFile,
   UsageLocation
 } from '../types/index.js';
@@ -30,7 +31,7 @@ export interface PatternUsageStats {
   [patternName: string]: {
     primary: RuntimePatternPrimary;
     /** Actionable guidance for alternative patterns */
-    alsoDetected?: Array<PatternCandidateBase & { count: number }>;
+    alsoDetected?: Array<PatternCandidate & { count: number }>;
   };
 }
 
@@ -472,6 +473,7 @@ export class PatternDetector {
         frequency: `${alt.frequency}%`,
         newestFileDate: alt.date?.toISOString(),
         trend: alt.trend,
+        canonicalExample: this.canonicalExamples.get(`${category}:${alt.name}`),
         guidance: this.generateGuidance(alt.name, alt.frequency, alt.trend, true)
       }));
     }
@@ -530,7 +532,7 @@ export class PatternDetector {
           detected.unit = 'Jasmine';
         } else if (content.includes('vitest')) {
           detected.unit = 'Vitest';
-        } else {
+        } else if (topUnit.name !== 'Generic Test' || e2eMatches.length === 0) {
           detected.unit = topUnit.name;
         }
       } else {

@@ -154,6 +154,22 @@ function resolveCommit(rootPath: string, ref: string): string {
   return commit;
 }
 
+function readReviewSnippet(rootPath: string, headCommit: string, file: string): string | undefined {
+  const location = /^(.+):([1-9]\d*)-([1-9]\d*)$/s.exec(file);
+  if (!location) return undefined;
+  const [, filePath, startLine, endLine] = location;
+  const relativePath = path.relative(rootPath, path.resolve(rootPath, filePath));
+  const gitPath = relativePath.split(path.sep).join('/');
+  try {
+    return runGit(rootPath, ['cat-file', 'blob', `${headCommit}:${gitPath}`])
+      .split(/\r?\n/)
+      .slice(Number(startLine) - 1, Number(endLine))
+      .join('\n');
+  } catch {
+    return undefined;
+  }
+}
+
 function assertReviewSourceState(rootPath: string, headCommit: string): void {
   const checkoutHead = resolveCommit(rootPath, 'HEAD');
   if (checkoutHead !== headCommit) {
@@ -350,15 +366,22 @@ export async function runReviewCli(argv: string[]): Promise<number> {
     maxQueries: options.maxQueries,
     maxResultsPerQuery: options.maxResults,
     maxIdentifiersPerFile: options.maxIdentifiers,
-    search: async (query, limit) =>
-      parseToolJson<SearchResponse>(
+    search: async (query, limit) => {
+      const response = parseToolJson<SearchResponse>(
         await dispatchTool(
           'search_codebase',
           { query, includeSnippets: true, intent: 'edit', limit },
           toolContext
         ),
         `search_codebase(${query})`
-      ),
+      );
+      if (options.json) {
+        for (const result of response.results ?? []) {
+          result.snippet = readReviewSnippet(rootPath, headCommit, result.file);
+        }
+      }
+      return response;
+    },
     loadConventions: async () =>
       parseToolJson<PatternResponse>(
         await dispatchTool('get_team_patterns', { category: 'all' }, toolContext),

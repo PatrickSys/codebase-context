@@ -32,6 +32,10 @@ import {
   categorizeDependency
 } from '../../utils/dependency-detection.js';
 import type { WorkspacePackageJson } from '../../utils/workspace-detection.js';
+import {
+  detectFrontendFrameworkFromDeps,
+  extractSingleFileComponentScripts
+} from '../../utils/frontend-framework-metadata.js';
 
 export class GenericAnalyzer implements FrameworkAnalyzer {
   readonly name = 'generic';
@@ -91,7 +95,9 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
     '.css',
     '.scss',
     '.sass',
-    '.less'
+    '.less',
+    '.vue',
+    '.svelte'
   ];
   readonly priority = 10; // Low priority - fallback analyzer
 
@@ -107,6 +113,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
   ): Promise<AnalysisResult> {
     const language = detectLanguage(filePath);
     const relativePath = path.relative(process.cwd(), filePath);
+    const isSingleFileComponent = language === 'vue' || language === 'svelte';
 
     // Parse based on language
     let components: CodeComponent[] = [];
@@ -126,8 +133,20 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         usesTreeSitterSymbols = true;
       }
 
-      if (language === 'typescript' || language === 'javascript') {
-        const parsed = await this.parseJSTSFile(filePath, content, language);
+      const scripts = isSingleFileComponent ? extractSingleFileComponentScripts(content) : [];
+      if (scripts.length > 0) {
+        // Module and instance/setup scripts have separate scopes and may use different syntax.
+        components = [];
+        usesTreeSitterSymbols = false;
+        treeSitterGrammar = undefined;
+        for (const { body, jsx, lineOffset } of scripts) {
+          const parsed = await this.parseJSTSFile(filePath, body, jsx, lineOffset);
+          components.push(...parsed.components);
+          imports.push(...parsed.imports);
+          exports.push(...parsed.exports);
+        }
+      } else if (language === 'typescript' || language === 'javascript') {
+        const parsed = await this.parseJSTSFile(filePath, content);
         imports = parsed.imports;
         exports = parsed.exports;
 
@@ -217,7 +236,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         metadata
       );
 
-      if (exceedsASTChunkingLimits && chunkComponents.length > 0) {
+      if ((exceedsASTChunkingLimits || isSingleFileComponent) && chunkComponents.length > 0) {
         const componentChunks = chunks.sort((a, b) => a.startLine - b.startLine);
         chunks = [];
         let coveredThrough = 0;
@@ -280,6 +299,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
 
     let workspaceType: string = 'single';
     let workspacePackages: WorkspacePackageJson[] = [];
+    let frameworkClaim: CodebaseMetadata['framework'];
 
     try {
       workspaceType = await detectWorkspaceType(rootPath);
@@ -309,6 +329,11 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         version: version as string,
         category: categorizeDependency(name)
       }));
+
+      const framework = detectFrontendFrameworkFromDeps(rawDeps);
+      if (framework) {
+        frameworkClaim = framework;
+      }
     } catch (_error) {
       // skip
     }
@@ -318,6 +343,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
       rootPath,
       languages: [],
       dependencies,
+      framework: frameworkClaim,
       architecture: {
         type: 'mixed',
         layers: {
@@ -372,7 +398,8 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
   private async parseJSTSFile(
     filePath: string,
     content: string,
-    _language: 'typescript' | 'javascript'
+    jsx = filePath.endsWith('x'),
+    lineOffset = 0
   ): Promise<{
     components: CodeComponent[];
     imports: ImportStatement[];
@@ -389,11 +416,17 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         loc: true,
         range: true,
         comment: true,
-        jsx: filePath.endsWith('x')
+        jsx
       });
 
-      // Extract imports
-      for (const node of ast.body) {
+      for (const statement of ast.body) {
+        const node =
+          statement.type === 'ExportNamedDeclaration' ||
+          statement.type === 'ExportDefaultDeclaration'
+            ? (statement.declaration ?? statement)
+            : statement;
+
+        // Extract imports
         if (node.type === 'ImportDeclaration' && node.source.value) {
           imports.push({
             source: node.source.value as string,
@@ -409,7 +442,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
               (s: TSESTree.ImportClause) => s.type === 'ImportDefaultSpecifier'
             ),
             isDynamic: false,
-            line: node.loc?.start.line
+            line: node.loc.start.line + lineOffset
           });
         }
 
@@ -418,8 +451,8 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
           components.push({
             name: node.id.name,
             type: 'class',
-            startLine: node.loc!.start.line,
-            endLine: node.loc!.end.line,
+            startLine: node.loc.start.line + lineOffset,
+            endLine: node.loc.end.line + lineOffset,
             metadata: {}
           });
         }
@@ -428,8 +461,8 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
           components.push({
             name: node.id.name,
             type: 'function',
-            startLine: node.loc!.start.line,
-            endLine: node.loc!.end.line,
+            startLine: node.loc.start.line + lineOffset,
+            endLine: node.loc.end.line + lineOffset,
             metadata: {}
           });
         }
@@ -446,8 +479,8 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
               components.push({
                 name: decl.id.name,
                 type: isFunction ? 'function' : 'variable',
-                startLine: decl.loc!.start.line,
-                endLine: decl.loc!.end.line,
+                startLine: decl.loc.start.line + lineOffset,
+                endLine: decl.loc.end.line + lineOffset,
                 metadata: {}
               });
             }
@@ -455,10 +488,10 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
         }
 
         // Extract exports
-        if (node.type === 'ExportNamedDeclaration') {
-          if (node.declaration) {
-            if (node.declaration.type === 'VariableDeclaration') {
-              for (const decl of node.declaration.declarations) {
+        if (statement.type === 'ExportNamedDeclaration') {
+          if (statement.declaration) {
+            if (statement.declaration.type === 'VariableDeclaration') {
+              for (const decl of statement.declaration.declarations) {
                 if (decl.id.type === 'Identifier') {
                   exports.push({
                     name: decl.id.name,
@@ -467,8 +500,8 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
                   });
                 }
               }
-            } else if ('id' in node.declaration && node.declaration.id) {
-              const declId = node.declaration.id as { name: string };
+            } else if ('id' in statement.declaration && statement.declaration.id) {
+              const declId = statement.declaration.id as { name: string };
               exports.push({
                 name: declId.name,
                 isDefault: false,
@@ -477,8 +510,8 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
             }
           }
 
-          if (node.specifiers) {
-            for (const spec of node.specifiers) {
+          if (statement.specifiers) {
+            for (const spec of statement.specifiers) {
               if (spec.type === 'ExportSpecifier') {
                 exports.push({
                   name:
@@ -491,8 +524,9 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
           }
         }
 
-        if (node.type === 'ExportDefaultDeclaration') {
-          const name = node.declaration.type === 'Identifier' ? node.declaration.name : 'default';
+        if (statement.type === 'ExportDefaultDeclaration') {
+          const name =
+            statement.declaration.type === 'Identifier' ? statement.declaration.name : 'default';
           exports.push({
             name,
             isDefault: true,

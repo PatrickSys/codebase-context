@@ -152,6 +152,82 @@ describe('index preview enumeration', () => {
     expect(stats.totalFiles).toBe(1);
   });
 
+  it('applies package gitignore rules to preview and the installed index', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-nested-ignore-'));
+    const expected = [
+      'packages/api[beta]/src/generated.ts',
+      'packages/web/generated.ts',
+      'packages/web/src/local.ts'
+    ];
+    const ignored = ['packages/api[beta]/generated.ts', 'packages/api[beta]/src/local.ts'];
+    const sources = [...expected, ...ignored].sort();
+    for (const file of sources) {
+      const filePath = path.join(root, file);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, 'export const value = 1;\n');
+    }
+    await fs.writeFile(
+      path.join(root, 'packages/api[beta]/.gitignore'),
+      '/generated.ts\nlocal.ts\n'
+    );
+
+    const indexer = new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } });
+    const preview = await indexer.previewFiles();
+    await indexer.index();
+    const artifact: { chunks: Array<{ relativePath: string }> } = JSON.parse(
+      await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf8')
+    );
+
+    expect({
+      preview: preview.eligibleFiles,
+      indexed: [...new Set(artifact.chunks.map((chunk) => chunk.relativePath))].sort(),
+      skipped: preview.skippedFiles
+    }).toEqual({
+      preview: expected,
+      indexed: expected,
+      skipped: ignored.map((path) => ({ path, reason: 'ignored by .gitignore' }))
+    });
+
+    const withoutIgnore = await new CodebaseIndexer({
+      rootPath: root,
+      config: { skipEmbedding: true, respectGitignore: false }
+    }).previewFiles();
+    expect(withoutIgnore.eligibleFiles).toEqual(sources);
+  });
+
+  it('honors nested negations without reopening an excluded parent directory', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-ignore-precedence-'));
+    const files = {
+      '.gitignore': '*.generated.ts\n**/blocked/\n**/restored/\n',
+      'packages/api/.gitignore':
+        '\uFEFF# Package overrides\r\n!keep.generated.ts\r\n!restored/\r\n',
+      'packages/api/blocked/.gitignore': '!keep.generated.ts\n',
+      'packages/api/blocked/keep.generated.ts': 'export const blocked = 1;\n',
+      'packages/api/drop.generated.ts': 'export const drop = 1;\n',
+      'packages/api/keep.generated.ts': 'export const keep = 1;\n',
+      'packages/api/restored/keep.generated.ts': 'export const restored = 1;\n',
+      'packages/docs/.gitignore': '**/\n',
+      'packages/docs/nested/drop.ts': 'export const nested = 1;\n',
+      'packages/docs/top.ts': 'export const top = 1;\n',
+      'packages/web/keep.generated.ts': 'export const outside = 1;\n'
+    };
+    for (const [file, contents] of Object.entries(files)) {
+      const filePath = path.join(root, file);
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(filePath, contents);
+    }
+
+    const preview = await new CodebaseIndexer({
+      rootPath: root,
+      config: { skipEmbedding: true }
+    }).previewFiles();
+    expect(preview.eligibleFiles).toEqual([
+      'packages/api/keep.generated.ts',
+      'packages/api/restored/keep.generated.ts',
+      'packages/docs/top.ts'
+    ]);
+  });
+
   it('does not enumerate source symlinks whose canonical target is outside the root', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-symlink-'));
     const outsideRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-outside-'));

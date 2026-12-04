@@ -27,6 +27,12 @@ export function parseEmbeddingProviderName(
   return undefined;
 }
 
+export function resolveEmbeddingProvider(
+  provider?: EmbeddingConfig['provider']
+): EmbeddingConfig['provider'] {
+  return provider ?? parseEmbeddingProviderName(process.env.EMBEDDING_PROVIDER) ?? 'transformers';
+}
+
 export const DEFAULT_OLLAMA_MODEL = 'nomic-embed-text';
 export const DEFAULT_TRANSFORMERS_MODEL = 'Xenova/bge-small-en-v1.5';
 export const DEFAULT_OPENAI_MODEL = 'text-embedding-3-small';
@@ -75,7 +81,9 @@ export function resolveEmbeddingModel(
   return DEFAULT_TRANSFORMERS_MODEL;
 }
 
-function resolveDefaultApiEndpoint(provider: EmbeddingConfig['provider']): string | undefined {
+export function resolveDefaultApiEndpoint(
+  provider: EmbeddingConfig['provider']
+): string | undefined {
   if (provider === 'openai') {
     return resolveOpenAiApiEndpoint();
   }
@@ -85,8 +93,7 @@ function resolveDefaultApiEndpoint(provider: EmbeddingConfig['provider']): strin
   return undefined;
 }
 
-const defaultProvider =
-  parseEmbeddingProviderName(process.env.EMBEDDING_PROVIDER) ?? 'transformers';
+const defaultProvider = resolveEmbeddingProvider();
 
 export const DEFAULT_EMBEDDING_CONFIG: EmbeddingConfig = {
   provider: defaultProvider,

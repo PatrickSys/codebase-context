@@ -29,7 +29,8 @@ import {
   getEmbeddingProvider,
   getConfiguredDimensions,
   DEFAULT_MODEL,
-  parseEmbeddingProviderName
+  resolveEmbeddingModel,
+  resolveEmbeddingProvider
 } from '../embeddings/index.js';
 import {
   assertStorageRuntimeAvailable,
@@ -257,18 +258,8 @@ export class CodebaseIndexer {
   }
 
   private mergeConfig(userConfig?: Partial<CodebaseConfig>): CodebaseConfig {
-    const defaultEmbeddingProvider =
-      parseEmbeddingProviderName(process.env.EMBEDDING_PROVIDER) ?? 'transformers';
-
-    // When provider=openai and EMBEDDING_MODEL is not set, DEFAULT_MODEL resolves to the
-    // transformers fallback (Xenova/bge-small-en-v1.5), which the OpenAI API rejects.
-    // Use a sane OpenAI default instead.
-    const defaultModel =
-      defaultEmbeddingProvider === 'openai' && !process.env.EMBEDDING_MODEL
-        ? 'text-embedding-3-small'
-        : defaultEmbeddingProvider === 'ollama' && !process.env.EMBEDDING_MODEL
-          ? 'nomic-embed-text'
-          : DEFAULT_MODEL;
+    const embedding = userConfig?.embedding;
+    const embeddingProvider = resolveEmbeddingProvider(embedding?.provider);
 
     const defaultConfig: CodebaseConfig = {
       analyzers: {
@@ -311,9 +302,10 @@ export class CodebaseIndexer {
         includeChangelogs: false
       },
       embedding: {
-        provider: defaultEmbeddingProvider,
-        model: defaultModel,
-        batchSize: 32
+        batchSize: 32,
+        ...embedding,
+        provider: embeddingProvider,
+        model: embedding?.model || resolveEmbeddingModel(embeddingProvider)
       },
       skipEmbedding: true,
       storage: {
@@ -332,7 +324,7 @@ export class CodebaseIndexer {
         ...defaultConfig.documentation,
         ...userConfig?.documentation
       },
-      embedding: { ...defaultConfig.embedding, ...userConfig?.embedding },
+      embedding: defaultConfig.embedding,
       storage: { ...defaultConfig.storage, ...userConfig?.storage }
     };
   }

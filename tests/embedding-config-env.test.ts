@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 describe('DEFAULT_EMBEDDING_CONFIG environment', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv('EMBEDDING_MODEL', undefined);
+    vi.stubEnv('OPENAI_BASE_URL', undefined);
+  });
+
   afterEach(() => {
     vi.unstubAllEnvs();
-    vi.resetModules();
   });
 
   it('uses OPENAI_BASE_URL when set', async () => {
@@ -14,8 +19,6 @@ describe('DEFAULT_EMBEDDING_CONFIG environment', () => {
   });
 
   it('defaults to the official OpenAI endpoint when OPENAI_BASE_URL is unset', async () => {
-    vi.stubEnv('EMBEDDING_PROVIDER', 'openai');
-    vi.unstubAllEnvs();
     vi.stubEnv('EMBEDDING_PROVIDER', 'openai');
     const { DEFAULT_EMBEDDING_CONFIG } = await import('../src/embeddings/types.js');
     expect(DEFAULT_EMBEDDING_CONFIG.apiEndpoint).toBe('https://api.openai.com/v1');

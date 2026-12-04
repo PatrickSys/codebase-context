@@ -14,6 +14,7 @@ interface OllamaEmbedResponse {
 }
 
 interface OllamaShowResponse {
+  model_info?: Record<string, unknown>;
   modelfile?: string;
   parameters?: string;
 }
@@ -48,6 +49,7 @@ export function getOllamaModelDimensions(modelName: string): number {
 export class OllamaEmbeddingProvider implements EmbeddingProvider {
   readonly name = 'ollama';
   private resolvedDimensions: number;
+  private ready = false;
 
   constructor(
     readonly modelName: string,
@@ -62,6 +64,7 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
   }
 
   async initialize(): Promise<void> {
+    this.ready = false;
     let response: Response;
     try {
       response = await fetch(`${this.host}/api/show`, {
@@ -87,14 +90,15 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
     }
 
     const show = (await response.json()) as OllamaShowResponse;
-    const fromModelfile = parseEmbeddingLengthFromShow(show);
-    if (fromModelfile !== undefined) {
-      this.resolvedDimensions = fromModelfile;
+    const embeddingLength = parseEmbeddingLengthFromShow(show);
+    if (embeddingLength !== undefined) {
+      this.resolvedDimensions = embeddingLength;
     }
+    this.ready = true;
   }
 
   isReady(): boolean {
-    return true;
+    return this.ready;
   }
 
   async embed(text: string): Promise<number[]> {
@@ -145,6 +149,17 @@ export class OllamaEmbeddingProvider implements EmbeddingProvider {
 }
 
 function parseEmbeddingLengthFromShow(show: OllamaShowResponse): number | undefined {
+  const architecture = show.model_info?.['general.architecture'];
+  for (const [key, value] of Object.entries(show.model_info ?? {})) {
+    const isEmbeddingLength =
+      typeof architecture === 'string'
+        ? key === `${architecture}.embedding_length`
+        : /^[^.]+\.embedding_length$/.test(key);
+    if (isEmbeddingLength && typeof value === 'number' && Number.isInteger(value) && value > 0) {
+      return value;
+    }
+  }
+
   const haystack = `${show.modelfile ?? ''}\n${show.parameters ?? ''}`;
   const match = haystack.match(/embedding[_\s-]?length[\s=:]+(\d+)/i);
   if (!match) {

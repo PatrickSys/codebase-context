@@ -5,17 +5,16 @@ import {
   EmbeddingProvider,
   EmbeddingConfig,
   DEFAULT_EMBEDDING_CONFIG,
-  DEFAULT_MODEL,
-  DEFAULT_OLLAMA_MODEL,
-  parseEmbeddingProviderName,
-  resolveOllamaHost
+  resolveDefaultApiEndpoint,
+  resolveEmbeddingModel,
+  resolveEmbeddingProvider
 } from './types.js';
 import { TransformersEmbeddingProvider, MODEL_CONFIGS } from './transformers.js';
-import { getOllamaModelDimensions } from './ollama.js';
+import { getOllamaModelDimensions, OllamaEmbeddingProvider } from './ollama.js';
 import { assertOptionalDependency } from '../utils/optional-dependency.js';
 
 export function assertEmbeddingRuntimeAvailable(config: Partial<EmbeddingConfig> = {}): void {
-  const provider = config.provider ?? DEFAULT_EMBEDDING_CONFIG.provider;
+  const provider = resolveEmbeddingProvider(config.provider);
   if (provider !== 'openai' && provider !== 'custom' && provider !== 'ollama') {
     assertOptionalDependency('@huggingface/transformers', '^4.2.0');
   }
@@ -29,9 +28,8 @@ export function assertEmbeddingRuntimeAvailable(config: Partial<EmbeddingConfig>
  * implementation) so new models are automatically handled without updating this function.
  */
 export function getConfiguredDimensions(config: Partial<EmbeddingConfig> = {}): number {
-  const provider =
-    config.provider ?? parseEmbeddingProviderName(process.env.EMBEDDING_PROVIDER) ?? 'transformers';
-  const model = config.model ?? process.env.EMBEDDING_MODEL ?? DEFAULT_MODEL;
+  const provider = resolveEmbeddingProvider(config.provider);
+  const model = config.model || resolveEmbeddingModel(provider);
   if (provider === 'openai') return model.includes('large') ? 3072 : 1536; // text-embedding-3-large: 3072, all others: 1536
   if (provider === 'ollama') return getOllamaModelDimensions(model);
   // Look up from the same MODEL_CONFIGS the provider uses — avoids stale hardcoded guesses
@@ -45,43 +43,38 @@ export async function getEmbeddingProvider(
   config: Partial<EmbeddingConfig> = {}
 ): Promise<EmbeddingProvider> {
   assertEmbeddingRuntimeAvailable(config);
-  const mergedConfig = { ...DEFAULT_EMBEDDING_CONFIG, ...config };
-  const providerKey = `${mergedConfig.provider}:${mergedConfig.model}`;
+  const providerName = resolveEmbeddingProvider(config.provider);
+  const model = config.model || resolveEmbeddingModel(providerName);
+  const apiEndpoint = config.apiEndpoint ?? resolveDefaultApiEndpoint(providerName);
+  const { apiKey = DEFAULT_EMBEDDING_CONFIG.apiKey } = config;
+  const providerKey = JSON.stringify([providerName, model, apiEndpoint, apiKey]);
 
   if (cachedProvider && cachedProviderType === providerKey) {
     return cachedProvider;
   }
 
-  if (mergedConfig.provider === 'openai') {
+  if (providerName === 'openai') {
     const { OpenAIEmbeddingProvider } = await import('./openai.js');
-    const provider = new OpenAIEmbeddingProvider(
-      mergedConfig.model || 'text-embedding-3-small',
-      mergedConfig.apiKey,
-      mergedConfig.apiEndpoint
-    );
+    const provider = new OpenAIEmbeddingProvider(model, apiKey, apiEndpoint);
     await provider.initialize();
     cachedProvider = provider;
     cachedProviderType = providerKey;
     return provider;
   }
 
-  if (mergedConfig.provider === 'custom') {
+  if (providerName === 'custom') {
     throw new Error("Custom provider not implemented. Use 'openai', 'ollama', or 'transformers'.");
   }
 
-  if (mergedConfig.provider === 'ollama') {
-    const { OllamaEmbeddingProvider } = await import('./ollama.js');
-    const provider = new OllamaEmbeddingProvider(
-      mergedConfig.model || DEFAULT_OLLAMA_MODEL,
-      mergedConfig.apiEndpoint ?? resolveOllamaHost()
-    );
+  if (providerName === 'ollama') {
+    const provider = new OllamaEmbeddingProvider(model, apiEndpoint);
     await provider.initialize();
     cachedProvider = provider;
     cachedProviderType = providerKey;
     return provider;
   }
 
-  const provider = new TransformersEmbeddingProvider(mergedConfig.model);
+  const provider = new TransformersEmbeddingProvider(model);
   await provider.initialize();
   cachedProvider = provider;
   cachedProviderType = providerKey;

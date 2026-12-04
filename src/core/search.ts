@@ -2044,7 +2044,7 @@ export class CodebaseSearcher {
         }
 
         const pathStrength = this.pathTokenMatchStrength(relativePathLower, pathTokens);
-        if (pathStrength > 0) score = Math.min(1.0, score + (pathStrength === 2 ? 0.45 : 0.25));
+        if (pathStrength > 0) score = Math.min(1.0, score + (pathStrength >= 2 ? 0.45 : 0.25));
 
         return {
           chunk,
@@ -2094,18 +2094,24 @@ export class CodebaseSearcher {
   }
 
   private pathTokenMatchStrength(file: string, tokens: string[]): number {
-    const relativePath = file.replace(/\\/g, '/').toLowerCase();
-    const base = path.posix.basename(relativePath);
+    const normalizedPath = file.replace(/\\/g, '/').toLowerCase();
+    const relativePath = path.isAbsolute(file)
+      ? path.relative(this.rootPath, file).replace(/\\/g, '/').toLowerCase()
+      : normalizedPath;
+    // A project-relative match outranks a coincidental suffix in a nested tree.
+    if (relativePath.includes('/') && tokens.includes(relativePath)) return 3;
+
+    const base = path.posix.basename(normalizedPath);
     const stem = base.replace(/\.[^.]+$/, '');
     let strength = 0;
     for (const token of tokens) {
       if (
         base === token ||
-        relativePath.endsWith(`/${token}`) ||
+        normalizedPath.endsWith(`/${token}`) ||
         (!token.includes('.') && stem === token)
       )
         return 2;
-      if (relativePath.includes(token) || stem.includes(token.replace(/\.[^.]+$/, '')))
+      if (normalizedPath.includes(token) || stem.includes(token.replace(/\.[^.]+$/, '')))
         strength = 1;
     }
     return strength;

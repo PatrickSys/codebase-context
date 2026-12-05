@@ -552,6 +552,11 @@ export class CodebaseIndexer {
           diff = null;
         }
 
+        if (diff && !previousManifest) {
+          console.error('Previous index manifest is missing or unreadable; forcing full rebuild');
+          diff = null;
+        }
+
         // Short-circuit: nothing changed
         if (
           diff &&

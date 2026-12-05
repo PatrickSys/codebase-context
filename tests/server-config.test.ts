@@ -41,6 +41,20 @@ describe('loadServerConfig', () => {
     });
   });
 
+  it('loads project roots and the HTTP port from a config with a UTF-8 BOM', async () => {
+    const config = JSON.stringify({
+      projects: [{ root: 'example-project' }],
+      server: { port: 4242 }
+    });
+    await withTempConfig(`\uFEFF${config}`, async (filePath) => {
+      process.env.CODEBASE_CONTEXT_CONFIG_PATH = filePath;
+      expect(await loadServerConfig()).toEqual({
+        projects: [{ root: path.resolve('example-project') }],
+        server: { port: 4242 }
+      });
+    });
+  });
+
   it('returns null when top-level value is an array', async () => {
     await withTempConfig('[]', async (filePath) => {
       process.env.CODEBASE_CONTEXT_CONFIG_PATH = filePath;

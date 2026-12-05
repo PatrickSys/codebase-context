@@ -58,7 +58,7 @@ export async function loadServerConfig(): Promise<ServerConfig | null> {
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
   } catch (err) {
     console.error(`[config] Failed to load config: ${(err as Error).message}`);
     return null;

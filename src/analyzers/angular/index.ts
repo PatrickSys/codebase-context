@@ -12,6 +12,7 @@ import type { TSESTree } from '@typescript-eslint/typescript-estree';
 import {
   FrameworkAnalyzer,
   AnalysisResult,
+  AnalysisOptions,
   CodebaseMetadata,
   CodeChunk,
   CodeComponent,
@@ -21,6 +22,12 @@ import {
   DependencyCategory
 } from '../../types/index.js';
 import { createChunksFromCode } from '../../utils/chunking.js';
+import { extractTreeSitterSymbols } from '../../utils/tree-sitter.js';
+import {
+  createASTAlignedChunks,
+  MAX_AST_CHUNK_FILE_LINES,
+  MAX_AST_CHUNK_FILE_SIZE
+} from '../../utils/ast-chunker.js';
 import { KEYWORD_INDEX_FILENAME } from '../../constants/codebase-context.js';
 import { registerComplementaryPatterns } from '../../patterns/semantics.js';
 import { isFileNotFoundError } from '../shared/metadata.js';
@@ -127,12 +134,16 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     return false;
   }
 
-  async analyze(filePath: string, content: string): Promise<AnalysisResult> {
+  async analyze(
+    filePath: string,
+    content: string,
+    options?: AnalysisOptions
+  ): Promise<AnalysisResult> {
     const ext = path.extname(filePath).toLowerCase();
     const relativePath = path.relative(process.cwd(), filePath);
 
     if (ext === '.ts') {
-      return this.analyzeTypeScriptFile(filePath, content, relativePath);
+      return this.analyzeTypeScriptFile(filePath, content, relativePath, options);
     } else if (ext === '.html') {
       return this.analyzeTemplateFile(filePath, content, relativePath);
     } else if (['.scss', '.css', '.sass', '.less'].includes(ext)) {
@@ -156,7 +167,8 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
   private async analyzeTypeScriptFile(
     filePath: string,
     content: string,
-    relativePath: string
+    relativePath: string,
+    options?: AnalysisOptions
   ): Promise<AnalysisResult> {
     const components: CodeComponent[] = [];
     const imports: ImportStatement[] = [];
@@ -254,21 +266,81 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     // Determine architectural layer
     const layer = this.determineLayer(filePath, components);
 
-    // Create chunks with Angular-specific metadata
-    const chunks = await createChunksFromCode(
+    // Keep the existing component chunks as semantic donors and as the fallback.
+    // The structural path replaces their source, rather than appending method copies.
+    const chunkMetadata = {
+      framework: 'angular',
+      layer,
+      statePattern,
+      dependencies,
+      modernPatterns
+    };
+    let chunks = await createChunksFromCode(
       content,
       filePath,
       relativePath,
       'typescript',
       components,
-      {
-        framework: 'angular',
-        layer,
-        statePattern,
-        dependencies,
-        modernPatterns
-      }
+      chunkMetadata
     );
+
+    if (
+      Buffer.byteLength(content, 'utf8') <= MAX_AST_CHUNK_FILE_SIZE &&
+      content.split('\n').length <= MAX_AST_CHUNK_FILE_LINES
+    ) {
+      try {
+        const parsed = await extractTreeSitterSymbols(content, 'typescript');
+        if (parsed && parsed.symbols.length > 0) {
+          const semanticChunks = chunks;
+          const semanticOwners = components.map((component, index) => ({
+            donor: semanticChunks[index],
+            symbol: parsed.symbols.find(
+              (symbol) =>
+                symbol.kind === 'class' &&
+                symbol.name === component.name &&
+                symbol.symbolPath?.length === 1 &&
+                symbol.startLine <= component.startLine &&
+                symbol.endLine >= component.endLine
+            )
+          }));
+          const structuralChunks = createASTAlignedChunks(content, parsed.symbols, {
+            minChunkLines: 10,
+            maxChunkLines: 150,
+            filePath,
+            language: 'typescript',
+            framework: 'angular',
+            includeScopePrefix: options?.includeScopePrefix
+          });
+          for (const chunk of structuralChunks) {
+            // Padded legacy chunk ranges are context, never ownership evidence.
+            // The parser's lexical root and the component's actual span identify
+            // the decorated class, including same-line sibling declarations.
+            const donor = semanticOwners.find(
+              ({ symbol }) =>
+                symbol &&
+                chunk.metadata.symbolPath?.[0] === symbol.name &&
+                chunk.startLine >= symbol.startLine &&
+                chunk.endLine <= symbol.endLine
+            )?.donor;
+            chunk.relativePath = relativePath;
+            chunk.layer = layer;
+            if (donor) {
+              chunk.componentType = donor.componentType;
+              chunk.dependencies = [...donor.dependencies];
+              chunk.tags = [...donor.tags];
+            }
+            // Structural names, scope and source spans remain authoritative.
+            chunk.metadata = { ...chunkMetadata, ...donor?.metadata, ...chunk.metadata };
+            if (chunk.metadata.symbolKind !== 'class') delete chunk.metadata.complexity;
+          }
+          chunks = structuralChunks;
+        }
+      } catch (error) {
+        if (process.env.CODEBASE_CONTEXT_DEBUG) {
+          console.error(`AST chunking failed for ${filePath}; retaining Angular chunks:`, error);
+        }
+      }
+    }
 
     // Build detected patterns for the indexer to forward
     const detectedPatterns: Array<{ category: string; name: string }> = [];

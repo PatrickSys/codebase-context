@@ -327,8 +327,12 @@ async function confinedPath(root: string, relative: string): Promise<string> {
     try {
       if ((await fs.lstat(target)).isSymbolicLink())
         throw new IndexCorruptedError('Linked index artifacts are unsafe. Rebuild required.');
-      if (!contained(realRoot, await fs.realpath(target)))
+      if (!contained(realRoot, await fs.realpath(target))) {
+        // An open Windows file can resolve to its NTFS tombstone after unlink.
+        // A missing original name is already handled by the ENOENT check below.
+        if (process.platform === 'win32') await fs.lstat(target);
         throw new IndexCorruptedError('Index artifact escapes project.');
+      }
     } catch (error) {
       if (!isMissing(error)) throw error;
     }

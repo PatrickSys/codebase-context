@@ -526,6 +526,72 @@ export interface IdentifierOccurrence {
   nodeType: string;
 }
 
+/** Mask common source comments while preserving quoted text and source offsets. */
+export function maskComments(source: string): string {
+  const chars = source.split('');
+  let quote: string | undefined;
+  let escaped = false;
+
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index];
+    const next = chars[index + 1];
+
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === quote) quote = undefined;
+      continue;
+    }
+
+    if (char === '"' || char === "'" || char === '`') {
+      quote = char;
+      continue;
+    }
+
+    if (source.startsWith('<!--', index)) {
+      while (index < chars.length && !source.startsWith('-->', index)) {
+        if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
+        index += 1;
+      }
+      if (index < chars.length) {
+        chars[index] = ' ';
+        chars[index + 1] = ' ';
+        chars[index + 2] = ' ';
+        index += 2;
+      }
+      continue;
+    }
+
+    const lineComment =
+      (char === '/' && next === '/') || char === '#' || (char === '-' && next === '-');
+    if (lineComment) {
+      while (index < chars.length && chars[index] !== '\n' && chars[index] !== '\r') {
+        chars[index] = ' ';
+        index += 1;
+      }
+      index -= 1;
+      continue;
+    }
+
+    if (char === '/' && next === '*') {
+      chars[index] = ' ';
+      chars[index + 1] = ' ';
+      index += 2;
+      while (index < chars.length && !(chars[index] === '*' && chars[index + 1] === '/')) {
+        if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
+        index += 1;
+      }
+      if (index < chars.length) {
+        chars[index] = ' ';
+        chars[index + 1] = ' ';
+        index += 1;
+      }
+    }
+  }
+
+  return chars.join('');
+}
+
 const LEXICAL_IDENTIFIER_CONTINUE = /(?:\p{ID_Continue}|[$]|\u200c|\u200d)/u;
 const ASCII_IDENTIFIER_CONTINUE = /[A-Za-z0-9_$]/;
 const ASCII_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;

@@ -27,7 +27,11 @@ import { type IndexMeta, readIndexMeta, validateIndexArtifacts } from './index-m
 import { hashFileContent, readReferenceManifest, type FileManifest } from './manifest.js';
 import { isPathWithin } from '../utils/project-discovery.js';
 import { isSourceBodyWithinInterval } from '../utils/source-interval.js';
-import { hasIdentifierCandidate } from '../utils/tree-sitter.js';
+import {
+  findLexicalIdentifierOccurrences,
+  hasIdentifierCandidate,
+  maskComments
+} from '../utils/tree-sitter.js';
 import {
   InternalSourceResolver,
   loadTsconfigCompilerOptions
@@ -869,10 +873,12 @@ export class CodebaseSearcher {
 
     const literalMatches = (item: CodeChunk, nominationText: string): string[] => {
       if (!literalAnchors.some((anchor) => nominationText.includes(anchor))) return [];
-      const code = item.content.replace(/^\s*(?:\/\/|\/\*|\*|#|--|<!--).*$/gm, '').toLowerCase();
+      const code = maskComments(item.content).toLowerCase();
       const filename = path.basename(item.relativePath).toLowerCase();
       return literalAnchors.filter(
-        (anchor) => hasIdentifierCandidate(code, anchor) || hasIdentifierCandidate(filename, anchor)
+        (anchor) =>
+          findLexicalIdentifierOccurrences(code, anchor).length > 0 ||
+          findLexicalIdentifierOccurrences(filename, anchor).length > 0
       );
     };
 

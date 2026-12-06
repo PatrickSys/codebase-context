@@ -926,16 +926,49 @@ describe('identifier anchors in lexical rescue', () => {
     });
 
     it('does not count a comment-only mention of an undeclared identifier', async () => {
-      const fixture = await searchFixture([
-        lineChunk('src/notes.ts', 1, '// WIDGET_RETRY_LIMIT was renamed last year.'),
-        lineChunk('src/notes.ts', 2, 'export const note = "throttling is unrelated here";')
+      for (const comment of [
+        'export const limit = 3; // WIDGET_RETRY_LIMIT was removed',
+        '/*\nWIDGET_RETRY_LIMIT was removed\n*/\nexport const limit = 3;'
+      ]) {
+        const fixture = await searchFixture([
+          lineChunk('src/notes.ts', 1, comment),
+          lineChunk('src/notes.ts', 2, 'export const note = "throttling is unrelated here";')
+        ]);
+        try {
+          expect(
+            await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?')
+          ).toEqual([]);
+        } finally {
+          await fixture.cleanup();
+        }
+      }
+    });
+
+    it('keeps identifiers in config strings but rejects Unicode-prefixed longer names', async () => {
+      const literalConfig = await searchFixture([
+        lineChunk('src/settings.json', 1, '{ "WIDGET_RETRY_LIMIT": 3 }'),
+        lineChunk('src/settings.json', 2, '{ "note": "throttling is unrelated here" }')
       ]);
       try {
-        expect(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?')).toEqual(
-          []
-        );
+        expect(
+          basenames(
+            await literalConfig.search('How is WIDGET_RETRY_LIMIT combined with throttling?')
+          )
+        ).toEqual(['settings.json']);
       } finally {
-        await fixture.cleanup();
+        await literalConfig.cleanup();
+      }
+
+      const unicodePrefix = await searchFixture([
+        lineChunk('src/settings.ts', 1, 'export const limit = process.env.WIDGET_RETRY_LIMITé;'),
+        lineChunk('src/settings.ts', 2, 'export const note = "throttling is unrelated here";')
+      ]);
+      try {
+        expect(
+          await unicodePrefix.search('How is WIDGET_RETRY_LIMIT combined with throttling?')
+        ).toEqual([]);
+      } finally {
+        await unicodePrefix.cleanup();
       }
     });
 

@@ -817,3 +817,272 @@ describe('model-free query fallback', () => {
     }
   });
 });
+
+function lineChunk(
+  filePath: string,
+  line: number,
+  content: string,
+  symbolName?: string
+): CodeChunk {
+  const item = chunk(filePath, content, symbolName);
+  item.id = `${filePath}:${line}`;
+  item.startLine = line;
+  item.endLine = line + content.split('\n').length - 1;
+  return item;
+}
+
+const basenames = (results: Array<{ filePath: string }>) =>
+  results.map((result) => path.basename(result.filePath));
+
+describe('identifier anchors in lexical rescue', () => {
+  describe('rescue admission', () => {
+    it('admits a file whose only identifier evidence is a SCREAMING_SNAKE literal plus one natural clue', async () => {
+      const fixture = await searchFixture([
+        lineChunk(
+          'src/settings.ts',
+          1,
+          'export const limit = process.env.WIDGET_RETRY_LIMIT ?? "3";'
+        ),
+        lineChunk('src/settings.ts', 2, 'export const note = "throttling is unrelated here";'),
+        // Distractor: the natural clue alone is one clue, not two.
+        lineChunk('src/unrelated.ts', 1, 'export const note = "throttling elsewhere";')
+      ]);
+      try {
+        const results = await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?');
+        expect(basenames(results)).toEqual(['settings.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('treats an undeclared snake_case name in Python source the same way', async () => {
+      const first = lineChunk(
+        'pipeline/rows.py',
+        1,
+        'PAGE_LIMIT = int(os.environ["fetch_widget_rows"])'
+      );
+      first.language = 'python';
+      const second = lineChunk('pipeline/rows.py', 4, 'PAGE_SIZE = 50  # pagination');
+      second.language = 'python';
+      const distractor = lineChunk('pipeline/pages.py', 1, 'PAGINATION_NOTE = "pagination only"');
+      distractor.language = 'python';
+      const fixture = await searchFixture([first, second, distractor]);
+      try {
+        const results = await fixture.search('Where does fetch_widget_rows apply pagination?');
+        expect(basenames(results)).toEqual(['rows.py']);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('keeps the declaration and import-proof contract for a declared snake_case name', async () => {
+      // A fixture rewrites chunk paths, so each one gets fresh chunks.
+      const chunks = () => [
+        lineChunk(
+          'src/rows.ts',
+          1,
+          'import "./billing.js";\nexport function fetch_widget_rows() { return true; }',
+          'fetch_widget_rows'
+        ),
+        lineChunk(
+          'src/billing.ts',
+          1,
+          'export const billing = { invoice: "paid", refund: "pending" };'
+        )
+      ];
+      const withProof = await searchFixture(chunks(), true);
+      try {
+        const results = await withProof.search('fetch_widget_rows billing invoice refund');
+        expect(basenames(results).sort()).toEqual(['billing.ts', 'rows.ts']);
+      } finally {
+        await withProof.cleanup();
+      }
+      // Without an indexed edge the import text is not proof, exactly as for camelCase.
+      const withoutProof = await searchFixture(chunks());
+      try {
+        const results = await withoutProof.search('fetch_widget_rows billing invoice refund');
+        expect(basenames(results)).toEqual(['billing.ts']);
+      } finally {
+        await withoutProof.cleanup();
+      }
+    });
+
+    it('does not let a literal mention corroborate a name that another file declares', async () => {
+      const fixture = await searchFixture([
+        lineChunk(
+          'src/rows.ts',
+          1,
+          'export function fetch_widget_rows() { return true; }',
+          'fetch_widget_rows'
+        ),
+        lineChunk('src/caller.ts', 1, 'export const rows = fetch_widget_rows();'),
+        lineChunk('src/caller.ts', 2, 'export const note = "pagination is unrelated here";')
+      ]);
+      try {
+        expect(await fixture.search('Where does fetch_widget_rows apply pagination?')).toEqual([]);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('does not count a comment-only mention of an undeclared identifier', async () => {
+      const fixture = await searchFixture([
+        lineChunk('src/notes.ts', 1, '// WIDGET_RETRY_LIMIT was renamed last year.'),
+        lineChunk('src/notes.ts', 2, 'export const note = "throttling is unrelated here";')
+      ]);
+      try {
+        expect(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?')).toEqual(
+          []
+        );
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('treats camelCase literals the same way', async () => {
+      const fixture = await searchFixture([
+        lineChunk('src/settings.ts', 1, 'export const limit = config.widgetRetryLimit ?? 3;'),
+        lineChunk('src/settings.ts', 2, 'export const note = "throttling is unrelated here";'),
+        lineChunk('src/unrelated.ts', 1, 'export const note = "throttling elsewhere";')
+      ]);
+      try {
+        const results = await fixture.search('How is widgetRetryLimit combined with throttling?');
+        expect(basenames(results)).toEqual(['settings.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('prefers the chunk that holds the identifier as the file representative', async () => {
+      const fixture = await searchFixture([
+        lineChunk('src/settings.ts', 1, 'export const note = "throttling is unrelated here";'),
+        lineChunk(
+          'src/settings.ts',
+          2,
+          'export const limit = process.env.WIDGET_RETRY_LIMIT ?? "3";'
+        )
+      ]);
+      try {
+        const results = await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?');
+        expect(basenames(results)).toEqual(['settings.ts']);
+        expect(results[0].snippet).toContain('WIDGET_RETRY_LIMIT');
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('orders a file that holds the identifier above a file with the same number of natural clues', async () => {
+      const fixture = await searchFixture([
+        lineChunk('src/plain.ts', 1, 'export const a = "combined throttling";'),
+        lineChunk(
+          'src/settings.ts',
+          1,
+          'export const limit = process.env.WIDGET_RETRY_LIMIT ?? "3";'
+        ),
+        lineChunk('src/settings.ts', 2, 'export const note = "throttling is unrelated here";')
+      ]);
+      try {
+        const results = await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?');
+        expect(basenames(results)).toEqual(['settings.ts', 'plain.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('does not count a longer name that merely contains the identifier', async () => {
+      const fixture = await searchFixture([
+        lineChunk('src/legacy.ts', 1, 'export const old = process.env.DATABASE_URL_OLD;'),
+        lineChunk('src/legacy.ts', 2, 'export const note = "routing is unrelated here";'),
+        lineChunk('src/prefixed.ts', 1, 'export const mine = process.env.MY_BASE_URL;'),
+        lineChunk('src/prefixed.ts', 2, 'export const note = "routing is unrelated here too";'),
+        lineChunk('src/suffixed.ts', 1, 'export const next = process.env.BASE_URL_V2;'),
+        lineChunk('src/suffixed.ts', 2, 'export const note = "routing is unrelated here as well";')
+      ]);
+      try {
+        expect(await fixture.search('How is BASE_URL combined with routing?')).toEqual([]);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('admits only the file with the whole identifier when whole and longer names coexist', async () => {
+      const fixture = await searchFixture([
+        lineChunk('src/legacy.ts', 1, 'export const old = process.env.DATABASE_URL_OLD;'),
+        lineChunk('src/legacy.ts', 2, 'export const note = "routing is unrelated here";'),
+        lineChunk('src/current.ts', 1, 'export const base = process.env.BASE_URL;'),
+        lineChunk('src/current.ts', 2, 'export const note = "routing is unrelated here";')
+      ]);
+      try {
+        const results = await fixture.search('How is BASE_URL combined with routing?');
+        expect(basenames(results)).toEqual(['current.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('does not let an identifier absent from every file manufacture a match', async () => {
+      const fixture = await searchFixture([
+        lineChunk('src/settings.ts', 1, 'export const note = "throttling is unrelated here";')
+      ]);
+      try {
+        expect(await fixture.search('How is MISSING_FLAG_NAME combined with throttling?')).toEqual(
+          []
+        );
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('does not admit a file on the identifier alone when every natural word is unsupported', async () => {
+      const fixture = await searchFixture([
+        lineChunk(
+          'src/settings.ts',
+          1,
+          'export const limit = process.env.WIDGET_RETRY_LIMIT ?? "3";'
+        )
+      ]);
+      try {
+        expect(await fixture.search('How is WIDGET_RETRY_LIMIT holographic pineapple?')).toEqual(
+          []
+        );
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('does not use one identifier mention to corroborate another file', async () => {
+      const fixture = await searchFixture([
+        lineChunk(
+          'src/settings.ts',
+          1,
+          'export const limit = process.env.WIDGET_RETRY_LIMIT ?? "3";'
+        ),
+        lineChunk('src/unrelated.ts', 1, 'export const note = "throttling elsewhere";')
+      ]);
+      try {
+        expect(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?')).toEqual(
+          []
+        );
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('lets two distinct identifiers in one file corroborate each other, but not a single one', async () => {
+      const fixture = await searchFixture([
+        lineChunk(
+          'src/pair.ts',
+          1,
+          'export const both = [process.env.WIDGET_RETRY_LIMIT, process.env.WIDGET_BACKOFF_MS];'
+        ),
+        lineChunk('src/single.ts', 1, 'export const one = process.env.WIDGET_RETRY_LIMIT;')
+      ]);
+      try {
+        const results = await fixture.search('WIDGET_RETRY_LIMIT and WIDGET_BACKOFF_MS');
+        expect(basenames(results)).toEqual(['pair.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+  });
+});

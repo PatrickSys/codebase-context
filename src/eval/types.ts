@@ -1,4 +1,5 @@
 import type { SearchOptions, CodebaseSearcher } from '../core/search.js';
+import type { CodebaseMapSummary } from '../types/index.js';
 
 export interface EvalQuery {
   id: number;
@@ -345,4 +346,172 @@ export interface DiscoveryGateEvaluation {
   comparators: DiscoveryComparatorGateResult[];
   missingEvidence: string[];
   claimAllowed: boolean;
+}
+
+export type MapQualitySlice = 'development' | 'claim' | 'support' | 'mixed';
+
+export type MapQualityLane = 'intrinsic' | 'support' | 'mixed';
+
+export type MapQualityAxisName =
+  | 'owning_area'
+  | 'first_read_files'
+  | 'safe_exemplar'
+  | 'convention_judgment'
+  | 'next_step'
+  | 'justified_abstention';
+
+export interface MapQualityTaskAxes {
+  owning_area?: string[];
+  first_read_files?: string[];
+  safe_exemplar?: string[];
+  convention_judgment?: string[];
+  next_step?: string[];
+  justified_abstention?: string[];
+}
+
+export interface MapQualityTask {
+  id: string;
+  title: string;
+  question: string;
+  axes: MapQualityTaskAxes;
+  notes?: string;
+}
+
+export interface MapQualityFixture {
+  description?: string;
+  codebase?: string;
+  repository?: string;
+  repositoryUrl?: string;
+  repositoryRef?: string;
+  frozenDate?: string;
+  slice: Exclude<MapQualitySlice, 'mixed'>;
+  lane: Exclude<MapQualityLane, 'mixed'>;
+  notes?: string;
+  tasks: MapQualityTask[];
+}
+
+export interface MapQualityProtocol {
+  name: string;
+  frozenDate: string;
+  scope: 'map-quality';
+  primaryLane: 'intrinsic';
+  supportLane: 'external-ab';
+  scoring: {
+    posture: 'calibrated-hybrid';
+    axes: MapQualityAxisName[];
+    calibration: {
+      required: boolean;
+      minimumTasks: number;
+      eligibleSlices: string[];
+    };
+    objectiveBackstops: string[];
+    failureConditions: {
+      unsupportedClaimFailsAxes: MapQualityAxisName[];
+      requiresExplicitAbstentionAxis: boolean;
+      supportLaneCannotOverrideIntrinsic: boolean;
+    };
+  };
+  budget: {
+    rendered: {
+      mode: 'bounded-map-markdown';
+      maxBytes: number;
+      maxTokens: number;
+      accounting: 'utf8-bytes-div-4-estimate';
+    };
+    structuralCaps: {
+      entrypoints: number;
+      hubFiles: number;
+      keyInterfaces: number;
+      apiSurfaceFiles: number;
+      apiSurfaceExports: number;
+      hotspots: number;
+      bestExamples: number;
+    };
+  };
+  freshRun: {
+    requireReindexForOfficialRuns: boolean;
+    allowSkipReindexForDevelopmentSlices: boolean;
+    allowSkipReindexForClaimSlices: boolean;
+    requireCurrentBuildForClaimSlices: boolean;
+  };
+  slices: {
+    intrinsic: {
+      development: string[];
+      claimBearing: string[];
+    };
+    support: string[];
+  };
+  fairnessRules: string[];
+}
+
+export interface MapQualityAxisResult {
+  axis: MapQualityAxisName;
+  matchedPatterns: string[];
+  missingPatterns: string[];
+  passed: boolean;
+}
+
+export interface MapQualityTaskResult {
+  taskId: string;
+  title: string;
+  question: string;
+  score: number;
+  axes: MapQualityAxisResult[];
+}
+
+export interface MapQualityAxisAggregate {
+  axis: MapQualityAxisName;
+  passedCount: number;
+  totalCount: number;
+  passRate: number | null;
+}
+
+export interface MapQualityBudgetResult {
+  renderedBytes: number;
+  estimatedTokens: number;
+  renderedWithinBudget: boolean;
+  structuralWithinBudget: boolean;
+  violations: string[];
+}
+
+export interface MapQualityGateResult {
+  status: 'passed' | 'failed';
+  axisPassRate: number | null;
+  reasons: string[];
+}
+
+export interface MapQualitySummary {
+  codebase?: string;
+  slice: MapQualitySlice;
+  lane: MapQualityLane;
+  claimBearing: false;
+  evidenceMode: 'development_smoke_substring_match';
+  claimBoundary: string;
+  totalTasks: number;
+  averageTaskScore: number;
+  axisSummary: MapQualityAxisAggregate[];
+  budget: MapQualityBudgetResult;
+  gate: MapQualityGateResult;
+  results: MapQualityTaskResult[];
+}
+
+export interface MapQualitySurfaceResult {
+  markdown: string;
+  map: CodebaseMapSummary;
+}
+
+export type MapQualityRunner = (rootPath: string) => Promise<MapQualitySurfaceResult>;
+
+export interface EvaluateMapQualityFixtureParams {
+  fixture: MapQualityFixture;
+  fixtureName: string;
+  protocol: MapQualityProtocol;
+  rootPath: string;
+  runner?: MapQualityRunner;
+}
+
+export interface FormatMapQualityReportParams {
+  codebaseLabel: string;
+  fixturePath: string;
+  summary: MapQualitySummary;
 }

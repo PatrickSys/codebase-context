@@ -1,0 +1,29 @@
+{
+  "description": "Thin external same-model A/B support holdout for angular-spotify map-quality transfer checks.",
+  "codebase": "angular-spotify",
+  "repository": "trungk18/angular-spotify",
+  "repositoryUrl": "https://github.com/trungk18/angular-spotify",
+  "repositoryRef": "ff9efa765c53cfde78c9a172c62d515ae8ef9fe0",
+  "frozenDate": "2026-04-21",
+  "slice": "support",
+  "lane": "support",
+  "notes": "Support-only holdout. These tasks are reported separately and cannot override intrinsic benchmark results.",
+  "tasks": [
+    {
+      "id": "as-support-01",
+      "title": "Angular support lane: next move for auth localization",
+      "question": "What exact next move should a same-model external A/B run make to localize auth request behavior in angular-spotify?",
+      "axes": {
+        "next_step": ["search_codebase", "auth", "interceptor"]
+      }
+    },
+    {
+      "id": "as-support-02",
+      "title": "Angular support lane: justified abstention on release-wide auth proof",
+      "question": "Can the current map alone prove every auth edge case for angular-spotify?",
+      "axes": {
+        "justified_abstention": ["search_codebase", "verify", "auth"]
+      }
+    }
+  ]
+}

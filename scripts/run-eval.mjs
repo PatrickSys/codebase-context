@@ -22,6 +22,11 @@ import {
   evaluateDiscoveryFixture,
   formatDiscoveryReport
 } from '../dist/eval/discovery-harness.js';
+import {
+  combineMapQualitySummaries,
+  evaluateMapQualityFixture,
+  formatMapQualityReport
+} from '../dist/eval/map-quality-harness.js';
 import { getDefaultFixturePaths, resolveEvalMode } from '../dist/eval/run-config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,21 +35,14 @@ const packageJsonPath = path.join(projectRoot, 'package.json');
 
 const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
 
-const defaultDiscoveryProtocol = path.join(
-  projectRoot,
-  'tests',
-  'fixtures',
-  'discovery-benchmark-protocol.json'
-);
-
 const usage = [
   `Usage: node scripts/run-eval.mjs <codebaseA> [codebaseB] [options]`,
   ``,
   `Options:`,
-  `  --mode=<retrieval|discovery|edit-preflight>  Select benchmark mode (default: retrieval)`,
+  `  --mode=<retrieval|discovery|edit-preflight|map-quality>  Select benchmark mode (default: retrieval)`,
   `  --fixture-a=<path>  Override fixture for codebaseA`,
   `  --fixture-b=<path>  Override fixture for codebaseB`,
-  `  --protocol=<path>   Override discovery benchmark protocol`,
+  `  --protocol=<path>   Override discovery or map-quality benchmark protocol`,
   `  --competitor-results=<path>  JSON file with comparator metrics for discovery gate evaluation`,
   `  --output=<path>     Write final summary JSON to this file`,
   `  --skip-reindex      Skip re-index phase`,
@@ -107,6 +105,7 @@ async function runSingleEvaluation({
   label,
   codebasePath,
   fixturePath,
+  protocol,
   mode,
   skipReindex,
   noRerank,
@@ -127,6 +126,10 @@ async function runSingleEvaluation({
   }
   console.log(`Path output: ${redactPaths ? 'REDACTED' : 'FULL'}`);
 
+  if (mode === 'map-quality' && fixture.slice === 'claim' && skipReindex) {
+    throw new Error('Claim-bearing map-quality slices require a fresh run. Remove --skip-reindex.');
+  }
+
   await maybeReindex(resolvedCodebase, skipReindex);
 
   let summary;
@@ -139,6 +142,22 @@ async function runSingleEvaluation({
       rootPath: resolvedCodebase
     });
     report = formatDiscoveryReport({
+      codebaseLabel: label,
+      fixturePath: resolvedFixture,
+      summary
+    });
+  } else if (mode === 'map-quality') {
+    if (!protocol) {
+      throw new Error('map-quality mode requires a protocol fixture');
+    }
+    console.log(`\n--- Phase 2: Running ${fixture.tasks.length}-task map-quality harness ---`);
+    summary = await evaluateMapQualityFixture({
+      fixture,
+      fixtureName: path.basename(resolvedFixture),
+      protocol,
+      rootPath: resolvedCodebase
+    });
+    report = formatMapQualityReport({
       codebaseLabel: label,
       fixturePath: resolvedFixture,
       summary
@@ -183,18 +202,24 @@ function printCombinedSummary(summaries, mode) {
     const totalTasks = summaries.reduce((sum, summary) => sum + summary.totalTasks, 0);
     const avgUsefulness =
       totalTasks > 0
-        ? summaries.reduce((sum, summary) => sum + summary.averageUsefulness * summary.totalTasks, 0) /
-          totalTasks
+        ? summaries.reduce(
+            (sum, summary) => sum + summary.averageUsefulness * summary.totalTasks,
+            0
+          ) / totalTasks
         : 0;
     const avgPayload =
       totalTasks > 0
-        ? summaries.reduce((sum, summary) => sum + summary.averagePayloadBytes * summary.totalTasks, 0) /
-          totalTasks
+        ? summaries.reduce(
+            (sum, summary) => sum + summary.averagePayloadBytes * summary.totalTasks,
+            0
+          ) / totalTasks
         : 0;
     const avgTokens =
       totalTasks > 0
-        ? summaries.reduce((sum, summary) => sum + summary.averageEstimatedTokens * summary.totalTasks, 0) /
-          totalTasks
+        ? summaries.reduce(
+            (sum, summary) => sum + summary.averageEstimatedTokens * summary.totalTasks,
+            0
+          ) / totalTasks
         : 0;
 
     console.log(`\n=== Combined Discovery Summary ===`);
@@ -202,6 +227,21 @@ function printCombinedSummary(summaries, mode) {
     console.log(`Average payload: ${Math.round(avgPayload)} bytes`);
     console.log(`Average estimated tokens: ${Math.round(avgTokens)}`);
     console.log(`=================================\n`);
+    return;
+  }
+
+  if (mode === 'map-quality') {
+    const combined = combineMapQualitySummaries(summaries);
+    console.log(`\n=== Combined Map Quality Summary ===`);
+    console.log(`Average task score: ${(combined.averageTaskScore * 100).toFixed(0)}%`);
+    console.log(`Gate: ${combined.gate.status}`);
+    console.log(
+      `Rendered budget: ${combined.budget.renderedBytes} bytes / ${combined.budget.estimatedTokens} tok`
+    );
+    console.log(
+      `Rendered ceiling: ${combined.budget.renderedWithinBudget ? 'pass' : 'fail'} | Structural caps: ${combined.budget.structuralWithinBudget ? 'pass' : 'fail'}`
+    );
+    console.log(`====================================\n`);
     return;
   }
 
@@ -263,7 +303,7 @@ async function main() {
       'fixture-b': { type: 'string' },
       protocol: { type: 'string' },
       'competitor-results': { type: 'string' },
-      'output': { type: 'string' }
+      output: { type: 'string' }
     },
     allowPositionals: true
   });
@@ -292,11 +332,12 @@ async function main() {
     : defaultFixtures.fixtureB;
   const protocolPath = values.protocol
     ? path.resolve(values.protocol)
-    : defaultDiscoveryProtocol;
+    : (defaultFixtures.protocol ?? null);
   const comparatorResultsPath = values['competitor-results']
     ? path.resolve(values['competitor-results'])
     : null;
   const outputPath = values['output'] ? path.resolve(values['output']) : null;
+  const mapProtocol = mode === 'map-quality' && protocolPath ? loadFixture(protocolPath) : null;
 
   const sharedOptions = {
     mode,
@@ -309,6 +350,7 @@ async function main() {
     label: 'A',
     codebasePath: codebaseA,
     fixturePath: fixtureA,
+    protocol: mapProtocol,
     ...sharedOptions
   });
 
@@ -319,6 +361,7 @@ async function main() {
       label: 'B',
       codebasePath: codebaseB,
       fixturePath: fixtureB,
+      protocol: mapProtocol,
       ...sharedOptions
     });
 
@@ -328,7 +371,9 @@ async function main() {
   if (mode === 'discovery') {
     const combinedSummary = combineDiscoverySummaries(summaries);
     const protocol = loadFixture(protocolPath);
-    const comparatorEvidence = comparatorResultsPath ? loadFixture(comparatorResultsPath) : undefined;
+    const comparatorEvidence = comparatorResultsPath
+      ? loadFixture(comparatorResultsPath)
+      : undefined;
     const gate = evaluateDiscoveryGate({
       summary: combinedSummary,
       protocol,
@@ -337,11 +382,13 @@ async function main() {
     });
     combinedSummary.gate = gate;
     printCombinedSummary([combinedSummary], mode);
-    console.log(formatDiscoveryReport({
-      codebaseLabel: 'combined-suite',
-      fixturePath: protocolPath,
-      summary: combinedSummary
-    }));
+    console.log(
+      formatDiscoveryReport({
+        codebaseLabel: 'combined-suite',
+        fixturePath: protocolPath,
+        summary: combinedSummary
+      })
+    );
     if (outputPath) {
       const outputDir = path.dirname(outputPath);
       if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
@@ -349,6 +396,25 @@ async function main() {
       console.log(`\nResults written to: ${outputPath}`);
     }
     process.exit(gate.status === 'failed' ? 1 : 0);
+  }
+
+  if (mode === 'map-quality') {
+    const combinedSummary = combineMapQualitySummaries(summaries);
+    printCombinedSummary(summaries, mode);
+    console.log(
+      formatMapQualityReport({
+        codebaseLabel: 'combined-suite',
+        fixturePath: protocolPath ?? fixtureA,
+        summary: combinedSummary
+      })
+    );
+    if (outputPath) {
+      const outputDir = path.dirname(outputPath);
+      if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
+      writeFileSync(outputPath, JSON.stringify(combinedSummary, null, 2));
+      console.log(`\nResults written to: ${outputPath}`);
+    }
+    process.exit(combinedSummary.gate.status === 'passed' ? 0 : 1);
   }
 
   if (mode === 'edit-preflight') {

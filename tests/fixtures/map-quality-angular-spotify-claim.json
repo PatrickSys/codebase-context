@@ -1,0 +1,61 @@
+{
+  "description": "Claim-bearing intrinsic map-quality slice for angular-spotify.",
+  "codebase": "angular-spotify",
+  "repository": "trungk18/angular-spotify",
+  "repositoryUrl": "https://github.com/trungk18/angular-spotify",
+  "repositoryRef": "ff9efa765c53cfde78c9a172c62d515ae8ef9fe0",
+  "frozenDate": "2026-04-21",
+  "slice": "claim",
+  "lane": "intrinsic",
+  "notes": "Claim-bearing tasks require fresh indexing and are frozen separately from the development slice.",
+  "tasks": [
+    {
+      "id": "as-claim-01",
+      "title": "Owning area for persisted user state",
+      "question": "Which owning area should a new agent inspect first for persisted user state?",
+      "axes": {
+        "owning_area": ["storage", "local", "state"]
+      }
+    },
+    {
+      "id": "as-claim-02",
+      "title": "First-read files for album selection flow",
+      "question": "What should I read first to understand album selection state flow?",
+      "axes": {
+        "first_read_files": ["album", "selector", "store"]
+      }
+    },
+    {
+      "id": "as-claim-03",
+      "title": "Safe exemplar for request interception",
+      "question": "What example is safest to imitate before editing request interception behavior?",
+      "axes": {
+        "safe_exemplar": ["interceptor", "auth"]
+      }
+    },
+    {
+      "id": "as-claim-04",
+      "title": "Convention judgment for Angular data flow",
+      "question": "What appears to be the dominant Angular data-flow convention in this repo?",
+      "axes": {
+        "convention_judgment": ["ngrx", "store", "effect"]
+      }
+    },
+    {
+      "id": "as-claim-05",
+      "title": "Next step for persistence verification",
+      "question": "What exact next move should an agent make to verify browser persistence behavior?",
+      "axes": {
+        "next_step": ["search_codebase", "storage", "local"]
+      }
+    },
+    {
+      "id": "as-claim-06",
+      "title": "Justified abstention for unsupported release claims",
+      "question": "Can the default map alone prove that every user-facing playback regression is impossible?",
+      "axes": {
+        "justified_abstention": ["search_codebase", "verify", "playback"]
+      }
+    }
+  ]
+}

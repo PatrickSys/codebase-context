@@ -191,7 +191,7 @@
     ],
     "overrides": {
       "@modelcontextprotocol/sdk>ajv": "8.18.0",
-      "@modelcontextprotocol/sdk>@hono/node-server": "1.19.13",
+      "@modelcontextprotocol/sdk>@hono/node-server": "2.1.3",
       "@modelcontextprotocol/sdk>express-rate-limit": "8.5.1",
       "express-rate-limit>ip-address": "10.7.4",
       "@huggingface/transformers>onnxruntime-node": "1.24.3",

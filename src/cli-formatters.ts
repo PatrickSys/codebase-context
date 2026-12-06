@@ -182,7 +182,7 @@ export function getCycleFiles(cycle: CycleItem): string[] {
 
 export function formatPatterns(data: PatternResponse): void {
   const g = getGlyphs();
-  const { patterns, goldenFiles, memories, conflicts } = data;
+  const { patterns, results, goldenFiles, memories, conflicts } = data;
   const lines: string[] = [];
 
   if (patterns) {
@@ -221,6 +221,11 @@ export function formatPatterns(data: PatternResponse): void {
         for (const alt of alsoDetected) renderEntry(alt, true);
       }
     }
+  }
+
+  if (results?.length) {
+    lines.push('', 'EXAMPLE FILES');
+    for (const { file, pattern } of results) lines.push(`  ${file} (${pattern})`);
   }
 
   const topUsed = data.topUsed;

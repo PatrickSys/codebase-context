@@ -24,8 +24,10 @@ export interface LibraryUsageStats {
 type RuntimePatternPrimary = PatternCandidateBase & {
   count: number;
   examples: string[];
-  canonicalExample?: { file: string; snippet: string };
+  canonicalExample?: PatternCandidate['canonicalExample'];
 };
+
+type CanonicalExample = NonNullable<PatternCandidate['canonicalExample']>;
 
 export interface PatternUsageStats {
   [patternName: string]: {
@@ -244,7 +246,7 @@ import { calculateTrend } from './git-dates.js';
 
 export class PatternDetector {
   private patterns: Map<string, Map<string, number>> = new Map();
-  private canonicalExamples: Map<string, { file: string; snippet: string }> = new Map();
+  private canonicalExamples = new Map<string, CanonicalExample>();
   private patternFileDates: Map<string, number[]> = new Map(); // Track ALL file dates per pattern (timestamps)
   private goldenFiles: GoldenFile[] = [];
   private testFrameworkConfigs: TestFrameworkConfig[];
@@ -253,12 +255,7 @@ export class PatternDetector {
     this.testFrameworkConfigs = customConfigs || DEFAULT_TEST_FRAMEWORK_CONFIGS;
   }
 
-  track(
-    category: string,
-    patternName: string,
-    example?: { file: string; snippet: string },
-    fileDate?: Date
-  ): void {
+  track(category: string, patternName: string, example?: CanonicalExample, fileDate?: Date): void {
     if (!this.patterns.has(category)) {
       this.patterns.set(category, new Map());
     }
@@ -277,35 +274,26 @@ export class PatternDetector {
       }
     }
 
-    // Smart Canonical Example Selection
+    if (!example) return;
     const exampleKey = `${category}:${patternName}`;
-
-    if (example) {
-      if (!this.canonicalExamples.has(exampleKey)) {
-        this.canonicalExamples.set(exampleKey, example);
-      } else {
-        // Check if new example is better
-        const existing = this.canonicalExamples.get(exampleKey)!;
-
-        // Priority 1: Core/Shared directories (likely definitive)
-        const isCoreOrShared = (f: string) => f.includes('core/') || f.includes('shared/');
-        const newIsPriority = isCoreOrShared(example.file);
-        const oldIsPriority = isCoreOrShared(existing.file);
-
-        if (newIsPriority && !oldIsPriority) {
-          this.canonicalExamples.set(exampleKey, example);
-        } else if (newIsPriority === oldIsPriority) {
-          // Priority 2: Concise length (but not too short)
-          const newLen = example.snippet.length;
-          const oldLen = existing.snippet.length;
-
-          // If current is very long (>200 chars) and new is shorter but substantial (>50), take new
-          if (oldLen > 200 && newLen < oldLen && newLen > 50) {
-            this.canonicalExamples.set(exampleKey, example);
-          }
-        }
-      }
+    const existing = this.canonicalExamples.get(exampleKey);
+    if (!existing || this.prefersExample(example, existing)) {
+      this.canonicalExamples.set(exampleKey, example);
     }
+  }
+
+  private prefersExample(example: CanonicalExample, existing: CanonicalExample): boolean {
+    const newLength = example.snippet?.length ?? 0;
+    const oldLength = existing.snippet?.length ?? 0;
+    // Keep source snippets for consumers that require them, such as edit preflight.
+    if (Boolean(newLength) !== Boolean(oldLength)) return newLength > oldLength;
+
+    const isCoreOrShared = (file: string) => file.includes('core/') || file.includes('shared/');
+    const newIsPriority = isCoreOrShared(example.file);
+    const oldIsPriority = isCoreOrShared(existing.file);
+    if (newIsPriority !== oldIsPriority) return newIsPriority;
+
+    return oldLength > 200 && newLength < oldLength && newLength > 50;
   }
 
   /**

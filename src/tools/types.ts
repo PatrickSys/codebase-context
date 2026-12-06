@@ -178,8 +178,15 @@ export interface LibraryEntry {
   count: number;
 }
 
+export interface PatternExemplar {
+  file: string;
+  category: string;
+  pattern: string;
+}
+
 export interface PatternResponse {
   patterns?: Record<string, PatternCategory>;
+  results?: PatternExemplar[];
   goldenFiles?: GoldenFile[];
   memories?: Array<{ type: string; memory: string }>;
   conflicts?: PatternConflict[];

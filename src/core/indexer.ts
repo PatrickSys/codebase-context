@@ -853,7 +853,7 @@ export class CodebaseIndexer {
                 patternDetector.track(
                   pattern.category,
                   pattern.name,
-                  snippet ? { file: normalizedRelPath, snippet } : undefined,
+                  { file: normalizedRelPath, ...(snippet ? { snippet } : {}) },
                   fileDate
                 );
               }

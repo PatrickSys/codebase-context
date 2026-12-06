@@ -140,6 +140,8 @@ Example output:
 node /path/to/codebase-context/dist/index.js patterns
 ```
 
+`patterns --category di --json` returns example files in `results`. Each result names the project-relative file, category, and detected pattern. Primary examples come before alternatives. For indexes built by an older version, run a full `reindex --no-embeddings` to refresh example paths and include detections without snippets.
+
 Example output (truncated):
 
 ```text

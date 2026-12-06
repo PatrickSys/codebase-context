@@ -1,7 +1,7 @@
 import { withToolIndexSnapshot } from './index-snapshot.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { promises as fs } from 'fs';
-import type { ToolContext, ToolResponse } from './types.js';
+import type { PatternExemplar, ToolContext, ToolResponse } from './types.js';
 import { readMemoriesFile } from '../memory/store.js';
 import {
   isComplementaryPatternConflict,
@@ -26,11 +26,30 @@ function filterGoldenFilesByCategory(
   );
 }
 
+/** Use consensus order: primary examples first, then alternatives in adoption order per category. */
+function rankExemplars(patterns: PatternsData): PatternExemplar[] {
+  const examplesByFile = new Map<string, PatternExemplar>();
+  const entries = Object.entries(patterns);
+  const orderedCandidates = [
+    ...entries.map(([category, { primary }]) => ({ category, candidate: primary })),
+    ...entries.flatMap(([category, { alsoDetected }]) =>
+      (alsoDetected ?? []).map((candidate) => ({ category, candidate }))
+    )
+  ];
+  for (const { category, candidate } of orderedCandidates) {
+    const file = candidate?.canonicalExample?.file;
+    if (candidate && file && !examplesByFile.has(file)) {
+      examplesByFile.set(file, { file, category, pattern: candidate.name });
+    }
+  }
+  return [...examplesByFile.values()];
+}
+
 export const definition: Tool = {
   name: 'get_team_patterns',
   description:
     'Get actionable team pattern recommendations based on codebase analysis. ' +
-    'Returns consensus patterns for DI, state management, testing, library wrappers, etc.',
+    'Returns consensus patterns and ranked example files for detected conventions.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -65,11 +84,11 @@ async function handlePinned(
     }
     const intel = intelligence as IntelligenceData;
 
-    const result: Record<string, unknown> = { status: 'success' };
+    const result: Record<string, unknown> & { patterns?: PatternsData } = { status: 'success' };
 
     if (category === 'all' || !category) {
       const rawPatterns = intel.patterns || {};
-      const filtered: Record<string, unknown> = {};
+      const filtered: PatternsData = {};
       for (const [k, v] of Object.entries(rawPatterns)) {
         if (shouldSkipLegacyTestingFrameworkCategory(k, rawPatterns)) continue;
         filtered[k] = v;
@@ -82,14 +101,12 @@ async function handlePinned(
     } else if (category === 'di') {
       result.patterns = {};
       if (intel.patterns?.dependencyInjection)
-        (result.patterns as Record<string, unknown>).dependencyInjection =
-          intel.patterns.dependencyInjection;
+        result.patterns.dependencyInjection = intel.patterns.dependencyInjection;
       result.goldenFiles = filterGoldenFilesByCategory(intel.goldenFiles, ['dependencyInjection:']);
     } else if (category === 'state') {
       result.patterns = {};
       if (intel.patterns?.stateManagement)
-        (result.patterns as Record<string, unknown>).stateManagement =
-          intel.patterns.stateManagement;
+        result.patterns.stateManagement = intel.patterns.stateManagement;
       result.goldenFiles = filterGoldenFilesByCategory(intel.goldenFiles, ['stateManagement:']);
     } else if (category === 'testing') {
       result.patterns = {};
@@ -99,8 +116,7 @@ async function handlePinned(
         'testingFramework',
         'testMocking'
       ] as const) {
-        if (intel.patterns?.[k])
-          (result.patterns as Record<string, unknown>)[k] = intel.patterns[k];
+        if (intel.patterns?.[k]) result.patterns[k] = intel.patterns[k];
       }
       result.goldenFiles = filterGoldenFilesByCategory(intel.goldenFiles, [
         'unitTestFramework:',
@@ -113,6 +129,8 @@ async function handlePinned(
         result.tsconfigPaths = intel.tsconfigPaths;
       }
     }
+
+    if (result.patterns) result.results = rankExemplars(result.patterns);
 
     // Load and append matching memories
     try {

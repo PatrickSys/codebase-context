@@ -34,6 +34,14 @@ describe('Tool Dispatch', () => {
     });
   });
 
+  it('leads with each tool purpose before shared project routing guidance', () => {
+    const routing = 'Routes to the active/current project automatically when known.';
+    for (const tool of TOOLS) {
+      expect(tool.description).not.toMatch(/^Routes to the active\/current project/);
+      expect(tool.description).toContain(routing);
+    }
+  });
+
   it('all tools have inputSchema', () => {
     TOOLS.forEach((tool) => {
       expect(tool.inputSchema).toBeDefined();

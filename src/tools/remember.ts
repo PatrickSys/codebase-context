@@ -1,11 +1,22 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolContext, ToolResponse } from './types.js';
-import type { Memory, MemoryCategory, MemoryScope, MemoryType } from '../types/index.js';
+import type { Memory } from '../types/index.js';
+import { z } from 'zod';
 import {
   appendMemoryFile,
   buildMemoryIdentityParts,
   normalizeMemoryScope
 } from '../memory/store.js';
+
+const MemoryTypeInput = z.enum(['convention', 'decision', 'gotcha', 'failure']);
+const MemoryInput = z.object({
+  type: MemoryTypeInput.optional(),
+  category: z.enum(['tooling', 'architecture', 'testing', 'dependencies', 'conventions']),
+  memory: z
+    .string()
+    .refine((value) => value.trim().length > 0, 'memory must be a non-empty string'),
+  reason: z.string().refine((value) => value.trim().length > 0, 'reason must be a non-empty string')
+});
 
 export const definition: Tool = {
   name: 'remember',
@@ -26,7 +37,7 @@ export const definition: Tool = {
     properties: {
       type: {
         type: 'string',
-        enum: ['convention', 'decision', 'gotcha', 'failure'],
+        enum: MemoryTypeInput.options,
         description:
           'Type of memory being recorded. Use "failure" for things that were tried and failed - ' +
           'prevents repeating the same mistakes.'
@@ -34,7 +45,7 @@ export const definition: Tool = {
       category: {
         type: 'string',
         description: 'Broader category for filtering',
-        enum: ['tooling', 'architecture', 'testing', 'dependencies', 'conventions']
+        enum: MemoryInput.shape.category.options
       },
       memory: {
         type: 'string',
@@ -70,16 +81,23 @@ export async function handle(
   args: Record<string, unknown>,
   ctx: ToolContext
 ): Promise<ToolResponse> {
-  const args_typed = args as {
-    type?: MemoryType;
-    category: MemoryCategory;
-    memory: string;
-    reason: string;
-    scope?: MemoryScope;
-  };
-
-  const { type = 'decision', category, memory, reason } = args_typed;
-  const scope = normalizeMemoryScope(args_typed.scope);
+  const parsed = MemoryInput.safeParse(args);
+  if (!parsed.success) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            status: 'error',
+            message: `Invalid params: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`
+          })
+        }
+      ]
+    };
+  }
+  const { type = 'decision', category, memory, reason } = parsed.data;
+  const scope = normalizeMemoryScope(args.scope);
 
   try {
     const crypto = await import('crypto');

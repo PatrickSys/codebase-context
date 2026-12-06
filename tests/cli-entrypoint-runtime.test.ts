@@ -181,6 +181,76 @@ describe('CLI entrypoint runtime', () => {
     expect(parsed.hint).toContain('refresh_index');
   }, 120_000);
 
+  it('ranks indexed convention files by pattern and filters to the requested category', async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-cli-pattern-examples-'));
+    const directory = 'apps/web/src/app';
+    const primary = `${directory}/core/session.service.ts`;
+    const alternative = `${directory}/features/profile.service.ts`;
+    const anotherPrimary = `${directory}/features/account.service.ts`;
+    const state = 'apps/dashboard/src/features/session.state.tsx';
+    try {
+      await writeFile(
+        join(projectRoot, 'package.json'),
+        JSON.stringify({ dependencies: { '@angular/core': '^17.0.0', react: '^19.0.0' } })
+      );
+      await mkdir(join(projectRoot, directory, 'core'), { recursive: true });
+      await mkdir(join(projectRoot, directory, 'features'), { recursive: true });
+      await mkdir(join(projectRoot, 'apps/dashboard/src/features'), { recursive: true });
+      for (const [file, name, injection] of [
+        [primary, 'SessionService', 'private readonly http = inject(HttpClient);'],
+        [anotherPrimary, 'AccountService', 'private readonly http = inject(HttpClient);'],
+        [alternative, 'ProfileService', 'constructor(private http: HttpClient) {}']
+      ]) {
+        await writeFile(
+          join(projectRoot, file),
+          [
+            "import { Injectable, inject } from '@angular/core';",
+            "import { HttpClient } from '@angular/common/http';",
+            "@Injectable({ providedIn: 'root' })",
+            `export class ${name} { ${injection} }`
+          ].join('\n')
+        );
+      }
+      await writeFile(
+        join(projectRoot, state),
+        "import { createContext } from 'react';\nexport const SessionContext = createContext(null);\n"
+      );
+
+      const indexed = runCli(['reindex', '--no-embeddings', '--json'], projectRoot);
+      expect(indexed.status, indexed.stderr).toBe(0);
+
+      const di = runCli(['patterns', '--category', 'di', '--json'], projectRoot);
+      expect(di.status, di.stderr).toBe(0);
+      const diOutput = JSON.parse(di.stdout);
+      expect(diOutput).toMatchObject({
+        patterns: { dependencyInjection: { primary: { name: 'inject() function' } } },
+        goldenFiles: []
+      });
+      expect(diOutput.results).toEqual([
+        { file: primary, category: 'dependencyInjection', pattern: 'inject() function' },
+        { file: alternative, category: 'dependencyInjection', pattern: 'Constructor injection' },
+        { file: anotherPrimary, category: 'dependencyInjection', pattern: 'inject() function' }
+      ]);
+
+      const stateResult = runCli(['patterns', '--category', 'state', '--json'], projectRoot);
+      expect(stateResult.status, stateResult.stderr).toBe(0);
+      expect(JSON.parse(stateResult.stdout).results).toEqual([
+        { file: state, category: 'stateManagement', pattern: 'React Context' }
+      ]);
+
+      const human = runCli(['patterns', '--category', 'di'], projectRoot);
+      expect(human.status, human.stderr).toBe(0);
+      expect(human.stdout).toContain(primary);
+      expect(human.stdout).not.toContain(state);
+
+      const testing = runCli(['patterns', '--category', 'testing', '--json'], projectRoot);
+      expect(testing.status, testing.stderr).toBe(0);
+      expect(JSON.parse(testing.stdout)).not.toHaveProperty('results');
+    } finally {
+      await rm(projectRoot, { recursive: true, force: true });
+    }
+  }, 120_000);
+
   it('prints usage for help from a project containing a directory named help', async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-cli-help-'));
     const helpDirectory = join(projectRoot, 'help');

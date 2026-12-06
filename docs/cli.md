@@ -145,6 +145,11 @@ Example output:
 node /path/to/codebase-context/dist/index.js patterns
 ```
 
+Use `patterns --category di --json` to find example files for dependency injection.
+When examples are available, `results` lists up to three project-relative files
+with their category and detected pattern. Run a full `reindex` to refresh examples
+in an older index.
+
 Example output (truncated):
 
 ```text

@@ -61,7 +61,7 @@ import {
   VECTOR_DB_DIRNAME
 } from '../constants/codebase-context.js';
 import { isPathWithin } from '../utils/project-discovery.js';
-import { deriveCodebaseHealth } from '../health/derive.js';
+import { deriveCodebaseHealth, maxChunkComplexity } from '../health/derive.js';
 import {
   extractSourceReexports,
   InternalSourceResolver,
@@ -638,8 +638,13 @@ export class CodebaseIndexer {
       // Intelligence tracking (patterns, libraries, import graph) runs on ALL files
       // but embedding only runs on filesToProcess
       this.updateProgress('analyzing', 0);
-      const allChunks: CodeChunk[] = [];
+      const retainedChunks: CodeChunk[] = [];
       const changedChunks: CodeChunk[] = []; // Only chunks from added/changed files
+      const maxChunks = this.config.parsing.maxChunks ?? DEFAULT_MAX_CHUNKS;
+      let totalChunkCount = 0;
+      let totalChunkContentLength = 0;
+      let totalChangedChunks = 0;
+      const complexityByFile = new Map<string, number>();
       const libraryTracker = new LibraryUsageTracker();
       const patternDetector = new PatternDetector();
       const importGraph = new ImportGraph();
@@ -732,9 +737,21 @@ export class CodebaseIndexer {
               content
             });
 
-            allChunks.push(...mergedChunks);
-            if (isFileChanged) {
-              changedChunks.push(...mergedChunks);
+            if (mergedChunks.length > 0) {
+              complexityByFile.set(relativeFile, maxChunkComplexity(mergedChunks));
+            }
+            for (const chunk of mergedChunks) {
+              totalChunkCount++;
+              totalChunkContentLength += chunk.content.length;
+              if (retainedChunks.length < maxChunks) {
+                retainedChunks.push(chunk);
+              }
+              if (diff && isFileChanged) {
+                totalChangedChunks++;
+                if (changedChunks.length < maxChunks) {
+                  changedChunks.push(chunk);
+                }
+              }
             }
             stats.indexedFiles++;
             stats.totalLines += content.split('\n').length;
@@ -943,25 +960,27 @@ export class CodebaseIndexer {
         }
       }
 
-      stats.totalChunks = allChunks.length;
+      stats.totalChunks = totalChunkCount;
       stats.avgChunkSize =
-        allChunks.length > 0
-          ? Math.round(allChunks.reduce((sum, c) => sum + c.content.length, 0) / allChunks.length)
-          : 0;
+        totalChunkCount > 0 ? Math.round(totalChunkContentLength / totalChunkCount) : 0;
 
-      // Determine which chunks to embed: in incremental mode, only changed/added file chunks
-      const chunksForEmbedding = diff ? changedChunks : allChunks;
-
-      // Memory safety: limit chunks to prevent embedding memory issues
-      const maxChunks = this.config.parsing.maxChunks ?? DEFAULT_MAX_CHUNKS;
-      let chunksToEmbed = chunksForEmbedding;
-      if (chunksForEmbedding.length > maxChunks) {
+      // Incremental indexing only embeds chunks from changed or added files.
+      const chunksToEmbed = diff ? changedChunks : retainedChunks;
+      const totalChunksForEmbedding = diff ? totalChangedChunks : totalChunkCount;
+      const omittedKeywordChunks = totalChunkCount - retainedChunks.length;
+      const omittedSemanticChunks = this.config.skipEmbedding
+        ? 0
+        : totalChunksForEmbedding - chunksToEmbed.length;
+      if (omittedKeywordChunks > 0 || omittedSemanticChunks > 0) {
         console.warn(
-          `WARNING: ${chunksForEmbedding.length} chunks exceed the searchable limit (${maxChunks}). ` +
-            `Only the first ${maxChunks} chunks are indexed for search. ` +
+          `WARNING: Searchable chunk limit (${maxChunks}) reached. ` +
+            `${omittedKeywordChunks} chunks omitted from text search.` +
+            (omittedSemanticChunks > 0
+              ? ` ${omittedSemanticChunks} chunks omitted from semantic search.`
+              : '') +
+            ' ' +
             `Raise projects[].parsing.maxChunks in ~/.codebase-context/config.json for this repo root.`
         );
-        chunksToEmbed = chunksForEmbedding.slice(0, maxChunks);
       }
 
       // Phase 3: Embedding (only changed/added chunks in incremental mode)
@@ -971,7 +990,7 @@ export class CodebaseIndexer {
         this.updateProgress('embedding', 50);
         console.error(
           `Creating embeddings for ${chunksToEmbed.length} chunks` +
-            (diff ? ` (${allChunks.length} total, ${chunksToEmbed.length} changed)` : '') +
+            (diff ? ` (${totalChunkCount} total, ${totalChangedChunks} changed)` : '') +
             '...'
         );
 
@@ -1098,18 +1117,15 @@ export class CodebaseIndexer {
         JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION })
       );
 
-      // Keyword index always uses ALL chunks (full regen)
+      // Keyword index is rebuilt from the bounded retained chunks.
       const indexPath = path.join(generationDirectory, KEYWORD_INDEX_FILENAME);
-      // Memory safety: cap keyword index too
-      const chunkLimitApplied = allChunks.length > maxChunks;
-      const keywordChunks = chunkLimitApplied ? allChunks.slice(0, maxChunks) : allChunks;
-      stats.searchableChunks = keywordChunks.length;
-      stats.chunkLimitApplied = chunkLimitApplied;
+      stats.searchableChunks = retainedChunks.length;
+      stats.chunkLimitApplied = omittedKeywordChunks > 0;
       await fs.writeFile(
         indexPath,
         JSON.stringify({
           header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
-          chunks: keywordChunks
+          chunks: retainedChunks
         })
       );
 
@@ -1187,7 +1203,7 @@ export class CodebaseIndexer {
         buildId,
         formatVersion: INDEX_FORMAT_VERSION,
         generatedAt,
-        chunks: allChunks,
+        complexityByFile,
         graph: internalFileGraph
       });
       await fs.writeFile(healthPath, JSON.stringify(health, null, 2));

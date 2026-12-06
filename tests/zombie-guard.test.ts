@@ -9,8 +9,9 @@
  */
 
 import { describe, it, expect, beforeAll } from 'vitest';
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +97,138 @@ async function connectClient(
   return { client, transport, pid: transport.pid };
 }
 
+interface RawMcpSession {
+  child: ChildProcessWithoutNullStreams;
+  closed: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  request: (
+    id: number,
+    method: string,
+    params: Record<string, unknown>
+  ) => Promise<Record<string, unknown>>;
+  notify: (method: string) => void;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function spawnRawMcpSession(args: string[], env: Record<string, string>): RawMcpSession {
+  const child = spawn(process.execPath, [ENTRY_POINT, ...args], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, ...env }
+  });
+  child.stderr.resume();
+  const pending = new Map<
+    string,
+    {
+      resolve: (message: Record<string, unknown>) => void;
+      reject: (error: Error) => void;
+      timer: NodeJS.Timeout;
+    }
+  >();
+  let stdoutBuffer = '';
+
+  child.stdout.on('data', (chunk: Buffer) => {
+    stdoutBuffer += chunk.toString('utf8');
+    for (;;) {
+      const lineEnd = stdoutBuffer.indexOf('\n');
+      if (lineEnd < 0) break;
+      const line = stdoutBuffer.slice(0, lineEnd).replace(/\r$/, '');
+      stdoutBuffer = stdoutBuffer.slice(lineEnd + 1);
+      let message: unknown;
+      try {
+        message = JSON.parse(line) as unknown;
+      } catch {
+        continue;
+      }
+      if (!isRecord(message)) continue;
+
+      if (message.method === 'roots/list' && typeof message.id === 'number') {
+        child.stdin.write(
+          `${JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { roots: [] } })}\n`
+        );
+        continue;
+      }
+
+      if (typeof message.id === 'number' || typeof message.id === 'string') {
+        const response = pending.get(String(message.id));
+        if (response) {
+          clearTimeout(response.timer);
+          pending.delete(String(message.id));
+          response.resolve(message);
+        }
+      }
+    }
+  });
+  child.on('error', (error) => {
+    for (const response of pending.values()) {
+      clearTimeout(response.timer);
+      response.reject(error);
+    }
+    pending.clear();
+  });
+  child.once('close', () => {
+    for (const response of pending.values()) {
+      clearTimeout(response.timer);
+      response.reject(new Error('MCP server closed before replying'));
+    }
+    pending.clear();
+  });
+
+  const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+    child.once('close', (code, signal) => resolve({ code, signal }));
+  });
+  const writeMessage = (message: Record<string, unknown>) => {
+    child.stdin.write(`${JSON.stringify(message)}\n`);
+  };
+
+  return {
+    child,
+    closed,
+    request: (id, method, params) => {
+      const responsePromise = new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pending.delete(String(id));
+          reject(new Error(`Timed out waiting for MCP response to ${method}`));
+        }, 10_000);
+        pending.set(String(id), { resolve, reject, timer });
+      });
+      writeMessage({ jsonrpc: '2.0', id, method, params });
+      return responsePromise;
+    },
+    notify: (method) => writeMessage({ jsonrpc: '2.0', method })
+  };
+}
+
+async function startDelayedEmbeddingEndpoint(): Promise<{
+  port: number;
+  requestReceived: Promise<void>;
+  close: () => Promise<void>;
+}> {
+  let signalRequestReceived!: () => void;
+  const requestReceived = new Promise<void>((resolve) => {
+    signalRequestReceived = resolve;
+  });
+  const endpoint = createServer(() => signalRequestReceived());
+  await new Promise<void>((resolve, reject) => {
+    endpoint.once('error', reject);
+    endpoint.listen(0, '127.0.0.1', () => {
+      endpoint.off('error', reject);
+      resolve();
+    });
+  });
+  const address = endpoint.address();
+  if (address === null || typeof address === 'string') {
+    throw new Error('Local embedding endpoint did not bind to a TCP port');
+  }
+
+  return {
+    port: address.port,
+    requestReceived,
+    close: () => new Promise<void>((resolve) => endpoint.close(() => resolve()))
+  };
+}
+
 function createIdleTestProjectRoot(): string {
   const rootPath = mkdtempSync(path.join(os.tmpdir(), 'codebase-context-idle-'));
   const contextDir = path.join(rootPath, CODEBASE_CONTEXT_DIRNAME);
@@ -118,10 +251,9 @@ describe('zombie process prevention', () => {
     // Use os.tmpdir() as a real existing directory so path validation passes —
     // this tests the realistic scenario where a valid path IS provided but no
     // MCP client connects (which is exactly the Codex zombie scenario).
-    const result = await spawnServer(
-      [os.tmpdir()],
-      { CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '2000' }
-    );
+    const result = await spawnServer([os.tmpdir()], {
+      CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '2000'
+    });
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('No MCP client connected within');
@@ -131,10 +263,7 @@ describe('zombie process prevention', () => {
   }, 15_000);
 
   it('exits with code 1 even when invoked with no arguments at all', async () => {
-    const result = await spawnServer(
-      [],
-      { CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '2000' }
-    );
+    const result = await spawnServer([], { CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '2000' });
 
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('No MCP client connected within');
@@ -145,13 +274,10 @@ describe('zombie process prevention', () => {
     // With DEBUG on, the server logs "[DEBUG] Server ready" inside oninitialized.
     // Since no client ever connects, that log must never appear.
     // Use os.tmpdir() so path validation passes before the handshake timer runs.
-    const result = await spawnServer(
-      [os.tmpdir()],
-      {
-        CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '2000',
-        CODEBASE_CONTEXT_DEBUG: '1'
-      }
-    );
+    const result = await spawnServer([os.tmpdir()], {
+      CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '2000',
+      CODEBASE_CONTEXT_DEBUG: '1'
+    });
 
     expect(result.code).toBe(1);
     // "[DEBUG] Server ready" is printed inside oninitialized — should NOT appear
@@ -161,10 +287,7 @@ describe('zombie process prevention', () => {
 
   it('respects custom timeout via environment variable', async () => {
     const start = Date.now();
-    const result = await spawnServer(
-      [],
-      { CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '1000' }
-    );
+    const result = await spawnServer([], { CODEBASE_CONTEXT_HANDSHAKE_TIMEOUT_MS: '1000' });
     const elapsed = Date.now() - start;
 
     expect(result.code).toBe(1);
@@ -202,4 +325,70 @@ describe('zombie process prevention', () => {
     await waitForProcessExit(pid, 6000);
     await client.close().catch(() => undefined);
   }, 15_000);
+
+  it('exits promptly after EOF while a local embedding request is pending', async () => {
+    const rootPath = createIdleTestProjectRoot();
+    writeFileSync(path.join(rootPath, 'pending.ts'), 'export const pending = true;\n', 'utf8');
+    const endpoint = await startDelayedEmbeddingEndpoint();
+    const session = spawnRawMcpSession([rootPath], {
+      CODEBASE_CONTEXT_STDIO_IDLE_TIMEOUT_MS: '0',
+      EMBEDDING_PROVIDER: 'openai',
+      OPENAI_API_KEY: 'test-only-no-network',
+      OPENAI_BASE_URL: `http://127.0.0.1:${endpoint.port}/v1`
+    });
+
+    try {
+      await session.request(1, 'initialize', {
+        protocolVersion: '2025-11-25',
+        capabilities: { roots: { listChanged: true } },
+        clientInfo: { name: 'zombie-guard-test', version: '1.0.0' }
+      });
+      session.notify('notifications/initialized');
+      const refreshResult = await session.request(2, 'tools/call', {
+        name: 'refresh_index',
+        arguments: {
+          project: rootPath,
+          skipEmbedding: false,
+          reason: 'EOF during local mock embedding'
+        }
+      });
+      expect(refreshResult.result).toMatchObject({
+        content: [{ type: 'text', text: expect.stringMatching(/"status":\s*"started"/) }]
+      });
+      let endpointTimer: NodeJS.Timeout | undefined;
+      const embeddingStarted = await Promise.race([
+        endpoint.requestReceived.then(() => true),
+        new Promise<boolean>((resolve) => {
+          endpointTimer = setTimeout(() => resolve(false), 10_000);
+        })
+      ]);
+      if (endpointTimer) clearTimeout(endpointTimer);
+      expect(embeddingStarted, 'indexing must reach the local mock embedding endpoint').toBe(true);
+
+      session.child.stdin.end();
+      let exitTimer: NodeJS.Timeout | undefined;
+      const exit = await Promise.race([
+        session.closed,
+        new Promise<null>((resolve) => {
+          exitTimer = setTimeout(() => resolve(null), 3000);
+        })
+      ]);
+      if (exitTimer) clearTimeout(exitTimer);
+
+      expect(exit, 'stdio server must exit promptly while indexing is pending').not.toBeNull();
+      expect(exit?.code).toBe(0);
+      expect(exit?.signal).toBeNull();
+      expect(session.child.pid).toBeDefined();
+      if (session.child.pid !== undefined) {
+        expect(isProcessAlive(session.child.pid)).toBe(false);
+      }
+    } finally {
+      if (session.child.exitCode === null && session.child.signalCode === null) {
+        session.child.kill('SIGKILL');
+        await session.closed;
+      }
+      await endpoint.close();
+      rmSync(rootPath, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

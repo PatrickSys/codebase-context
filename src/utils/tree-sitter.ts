@@ -526,15 +526,116 @@ export interface IdentifierOccurrence {
   nodeType: string;
 }
 
-/** Mask common source comments while preserving quoted text and source offsets. */
-export function maskComments(source: string): string {
+interface CommentDelimiters {
+  line?: readonly string[];
+  block?: readonly (readonly [string, string])[];
+}
+
+const slashBlock = [['/*', '*/']] as const;
+const markupBlock = [['<!--', '-->']] as const;
+const hashLine = { line: ['#'] };
+const slashComments = { line: ['//'], block: slashBlock };
+const markupComments = { block: markupBlock };
+const fallbackCommentDelimiters = new Map<string, CommentDelimiters>([
+  ['css', { block: slashBlock }],
+  ['scss', slashComments],
+  ['sass', slashComments],
+  ['less', slashComments],
+  ['jsonc', slashComments],
+  ['scala', slashComments],
+  ['swift', slashComments],
+  ['php', { line: ['//', '#'], block: slashBlock }],
+  ['powershell', { line: ['#'], block: [['<#', '#>']] }],
+  ['sql', { line: ['--'], block: slashBlock }],
+  ['shellscript', hashLine],
+  ['ruby', hashLine],
+  ['yaml', hashLine],
+  ['toml', hashLine],
+  ['graphql', hashLine],
+  ['html', markupComments],
+  ['xml', markupComments],
+  ['markdown', markupComments],
+  ['mdx', { line: ['//'], block: [...markupBlock, ...slashBlock] }],
+  ['vue', { line: ['//'], block: [...markupBlock, ...slashBlock] }],
+  ['svelte', { line: ['//'], block: [...markupBlock, ...slashBlock] }]
+]);
+
+/** Mask comments without moving source offsets. Null indicates unavailable syntax evidence. */
+export async function maskComments(source: string, language: string): Promise<string | null> {
+  const grammar = language === 'javascriptreact' ? 'javascript' : language;
+  if (supportsTreeSitter(grammar)) {
+    if (!/\/\/|\/\*|<!--|#/.test(source)) return source;
+    if (Buffer.byteLength(source, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES) return null;
+    return maskParsedComments(source, grammar);
+  }
+
+  const delimiters = fallbackCommentDelimiters.get(language);
+  return delimiters ? maskDelimitedComments(source, delimiters) : source;
+}
+
+async function maskParsedComments(source: string, language: string): Promise<string | null> {
+  let parser: Parser | undefined;
+  try {
+    parser = await getParserForLanguage(language);
+    setParseTimeout(parser);
+    const tree = parser.parse(source);
+    if (!tree) {
+      evictParser(language, parser);
+      return null;
+    }
+
+    try {
+      const root = tree.rootNode;
+      const comments = root.descendantsOfType([
+        'comment',
+        'line_comment',
+        'block_comment',
+        'multiline_comment',
+        'html_comment',
+        'hash_bang_line',
+        'shebang',
+        'shebang_line'
+      ]);
+      if (comments.length === 0 && !root.hasError) return source;
+
+      const chars = source.split('');
+      const blank = (start: number, end: number) => {
+        for (let index = start; index < end; index += 1) {
+          if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
+        }
+      };
+      for (const comment of comments) {
+        if (comment) blank(comment.startIndex, comment.endIndex);
+      }
+      // An unterminated C-style block comment can appear as an error node.
+      if (root.hasError && language !== 'python') {
+        const unterminated = root
+          .descendantsOfType('ERROR')
+          .find(
+            (node) =>
+              node &&
+              source.startsWith('/*', node.startIndex) &&
+              source.indexOf('*/', node.startIndex + 2) === -1
+          );
+        if (unterminated) blank(unterminated.startIndex, chars.length);
+      }
+      return chars.join('');
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    evictParser(language, parser);
+    return null;
+  }
+}
+
+function maskDelimitedComments(source: string, delimiters: CommentDelimiters): string {
   const chars = source.split('');
   let quote: string | undefined;
   let escaped = false;
 
   for (let index = 0; index < chars.length; index += 1) {
     const char = chars[index];
-    const next = chars[index + 1];
 
     if (quote) {
       if (escaped) escaped = false;
@@ -548,44 +649,21 @@ export function maskComments(source: string): string {
       continue;
     }
 
-    if (source.startsWith('<!--', index)) {
-      while (index < chars.length && !source.startsWith('-->', index)) {
+    const block = delimiters.block?.find(([opening]) => source.startsWith(opening, index));
+    if (block) {
+      const [opening, closing] = block;
+      const end = source.indexOf(closing, index + opening.length);
+      const stop = end < 0 ? chars.length : end + closing.length;
+      for (; index < stop; index += 1) {
         if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
-        index += 1;
       }
-      if (index < chars.length) {
-        chars[index] = ' ';
-        chars[index + 1] = ' ';
-        chars[index + 2] = ' ';
-        index += 2;
-      }
-      continue;
-    }
-
-    const lineComment =
-      (char === '/' && next === '/') || char === '#' || (char === '-' && next === '-');
-    if (lineComment) {
+      index -= 1;
+    } else if (delimiters.line?.some((opening) => source.startsWith(opening, index))) {
       while (index < chars.length && chars[index] !== '\n' && chars[index] !== '\r') {
         chars[index] = ' ';
         index += 1;
       }
       index -= 1;
-      continue;
-    }
-
-    if (char === '/' && next === '*') {
-      chars[index] = ' ';
-      chars[index + 1] = ' ';
-      index += 2;
-      while (index < chars.length && !(chars[index] === '*' && chars[index + 1] === '/')) {
-        if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
-        index += 1;
-      }
-      if (index < chars.length) {
-        chars[index] = ' ';
-        chars[index + 1] = ' ';
-        index += 1;
-      }
     }
   }
 

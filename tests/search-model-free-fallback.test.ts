@@ -10,6 +10,7 @@ import { assessSearchQuality } from '../src/core/search-quality.js';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
 import { CodebaseIndexer } from '../src/core/indexer.js';
 import { analyzerRegistry } from '../src/core/analyzer-registry.js';
+import { createChunksFromCode } from '../src/utils/chunking.js';
 import { InternalFileGraph } from '../src/utils/usage-tracker.js';
 import {
   InternalSourceResolver,
@@ -932,7 +933,11 @@ describe('identifier anchors in lexical rescue', () => {
       ]) {
         const fixture = await searchFixture([
           lineChunk('src/notes.ts', 1, comment),
-          lineChunk('src/notes.ts', 2, 'export const note = "throttling is unrelated here";')
+          lineChunk(
+            'src/notes.ts',
+            comment.split('\n').length + 1,
+            'export const note = "throttling is unrelated here";'
+          )
         ]);
         try {
           expect(
@@ -944,7 +949,141 @@ describe('identifier anchors in lexical rescue', () => {
       }
     });
 
-    it('keeps identifiers in config strings but rejects Unicode-prefixed longer names', async () => {
+    it.each([
+      {
+        name: 'decrement operands',
+        admitted: true,
+        sources: [
+          '--process.env.WIDGET_RETRY_LIMIT;',
+          'process.env.WIDGET_RETRY_LIMIT--;',
+          'const limit = count-- + process.env.WIDGET_RETRY_LIMIT;'
+        ]
+      },
+      {
+        name: 'private field initializers',
+        admitted: true,
+        sources: ['class Limits { #value = process.env.WIDGET_RETRY_LIMIT; }']
+      },
+      {
+        name: 'comments after quoted regex patterns',
+        admitted: false,
+        sources: [
+          "export const pattern = /'/; // WIDGET_RETRY_LIMIT was removed",
+          "export const pattern = /['//]/; /* WIDGET_RETRY_LIMIT was removed */"
+        ]
+      },
+      {
+        name: 'identifiers after regex character classes',
+        admitted: true,
+        sources: [
+          'const pattern = /[//]/; const limit = settings.WIDGET_RETRY_LIMIT;',
+          'const pattern = /[//]/; const key = "WIDGET_RETRY_LIMIT";'
+        ]
+      },
+      {
+        name: 'comments inside template substitutions',
+        admitted: false,
+        sources: [
+          'export const text = `${3 /* WIDGET_RETRY_LIMIT was removed */}`;',
+          'export const text = `${{ nested: `${3 // WIDGET_RETRY_LIMIT was removed\n}` }.nested}`;'
+        ]
+      }
+    ])(
+      'handles $name when collecting literal identifier evidence',
+      async ({ admitted, sources }) => {
+        for (const source of sources) {
+          const fixture = await searchFixture([
+            lineChunk('src/settings.ts', 1, source),
+            lineChunk(
+              'src/settings.ts',
+              source.split('\n').length + 1,
+              'export const note = "throttling is unrelated here";'
+            )
+          ]);
+          try {
+            const results = await fixture.search(
+              'How is WIDGET_RETRY_LIMIT combined with throttling?'
+            );
+            expect.soft(basenames(results), source).toEqual(admitted ? ['settings.ts'] : []);
+          } finally {
+            await fixture.cleanup();
+          }
+        }
+      }
+    );
+
+    it.each([
+      {
+        language: 'python',
+        file: 'src/settings.py',
+        source: 'value = total // settings.WIDGET_RETRY_LIMIT',
+        clue: 'note = "throttling is unrelated here"'
+      },
+      {
+        language: 'css',
+        file: 'src/settings.css',
+        source: '#panel { content: "WIDGET_RETRY_LIMIT"; }',
+        clue: '.note { content: "throttling is unrelated here"; }'
+      }
+    ])(
+      'preserves executable identifier evidence in $language',
+      async ({ language, file, source, clue }) => {
+        const fixture = await searchFixture([
+          { ...lineChunk(file, 1, source), language },
+          { ...lineChunk(file, 2, clue), language }
+        ]);
+        try {
+          expect(
+            basenames(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?'))
+          ).toEqual([path.basename(file)]);
+        } finally {
+          await fixture.cleanup();
+        }
+      }
+    );
+
+    it('keeps a real identifier match when comment-only chunks fill the candidate window', async () => {
+      const fixture = await searchFixture([
+        ...Array.from({ length: 800 }, (_, index) =>
+          lineChunk('src/archive.ts', index + 1, '// WIDGET_RETRY_LIMIT was removed')
+        ),
+        lineChunk('src/settings.ts', 1, 'const retry = process.env.WIDGET_RETRY_LIMIT;'),
+        lineChunk('src/settings.ts', 2, 'export const note = "throttling is unrelated here";')
+      ]);
+      try {
+        expect(
+          basenames(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?'))
+        ).toEqual(['settings.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('rejects comment-only identifiers when a block comment crosses a chunk boundary', async () => {
+      const file = 'src/settings.css';
+      const source = [
+        '/*',
+        ...Array(49).fill('archived context'),
+        'WIDGET_RETRY_LIMIT',
+        '*/',
+        '.note { content: "throttling is unrelated here"; }'
+      ].join('\n');
+      const chunks = await createChunksFromCode(source, file, file, 'css', []);
+      expect(chunks.map(({ startLine, endLine }) => [startLine, endLine])).toEqual([
+        [1, 50],
+        [51, 53]
+      ]);
+      const fixture = await searchFixture(chunks);
+      try {
+        expect(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?')).toEqual(
+          []
+        );
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
+    it('keeps identifiers in config strings but rejects longer names with Unicode neighbors', async () => {
       const literalConfig = await searchFixture([
         lineChunk('src/settings.json', 1, '{ "WIDGET_RETRY_LIMIT": 3 }'),
         lineChunk('src/settings.json', 2, '{ "note": "throttling is unrelated here" }')
@@ -959,16 +1098,17 @@ describe('identifier anchors in lexical rescue', () => {
         await literalConfig.cleanup();
       }
 
-      const unicodePrefix = await searchFixture([
+      const unicodeNeighbors = await searchFixture([
         lineChunk('src/settings.ts', 1, 'export const limit = process.env.WIDGET_RETRY_LIMITé;'),
-        lineChunk('src/settings.ts', 2, 'export const note = "throttling is unrelated here";')
+        lineChunk('src/settings.ts', 2, 'export const limit2 = process.env.éWIDGET_RETRY_LIMIT;'),
+        lineChunk('src/settings.ts', 3, 'export const note = "throttling is unrelated here";')
       ]);
       try {
         expect(
-          await unicodePrefix.search('How is WIDGET_RETRY_LIMIT combined with throttling?')
+          await unicodeNeighbors.search('How is WIDGET_RETRY_LIMIT combined with throttling?')
         ).toEqual([]);
       } finally {
-        await unicodePrefix.cleanup();
+        await unicodeNeighbors.cleanup();
       }
     });
 

@@ -27,11 +27,8 @@ import { type IndexMeta, readIndexMeta, validateIndexArtifacts } from './index-m
 import { hashFileContent, readReferenceManifest, type FileManifest } from './manifest.js';
 import { isPathWithin } from '../utils/project-discovery.js';
 import { isSourceBodyWithinInterval } from '../utils/source-interval.js';
-import {
-  findLexicalIdentifierOccurrences,
-  hasIdentifierCandidate,
-  maskComments
-} from '../utils/tree-sitter.js';
+import { detectLanguage } from '../utils/language-detection.js';
+import { findLexicalIdentifierOccurrences, maskComments } from '../utils/tree-sitter.js';
 import {
   InternalSourceResolver,
   loadTsconfigCompilerOptions
@@ -95,6 +92,7 @@ type CheckedSources = Map<string, string[] | null>;
 
 interface SourceValidationContext {
   sources: CheckedSources;
+  maskedSources?: Map<string, string[] | null>;
   realRootPath?: Promise<string>;
   candidateBudgetExhausted?: true;
   candidateRetrievalFailed?: true;
@@ -871,15 +869,33 @@ export class CodebaseSearcher {
     const possibleClues = terms.length + literalAnchors.length;
     if (possibleClues < 2) return [];
 
-    const literalMatches = (item: CodeChunk, nominationText: string): string[] => {
-      if (!literalAnchors.some((anchor) => nominationText.includes(anchor))) return [];
-      const code = maskComments(item.content).toLowerCase();
-      const filename = path.basename(item.relativePath).toLowerCase();
-      return literalAnchors.filter(
-        (anchor) =>
-          findLexicalIdentifierOccurrences(code, anchor).length > 0 ||
-          findLexicalIdentifierOccurrences(filename, anchor).length > 0
-      );
+    const hasLiteral = (text: string, anchor: string): boolean =>
+      findLexicalIdentifierOccurrences(text, anchor).length > 0;
+
+    const maskedSources = (validation.maskedSources ??= new Map());
+    const verifyBodyIdentifiers = (
+      item: CodeChunk,
+      identifiers: string[]
+    ): string[] | undefined => {
+      if (identifiers.length === 0) return identifiers;
+      const key = path.resolve(this.rootPath, item.filePath);
+      const masked = maskedSources.get(key);
+      if (masked === undefined) return undefined;
+      const lines = checkedSources.get(key);
+      if (!masked || !lines) return [];
+
+      const interval = lines.slice(item.startLine - 1, item.endLine).join('\n');
+      const maskedInterval = masked.slice(item.startLine - 1, item.endLine).join('\n');
+      let offset = interval.indexOf(item.content);
+      if (offset === -1) return [];
+      // A partial-line body can occur more than once in its verified interval.
+      // Count only evidence that survives masking at every possible position.
+      while (offset !== -1 && identifiers.length > 0) {
+        const body = maskedInterval.slice(offset, offset + item.content.length).toLowerCase();
+        identifiers = identifiers.filter((anchor) => hasLiteral(body, anchor));
+        offset = interval.indexOf(item.content, offset + 1);
+      }
+      return identifiers;
     };
 
     const candidateLimit = Math.min(MAX_CANDIDATE_WORK, Math.max(256, limit * 80));
@@ -923,19 +939,23 @@ export class CodebaseSearcher {
     // still govern admission and confidence.
     const candidates = availableCandidates
       .map((result) => {
-        const text = [
-          result.item.content,
-          path.basename(result.item.relativePath),
-          ...this.indexedSymbolNames(result.item)
-        ]
-          .join(' ')
-          .toLowerCase();
-        const identifiers = literalMatches(result.item, text);
+        const { item } = result;
+        const filename = path.basename(item.relativePath).toLowerCase();
+        const body = item.content.toLowerCase();
+        const text = [body, filename, ...this.indexedSymbolNames(item)].join(' ').toLowerCase();
+        const filenameIdentifiers = literalAnchors.filter((anchor) => hasLiteral(filename, anchor));
+        const potentialIdentifiers = literalAnchors.filter(
+          (anchor) => !filenameIdentifiers.includes(anchor) && hasLiteral(body, anchor)
+        );
+        const bodyIdentifiers =
+          verifyBodyIdentifiers(item, potentialIdentifiers) ?? potentialIdentifiers;
         const clues =
           [...queryTerms.values()].filter((aliases) =>
             aliases.some((alias) => text.includes(alias))
-          ).length + identifiers.length;
-        return { result, identifiers, clues };
+          ).length +
+          filenameIdentifiers.length +
+          bodyIdentifiers.length;
+        return { result, filenameIdentifiers, bodyIdentifiers, clues };
       })
       .sort((a, b) => b.clues - a.clues || a.result.refIndex - b.result.refIndex)
       .slice(0, candidateLimit);
@@ -943,10 +963,35 @@ export class CodebaseSearcher {
       (source) => source === null
     ).length;
 
+    const bodyCandidates = candidates.filter(({ bodyIdentifiers }) => bodyIdentifiers.length > 0);
+    await this.validateCandidateSources(
+      bodyCandidates.map(({ result }) => result.item),
+      validation,
+      budget
+    );
+    // Carry comment state across chunks using one mask per validated file snapshot.
+    for (const {
+      result: { item }
+    } of bodyCandidates) {
+      const key = path.resolve(this.rootPath, item.filePath);
+      const lines = checkedSources.get(key);
+      if (!lines || maskedSources.has(key)) continue;
+      const masked = await maskComments(lines.join('\n'), detectLanguage(item.relativePath));
+      maskedSources.set(key, masked?.split('\n') ?? null);
+    }
+    let literalEvidenceChanged = false;
+    const verifiedCandidates = candidates.map(
+      ({ result, filenameIdentifiers, bodyIdentifiers }) => {
+        const verified = verifyBodyIdentifiers(result.item, bodyIdentifiers);
+        if (verified && verified.length < bodyIdentifiers.length) literalEvidenceChanged = true;
+        return { result, identifiers: [...filenameIdentifiers, ...(verified ?? [])] };
+      }
+    );
+
     const queryAliases = new Map(
       terms.map((term) => [term, new Set(queryTerms.get(term)!)] as const)
     );
-    const evidence = candidates.map(({ result, identifiers }) => {
+    const evidence = verifiedCandidates.map(({ result, identifiers }) => {
       const { item } = result;
       const bodyWords = this.lexicalWords(item.content);
       const bodyLexemes = new Set<string>();
@@ -1119,11 +1164,12 @@ export class CodebaseSearcher {
     ).length;
     if (
       current.length < limit &&
-      unavailableAfter > unavailableBefore &&
-      candidates.length === candidateLimit
+      candidates.length === candidateLimit &&
+      (unavailableAfter > unavailableBefore ||
+        (literalEvidenceChanged && budget.inspected.size < budget.limit))
     ) {
-      // Refill the same bounded evidence window after excluding every chunk of
-      // a rejected source. Fresh-prefix queries retain the original single pass.
+      // Refill from the same raw nominations after using verified evidence to
+      // remove stale files and discount comment-only matches.
       return this.rescueKeywordMatches(query, limit, filters, validation, budget, rawCandidates);
     }
     return current;

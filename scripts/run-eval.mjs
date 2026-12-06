@@ -6,6 +6,7 @@ import { parseArgs } from 'util';
 import { readFileSync, writeFileSync, mkdirSync } from 'fs';
 import { existsSync } from 'fs';
 import { CodebaseIndexer } from '../dist/core/indexer.js';
+import { inspectIndexDiskState } from '../dist/core/index-generation.js';
 import { CodebaseSearcher } from '../dist/core/search.js';
 import { analyzerRegistry } from '../dist/core/analyzer-registry.js';
 import { AngularAnalyzer } from '../dist/analyzers/angular/index.js';
@@ -64,7 +65,9 @@ function printHeader(version) {
   console.log(`Model: ${process.env.EMBEDDING_MODEL || 'Xenova/bge-small-en-v1.5 (default)'}`);
 }
 
-function hasIndexArtifacts(rootPath) {
+async function hasIndexArtifacts(rootPath) {
+  const index = await inspectIndexDiskState(rootPath);
+  if (index.kind === 'committed') return true;
   const contextDir = path.join(rootPath, '.codebase-context');
   const keywordIndexPath = path.join(contextDir, 'index.json');
   const vectorDirPath = path.join(contextDir, 'index');
@@ -72,7 +75,7 @@ function hasIndexArtifacts(rootPath) {
 }
 
 async function maybeReindex(rootPath, skipReindex) {
-  if (skipReindex && hasIndexArtifacts(rootPath)) {
+  if (skipReindex && (await hasIndexArtifacts(rootPath))) {
     console.log(`\n--- Phase 1: Skipping re-index (--skip-reindex) ---`);
     return;
   }
@@ -414,7 +417,8 @@ async function main() {
       writeFileSync(outputPath, JSON.stringify(combinedSummary, null, 2));
       console.log(`\nResults written to: ${outputPath}`);
     }
-    process.exit(combinedSummary.gate.status === 'passed' ? 0 : 1);
+    process.exitCode = combinedSummary.gate.status === 'passed' ? 0 : 1;
+    return;
   }
 
   if (mode === 'edit-preflight') {

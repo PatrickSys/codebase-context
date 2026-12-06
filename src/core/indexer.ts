@@ -838,10 +838,23 @@ export class CodebaseIndexer {
             ): string | undefined => {
               const match = content.match(pattern);
               if (!match) return undefined;
-              const lines = content.split('\n');
-              const matchIndex = content.substring(0, match.index).split('\n').length - 1;
-              const start = Math.max(0, matchIndex - linesBefore);
-              const end = Math.min(lines.length, matchIndex + linesAfter + 1);
+              const matchOffset = match.index ?? content.indexOf(match[0]);
+              const sourceLine = content.slice(0, matchOffset).split('\n').length;
+              // Keep the example inside the indexed witness when a declaration
+              // is split into separate chunks for its header, methods and footer.
+              const witness = mergedChunks.find(
+                (chunk) =>
+                  chunk.startLine <= sourceLine &&
+                  chunk.endLine >= sourceLine &&
+                  chunk.content.includes(match[0])
+              );
+              const snippetSource = witness?.content ?? content;
+              const lineIndex = witness
+                ? snippetSource.slice(0, snippetSource.indexOf(match[0])).split('\n').length - 1
+                : sourceLine - 1;
+              const lines = snippetSource.split('\n');
+              const start = Math.max(0, lineIndex - linesBefore);
+              const end = Math.min(lines.length, lineIndex + linesAfter + 1);
               return lines.slice(start, end).join('\n').trim();
             };
 

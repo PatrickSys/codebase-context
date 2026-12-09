@@ -36,6 +36,13 @@ const defaultOutput = path.join(projectRoot, 'results', 'niche-benchmark-evidenc
 
 const ALL_LANES = ['codebase-context', 'jCodeMunch', 'aider-repo-map', 'repomix', 'ripgrep'];
 
+// Hashes of the fixtures frozen on 2026-10-30 (PR #156). Evidence is only comparable
+// across runs while these match.
+const FROZEN_FIXTURE_SHA256 = {
+  manifest: '9dd48fb64b7e81e6a16e694be031134f7a1506ff9a259b4cd084ab44827c704c',
+  protocol: '0b666b5ff5ed86f9a31cd0cc2857ef7dcd233ddf9c85b93091eb92488522aed0'
+};
+
 function sha256File(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
@@ -76,6 +83,20 @@ function validateFixtures(manifestPath, protocolPath) {
   const repoIds = new Set(manifest.repos.map((repo) => repo.id));
   for (const task of manifest.tasks) {
     if (!repoIds.has(task.repoId)) errors.push(`task ${task.id} references unknown repo ${task.repoId}`);
+  }
+  for (const [label, filePath, defaultPath] of [
+    ['manifest', manifestPath, defaultManifest],
+    ['protocol', protocolPath, defaultProtocol]
+  ]) {
+    // Only the shipped fixtures are frozen; a custom --manifest/--protocol is an experiment.
+    if (path.resolve(filePath) !== path.resolve(defaultPath)) continue;
+    const actual = sha256File(filePath);
+    if (actual !== FROZEN_FIXTURE_SHA256[label]) {
+      errors.push(
+        `${label} sha256 ${actual} does not match the frozen ${FROZEN_FIXTURE_SHA256[label]}. ` +
+          'Restore the fixture byte for byte (check core.autocrlf on Windows); do not edit frozen fixtures.'
+      );
+    }
   }
   if (errors.length > 0) {
     console.error(errors.join('\n'));

@@ -32,12 +32,22 @@ function runCommand(command, args, options = {}) {
   };
 }
 
-function extractSearchFilesFromJson(value) {
+export function extractSearchFilesFromJson(value, repoPath) {
   const topFiles = [];
   if (!value || typeof value !== 'object') return topFiles;
   const results = Array.isArray(value.results) ? value.results : [];
+  const resolvedRepo = path.resolve(repoPath);
   for (const entry of results) {
-    const normalized = normalizeRelativePath(entry.file ?? entry.path ?? '');
+    const raw = entry?.file ?? entry?.path ?? '';
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    // Relativize before normalizing: normalizing first strips a Windows drive letter
+    // and leaves a bogus relative path that never matches the checkout prefix.
+    const resolvedFile = path.resolve(resolvedRepo, raw.trim());
+    const normalized = normalizeRelativePath(
+      resolvedFile.startsWith(resolvedRepo + path.sep)
+        ? path.relative(resolvedRepo, resolvedFile)
+        : raw
+    );
     if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
   }
   return topFiles;
@@ -58,12 +68,33 @@ export function ensureRepoCheckout(repo, projectRoot) {
   const cloneRoot = path.join(projectRoot, 'benchmark-repos');
   const checkout = path.join(cloneRoot, repo.id);
   mkdirSync(cloneRoot, { recursive: true });
+  // Pin line endings in the checkout's own config so a Windows machine with
+  // core.autocrlf=true indexes the same bytes as a Linux one.
+  let rewriteWorkingTree = false;
   if (!existsSync(path.join(checkout, '.git'))) {
-    const clone = runCommand('git', ['clone', '--filter=blob:none', repo.repositoryUrl, checkout], {
-      timeoutMs: 600_000
-    });
+    const clone = runCommand(
+      'git',
+      [
+        'clone',
+        '--filter=blob:none',
+        '--no-checkout',
+        '--config',
+        'core.autocrlf=false',
+        repo.repositoryUrl,
+        checkout
+      ],
+      { timeoutMs: 600_000 }
+    );
     if (clone.status !== 0) {
       throw new Error(`git clone failed for ${repo.id}: ${clone.stderr || clone.error}`);
+    }
+  } else {
+    const current = runCommand('git', ['config', '--local', '--get', 'core.autocrlf'], {
+      cwd: checkout
+    });
+    if (current.stdout.trim() !== 'false') {
+      runCommand('git', ['config', '--local', 'core.autocrlf', 'false'], { cwd: checkout });
+      rewriteWorkingTree = true;
     }
   }
   const fetch = runCommand(
@@ -80,6 +111,16 @@ export function ensureRepoCheckout(repo, projectRoot) {
   });
   if (checkoutRun.status !== 0) {
     throw new Error(`git checkout failed for ${repo.id}: ${checkoutRun.stderr || checkoutRun.error}`);
+  }
+  if (rewriteWorkingTree) {
+    // Files written under the old line-ending setting look clean to git; rewrite them all.
+    const rewrite = runCommand('git', ['checkout-index', '--all', '--force'], {
+      cwd: checkout,
+      timeoutMs: 600_000
+    });
+    if (rewrite.status !== 0) {
+      throw new Error(`git checkout-index failed for ${repo.id}: ${rewrite.stderr || rewrite.error}`);
+    }
   }
   return checkout;
 }
@@ -120,14 +161,7 @@ export async function runCodebaseContextTask(task, repoPath, projectRoot, indexE
     try {
       const parsed = JSON.parse(result.stdout);
       payload = JSON.stringify(parsed);
-      topFiles = extractSearchFilesFromJson(parsed).map((filePath) => {
-        const resolvedRepo = path.resolve(repoPath);
-        const resolvedFile = path.resolve(filePath);
-        if (resolvedFile.startsWith(resolvedRepo + path.sep)) {
-          return normalizeRelativePath(path.relative(resolvedRepo, resolvedFile));
-        }
-        return normalizeRelativePath(filePath);
-      });
+      topFiles = extractSearchFilesFromJson(parsed, repoPath);
       if (topFiles.length === 0 && Array.isArray(parsed.patterns)) {
         for (const pattern of parsed.patterns) {
           const example = normalizeRelativePath(pattern?.bestExample ?? pattern?.example ?? '');

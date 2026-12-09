@@ -1,0 +1,4 @@
+# The niche benchmark checks these fixtures by SHA-256. Keep them byte-identical on
+# every platform, including Windows checkouts with core.autocrlf=true.
+tests/fixtures/niche-benchmark-manifest.json -text
+tests/fixtures/niche-benchmark-protocol.json -text

@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { extractSearchFilesFromJson } from '../scripts/lib/niche-benchmark/lanes.mjs';
 import { aggregateLaneResults, scoreTaskResult } from '../scripts/lib/niche-benchmark/scoring.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -13,6 +15,19 @@ const protocol = JSON.parse(
 );
 
 describe('niche benchmark fixtures', () => {
+  it('still match the hashes recorded by the frozen evidence run', () => {
+    // Line-ending conversion on checkout would change these; see .gitattributes.
+    const evidence = JSON.parse(
+      readFileSync(path.join(__dirname, '..', 'results', 'niche-benchmark-evidence.json'), 'utf8')
+    );
+    const sha256 = (name: string) =>
+      createHash('sha256')
+        .update(readFileSync(path.join(__dirname, 'fixtures', name)))
+        .digest('hex');
+    expect(sha256('niche-benchmark-manifest.json')).toBe(evidence.runMeta.manifestSha256);
+    expect(sha256('niche-benchmark-protocol.json')).toBe(evidence.runMeta.protocolSha256);
+  });
+
   it('freezes 18 tasks across three repos and three niches', () => {
     expect(manifest.tasks).toHaveLength(18);
     expect(manifest.repos).toHaveLength(3);
@@ -37,6 +52,23 @@ describe('niche benchmark fixtures', () => {
       expect(comparator.credit.length).toBeGreaterThan(10);
     }
     expect(protocol.claimAllowed).toBe(false);
+  });
+});
+
+describe('niche benchmark codebase-context lane', () => {
+  it('reports absolute result paths relative to the checkout', () => {
+    const repo = path.resolve('benchmark-repos', 'excalidraw');
+    const files = extractSearchFilesFromJson(
+      {
+        results: [
+          { file: path.join(repo, 'packages', 'data', 'json.ts') },
+          { file: 'packages/data/blob.ts:12-40' },
+          { path: path.join(repo, 'packages', 'data', 'json.ts') }
+        ]
+      },
+      repo
+    );
+    expect(files).toEqual(['packages/data/json.ts', 'packages/data/blob.ts']);
   });
 });
 

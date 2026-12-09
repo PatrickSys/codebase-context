@@ -1042,6 +1042,119 @@ describe('identifier anchors in lexical rescue', () => {
       }
     );
 
+    it.each([
+      {
+        name: 'a YAML comment after an apostrophe in a plain value',
+        language: 'yaml',
+        file: 'deploy/settings.yaml',
+        source: "description: Don't retry\n# WIDGET_RETRY_LIMIT was removed\nmode: throttling",
+        admitted: false
+      },
+      {
+        name: 'a YAML comment after an apostrophe in a sequence item',
+        language: 'yaml',
+        file: 'deploy/steps.yml',
+        source:
+          "steps:\n  - name: Don't cache\n    # WIDGET_RETRY_LIMIT is gone\n    run: echo throttling",
+        admitted: false
+      },
+      {
+        name: 'a YAML comment after a backslash in a single-quoted value',
+        language: 'yaml',
+        file: 'deploy/paths.yaml',
+        source: "root: 'C:\\'\n# WIDGET_RETRY_LIMIT was removed\nmode: throttling",
+        admitted: false
+      },
+      {
+        name: 'a hash inside a quoted YAML value',
+        language: 'yaml',
+        file: 'deploy/limits.yaml',
+        source: "limits:\n  - '# WIDGET_RETRY_LIMIT'\nmode: throttling",
+        admitted: true
+      },
+      {
+        name: 'an XML comment after an apostrophe in text',
+        language: 'xml',
+        file: 'config/settings.xml',
+        source:
+          "<note>it's here</note>\n<!-- WIDGET_RETRY_LIMIT was removed -->\n<mode>throttling</mode>",
+        admitted: false
+      },
+      {
+        name: 'an XML value after an apostrophe in text',
+        language: 'xml',
+        file: 'config/limits.xml',
+        source:
+          "<note>it's here</note>\n<limit>WIDGET_RETRY_LIMIT</limit>\n<mode>throttling</mode>",
+        admitted: true
+      },
+      {
+        name: 'an HTML comment after an apostrophe in text',
+        language: 'html',
+        file: 'public/settings.html',
+        source: "<p>Don't panic</p>\n<!-- WIDGET_RETRY_LIMIT was removed -->\n<p>throttling</p>",
+        admitted: false
+      },
+      {
+        name: 'an MDX comment after an apostrophe in prose',
+        language: 'mdx',
+        file: 'docs/settings.mdx',
+        source: "Don't panic.\n{/* WIDGET_RETRY_LIMIT was removed */}\nRead the throttling guide.",
+        admitted: false
+      },
+      {
+        name: 'a Vue comment after an apostrophe in template text',
+        language: 'vue',
+        file: 'src/Notes.vue',
+        source:
+          "<template>\n  <p>Don't panic</p>\n  <!-- WIDGET_RETRY_LIMIT was removed -->\n</template>\n<script>\nexport const mode = 'throttling';\n</script>",
+        admitted: false
+      },
+      {
+        name: 'a Vue script string with slashes after an apostrophe in template text',
+        language: 'vue',
+        file: 'src/Limits.vue',
+        source:
+          "<template>\n  <p>Don't panic</p>\n</template>\n<script>\nexport const url = 'https://api/' + WIDGET_RETRY_LIMIT;\nexport const mode = 'throttling';\n</script>",
+        admitted: true
+      },
+      {
+        name: 'a PHP comment after an apostrophe in inline HTML',
+        language: 'php',
+        file: 'src/inline.php',
+        source:
+          "<p>Don't panic</p>\n<?php # WIDGET_RETRY_LIMIT was removed ?>\n<?php $mode = 'throttling'; ?>",
+        admitted: false
+      },
+      {
+        name: 'a PHP hash comment',
+        language: 'php',
+        file: 'src/Notes.php',
+        source: "<?php\n# WIDGET_RETRY_LIMIT was removed\nfunction mode() { return 'throttling'; }",
+        admitted: false
+      },
+      {
+        name: 'a PHP 8 attribute',
+        language: 'php',
+        file: 'src/Settings.php',
+        source:
+          "<?php\n#[Retry(limit: WIDGET_RETRY_LIMIT)]\nfunction mode() { return 'throttling'; }",
+        admitted: true
+      }
+    ])(
+      'handles $name in a language without a grammar',
+      async ({ language, file, source, admitted }) => {
+        const fixture = await searchFixture([{ ...lineChunk(file, 1, source), language }]);
+        try {
+          expect(
+            basenames(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?'))
+          ).toEqual(admitted ? [path.basename(file)] : []);
+        } finally {
+          await fixture.cleanup();
+        }
+      }
+    );
+
     it('keeps a real identifier match when comment-only chunks fill the candidate window', async () => {
       const fixture = await searchFixture([
         ...Array.from({ length: 800 }, (_, index) =>

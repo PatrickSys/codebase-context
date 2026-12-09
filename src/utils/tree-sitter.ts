@@ -528,14 +528,27 @@ export interface IdentifierOccurrence {
 
 interface CommentDelimiters {
   line?: readonly string[];
+  /** Openers that look like a line comment but are code, such as PHP 8 `#[` attributes. */
+  notLine?: readonly string[];
   block?: readonly (readonly [string, string])[];
+  /**
+   * Where a quote opens a string. Unset, every quote does. `prose` also has text outside
+   * strings, so an apostrophe after a letter or digit (`don't`) does not open one. `yaml` opens
+   * only where a scalar can start. `none` is markup, whose text has no string syntax.
+   */
+  quotes?: 'prose' | 'yaml' | 'none';
 }
 
 const slashBlock = [['/*', '*/']] as const;
 const markupBlock = [['<!--', '-->']] as const;
 const hashLine = { line: ['#'] };
 const slashComments = { line: ['//'], block: slashBlock };
-const markupComments = { block: markupBlock };
+const markupComments: CommentDelimiters = { block: markupBlock, quotes: 'none' };
+const embeddedComments: CommentDelimiters = {
+  line: ['//'],
+  block: [...markupBlock, ...slashBlock],
+  quotes: 'prose'
+};
 const fallbackCommentDelimiters = new Map<string, CommentDelimiters>([
   ['css', { block: slashBlock }],
   ['scss', slashComments],
@@ -544,20 +557,20 @@ const fallbackCommentDelimiters = new Map<string, CommentDelimiters>([
   ['jsonc', slashComments],
   ['scala', slashComments],
   ['swift', slashComments],
-  ['php', { line: ['//', '#'], block: slashBlock }],
+  ['php', { line: ['//', '#'], notLine: ['#['], block: slashBlock, quotes: 'prose' }],
   ['powershell', { line: ['#'], block: [['<#', '#>']] }],
   ['sql', { line: ['--'], block: slashBlock }],
   ['shellscript', hashLine],
   ['ruby', hashLine],
-  ['yaml', hashLine],
+  ['yaml', { line: ['#'], quotes: 'yaml' }],
   ['toml', hashLine],
   ['graphql', hashLine],
   ['html', markupComments],
   ['xml', markupComments],
   ['markdown', markupComments],
-  ['mdx', { line: ['//'], block: [...markupBlock, ...slashBlock] }],
-  ['vue', { line: ['//'], block: [...markupBlock, ...slashBlock] }],
-  ['svelte', { line: ['//'], block: [...markupBlock, ...slashBlock] }]
+  ['mdx', embeddedComments],
+  ['vue', embeddedComments],
+  ['svelte', embeddedComments]
 ]);
 
 /** Mask comments without moving source offsets. Null indicates unavailable syntax evidence. */
@@ -639,12 +652,13 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
 
     if (quote) {
       if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
+      // A YAML single-quoted scalar has no backslash escapes.
+      else if (char === '\\' && !(delimiters.quotes === 'yaml' && quote === "'")) escaped = true;
       else if (char === quote) quote = undefined;
       continue;
     }
 
-    if (char === '"' || char === "'" || char === '`') {
+    if (opensString(source, index, delimiters.quotes)) {
       quote = char;
       continue;
     }
@@ -658,7 +672,10 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
         if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
       }
       index -= 1;
-    } else if (delimiters.line?.some((opening) => source.startsWith(opening, index))) {
+    } else if (
+      delimiters.line?.some((opening) => source.startsWith(opening, index)) &&
+      !delimiters.notLine?.some((opening) => source.startsWith(opening, index))
+    ) {
       while (index < chars.length && chars[index] !== '\n' && chars[index] !== '\r') {
         chars[index] = ' ';
         index += 1;
@@ -668,6 +685,24 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
   }
 
   return chars.join('');
+}
+
+function opensString(source: string, index: number, quotes: CommentDelimiters['quotes']): boolean {
+  const char = source[index];
+  if (char !== '"' && char !== "'" && char !== '`') return false;
+  if (quotes === 'none') return false;
+  if (quotes === 'prose') return char !== "'" || !/[\p{L}\p{N}]/u.test(source[index - 1] ?? '');
+  if (quotes !== 'yaml') return true;
+  if (char === '`') return false;
+  // A YAML scalar starts a line or follows `:`, `[`, `{`, `,` or a standalone `-` or `?`.
+  let previous = index - 1;
+  while (source[previous] === ' ' || source[previous] === '\t') previous -= 1;
+  const indicator = source[previous];
+  if (indicator === undefined || indicator === '\n' || indicator === '\r') return true;
+  if (':[{,'.includes(indicator)) return true;
+  if (indicator !== '-' && indicator !== '?') return false;
+  const before = source[previous - 1];
+  return before === undefined || /\s/.test(before);
 }
 
 const LEXICAL_IDENTIFIER_CONTINUE = /(?:\p{ID_Continue}|[$]|\u200c|\u200d)/u;

@@ -1078,6 +1078,34 @@ describe('identifier anchors in lexical rescue', () => {
       }
     }, 60000);
 
+    it.each([
+      ['policies', 'export const policies = [process.env.WIDGET_RETRY_LIMIT];'],
+      ['policies', 'export const retryPolicies = [process.env.WIDGET_RETRY_LIMIT];'],
+      ['entries', 'export const entries = [process.env.WIDGET_RETRY_LIMIT];']
+    ])(
+      'ranks an admissible "%s" plural match ahead of files that cannot be admitted: %s',
+      async (plural, source) => {
+        // Admission normalizes "policies" to "policy"; the bounded window must
+        // count that clue the same way, or 800 inadmissible files starve it.
+        const singular = plural.replace(/ies$/, 'y');
+        const fixture = await searchFixture([
+          lineChunk('src/settings.ts', 1, source),
+          ...Array.from({ length: 800 }, (_, index) => [
+            lineChunk(`src/archive-${index}.ts`, 1, '// WIDGET_RETRY_LIMIT was removed'),
+            lineChunk(`src/archive-${index}.ts`, 2, `export const mode = "${singular}";`)
+          ]).flat()
+        ]);
+        try {
+          expect(
+            basenames(await fixture.search(`How is WIDGET_RETRY_LIMIT combined with ${plural}?`))
+          ).toEqual(['settings.ts']);
+        } finally {
+          await fixture.cleanup();
+        }
+      },
+      60000
+    );
+
     it('rejects comment-only identifiers when a block comment crosses a chunk boundary', async () => {
       const file = 'src/settings.css';
       const source = [

@@ -949,10 +949,17 @@ export class CodebaseSearcher {
       );
       const bodyIdentifiers =
         verifyBodyIdentifiers(item, potentialIdentifiers) ?? potentialIdentifiers;
+      // Admission normalizes words ("retryPolicies" -> "policy"), which a raw
+      // substring misses. Count those clues too, from the case-preserving text,
+      // so the plausible tier below covers every file admission could accept.
+      let lexemes: Set<string> | undefined;
+      const hasClue = (alias: string): boolean =>
+        text.includes(alias) ||
+        (lexemes ??= this.lexicalEvidence(
+          [item.content, path.basename(item.relativePath), ...symbols].join(' ')
+        )).has(alias);
       const clueKeys = [
-        ...[...queryTerms]
-          .filter(([, aliases]) => aliases.some((alias) => text.includes(alias)))
-          .map(([term]) => term),
+        ...[...queryTerms].filter(([, aliases]) => aliases.some(hasClue)).map(([term]) => term),
         ...filenameIdentifiers,
         ...bodyIdentifiers
       ];

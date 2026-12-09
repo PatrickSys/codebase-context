@@ -25,8 +25,7 @@ import { IndexSignalSchema, type IndexSignal } from './core/index-signal.js';
 export type { IndexSignal } from './core/index-signal.js';
 import { IndexCorruptedError } from './errors/index.js';
 import { appendMemoryFile } from './memory/store.js';
-import { handleCliCommand, isCliCommand } from './cli.js';
-import { readPortFlag } from './cli-args.js';
+import { handleCliCommand, httpPortFlagOrExit, isCliCommand } from './cli.js';
 import { PKG_VERSION } from './package-version.js';
 import { startFileWatcher } from './core/file-watcher.js';
 import { parseGitLogLineToMemory } from './memory/git-memory.js';
@@ -2121,13 +2120,7 @@ if (isDirectRun) {
     if (httpFlag) {
       // Extract only the CLI flag value. Env var, config, and default
       // are resolved inside startHttp() in priority order: flag > env > config > 3100.
-      let explicitPort: number | undefined;
-      try {
-        explicitPort = readPortFlag(process.argv);
-      } catch (error) {
-        console.error(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
-        process.exit(1);
-      }
+      const explicitPort = httpPortFlagOrExit(process.argv);
 
       startHttp(explicitPort).catch((error) => {
         console.error('Fatal:', error);

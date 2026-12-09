@@ -26,6 +26,7 @@ import { CODEX_SETUP_COMMAND, CODEX_SETUP_LABEL, handleInitCli } from './cli-ini
 import { handleMapCli } from './cli-map.js';
 import { loadProjectConfig } from './server/config.js';
 import { cliProjectOptions } from './cli-project-options.js';
+import { expandInlineFlagValues } from './cli-args.js';
 
 analyzerRegistry.register(new AngularAnalyzer());
 analyzerRegistry.register(new NextJsAnalyzer());
@@ -252,7 +253,8 @@ function booleanFlag(flags: Flags, key: string, usage: string): boolean {
   exitWithError(`Error: --${key} must be a boolean (true/false)\nUsage: ${usage}`);
 }
 
-export async function handleCliCommand(argv: string[]): Promise<void> {
+export async function handleCliCommand(rawArgv: string[]): Promise<void> {
+  const argv = expandInlineFlagValues(rawArgv);
   const rawCommand = argv[0];
 
   if (!rawCommand || rawCommand === '--help' || rawCommand === 'help') {

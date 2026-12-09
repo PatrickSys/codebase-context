@@ -39,14 +39,13 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
     return new Map(cached);
   }
 
-  const fileDates = new Map<string, Date>();
+  let fileDates = new Map<string, Date>();
 
   try {
     // Single git command to get all file dates.
     // -z prints each path as-is and NUL-terminated. Without it Git quotes and
     // escapes "unusual" paths (e.g. "caf\303\251.ts" for café.ts), which then
     // never match the indexer's paths.
-    // Format: ":::ISO_DATE\0" then "\n" and the commit's files, each ending in \0
     const { stdout } = await execAsync(
       'git log -z --relative --format=":::%cd" --name-only --date=iso-strict',
       {
@@ -55,25 +54,7 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
       }
     );
 
-    let currentDate: Date | null = null;
-
-    for (const field of stdout.split('\0')) {
-      const entry = field.replace(/^\n/, '');
-
-      if (!entry) continue;
-
-      if (entry.startsWith(':::')) {
-        // New commit date marker
-        const dateStr = entry.slice(3).trim();
-        currentDate = new Date(dateStr);
-      } else if (currentDate) {
-        // File path - only store if we don't already have a date (first occurrence = most recent)
-        const normalizedPath = entry.replace(/\\/g, '/');
-        if (!fileDates.has(normalizedPath)) {
-          fileDates.set(normalizedPath, currentDate);
-        }
-      }
-    }
+    fileDates = parseFileCommitDates(stdout);
 
     console.error(`[git-dates] Loaded commit dates for ${fileDates.size} files`);
   } catch (error) {
@@ -87,6 +68,39 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
   }
 
   commitDateCache.set(cacheKey, new Map(fileDates));
+  return fileDates;
+}
+
+/**
+ * Parse `git log -z --format=":::%cd" --name-only` output, newest commit first.
+ *
+ * Each commit is ":::DATE\0", then "\n" before its first path, then each path
+ * followed by \0. Paths are kept exactly as Git prints them.
+ *
+ * @returns Map of each path to the date of the newest commit that touched it
+ */
+export function parseFileCommitDates(output: string): Map<string, Date> {
+  const fileDates = new Map<string, Date>();
+  let currentDate: Date | null = null;
+  let firstPathOfCommit = false;
+
+  for (const field of output.split('\0')) {
+    if (field.startsWith(':::')) {
+      currentDate = new Date(field.slice(3).trim());
+      firstPathOfCommit = true;
+      continue;
+    }
+
+    // Only the separator before a commit's first path is dropped; any other
+    // leading newline belongs to the file name.
+    const filePath = firstPathOfCommit ? field.replace(/^\n/, '') : field;
+    firstPathOfCommit = false;
+
+    if (filePath && currentDate && !fileDates.has(filePath)) {
+      fileDates.set(filePath, currentDate);
+    }
+  }
+
   return fileDates;
 }
 

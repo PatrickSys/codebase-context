@@ -35,8 +35,15 @@ export interface FrameworkAnalyzer {
   /** Priority - higher number = higher priority (default: 50) */
   readonly priority: number;
 
-  /** Get a regex to extract a code snippet for a detected pattern (optional) */
-  getSnippetPattern?(category: string, name: string): RegExp | null;
+  /**
+   * Get a regex to extract a code snippet for a detected pattern (optional).
+   * `definition` asks for the primitive's own declaration rather than a use of it.
+   */
+  getSnippetPattern?(
+    category: string,
+    name: string,
+    options?: { definition?: boolean }
+  ): RegExp | null;
 }
 
 export interface AnalysisOptions {

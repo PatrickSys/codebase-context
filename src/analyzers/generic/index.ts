@@ -36,6 +36,7 @@ import {
   detectFrontendFrameworkFromDeps,
   extractSingleFileComponentScripts
 } from '../../utils/frontend-framework-metadata.js';
+import { detectPythonConventions, pythonConventionSnippetPattern } from './python-conventions.js';
 
 export class GenericAnalyzer implements FrameworkAnalyzer {
   readonly name = 'generic';
@@ -104,6 +105,14 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
   canAnalyze(filePath: string, _content?: string): boolean {
     const ext = path.extname(filePath).toLowerCase();
     return this.supportedExtensions.includes(ext);
+  }
+
+  getSnippetPattern(
+    category: string,
+    name: string,
+    options?: { definition?: boolean }
+  ): RegExp | null {
+    return pythonConventionSnippetPattern(category, name, options);
   }
 
   async analyze(
@@ -185,6 +194,10 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
     }
     if (useASTChunking) {
       metadata.symbolAware = true;
+    }
+    if (language === 'python') {
+      const detectedPatterns = detectPythonConventions(content);
+      if (detectedPatterns.length > 0) metadata.detectedPatterns = detectedPatterns;
     }
 
     let chunks: CodeChunk[];

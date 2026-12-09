@@ -127,6 +127,50 @@ export class LegacyWidget extends Component {
     expect(patterns).toContainEqual({ category: 'styling', name: 'tailwind' });
   });
 
+  it('reports context providers and consumers as dependency injection', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'Shell.tsx');
+    const code = `
+import React, { createContext, useContext } from "react";
+
+const ApiContext = createContext<Api | null>(null);
+export const useApi = () => useContext(ApiContext);
+
+export function Shell({ api }: { api: Api }) {
+  return <ApiContext.Provider value={api}><Child /></ApiContext.Provider>;
+}
+`;
+
+    const result = await analyzer.analyze(filePath, code);
+    const patterns = (result.metadata.detectedPatterns || []) as Array<{
+      category: string;
+      name: string;
+    }>;
+
+    expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
+    expect(patterns).toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+    const snippet = analyzer.getSnippetPattern('dependencyInjection', 'React Context');
+    expect(code.match(snippet!)?.[0]).toBe('useContext(');
+  });
+
+  it('does not treat creating a context alone as injection', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'state', 'theme.ts');
+    const code = `
+import { createContext } from "react";
+export const ThemeContext = createContext("light");
+`;
+
+    const result = await analyzer.analyze(filePath, code);
+    const patterns = (result.metadata.detectedPatterns || []) as Array<{
+      category: string;
+      name: string;
+    }>;
+
+    expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
+    expect(patterns).not.toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+  });
+
   it('detects React 19 action and optimistic hooks', async () => {
     const analyzer = new ReactAnalyzer();
     const filePath = path.join(process.cwd(), 'src', 'components', 'CheckoutForm.tsx');

@@ -42,10 +42,13 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
   const fileDates = new Map<string, Date>();
 
   try {
-    // Single git command to get all file dates
-    // Format: ":::ISO_DATE" followed by affected files on new lines
+    // Single git command to get all file dates.
+    // -z prints each path as-is and NUL-terminated. Without it Git quotes and
+    // escapes "unusual" paths (e.g. "caf\303\251.ts" for café.ts), which then
+    // never match the indexer's paths.
+    // Format: ":::ISO_DATE\0" then "\n" and the commit's files, each ending in \0
     const { stdout } = await execAsync(
-      'git log --relative --format=":::%cd" --name-only --date=iso-strict',
+      'git log -z --relative --format=":::%cd" --name-only --date=iso-strict',
       {
         cwd: rootPath,
         maxBuffer: 50 * 1024 * 1024 // 50MB buffer for large repos
@@ -54,18 +57,18 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
 
     let currentDate: Date | null = null;
 
-    for (const line of stdout.split('\n')) {
-      const trimmed = line.trim();
+    for (const field of stdout.split('\0')) {
+      const entry = field.replace(/^\n/, '');
 
-      if (!trimmed) continue;
+      if (!entry) continue;
 
-      if (trimmed.startsWith(':::')) {
+      if (entry.startsWith(':::')) {
         // New commit date marker
-        const dateStr = trimmed.slice(3);
+        const dateStr = entry.slice(3).trim();
         currentDate = new Date(dateStr);
       } else if (currentDate) {
         // File path - only store if we don't already have a date (first occurrence = most recent)
-        const normalizedPath = trimmed.replace(/\\/g, '/');
+        const normalizedPath = entry.replace(/\\/g, '/');
         if (!fileDates.has(normalizedPath)) {
           fileDates.set(normalizedPath, currentDate);
         }

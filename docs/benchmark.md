@@ -43,12 +43,14 @@ A frozen, rerunnable benchmark on **18 tasks** (team-convention lookup, edit-pre
 
 ```bash
 pnpm install && pnpm run build
-npm run benchmark:niche                      # writes benchmark-runs/niche-benchmark-evidence.json
+npm run benchmark:niche                      # every lane; writes benchmark-runs/niche-benchmark-evidence.json
 node scripts/run-niche-benchmark.mjs --lanes codebase-context --skip-build --output benchmark-runs/niche.json
 node scripts/run-niche-benchmark.mjs --validate-fixtures
 ```
 
 Runs write to the gitignored `benchmark-runs/` folder by default, because the evidence records each checkout's absolute path. Replacing the checked-in `results/niche-benchmark-evidence.json` takes an explicit `--output results/niche-benchmark-evidence.json`.
+
+Without `--lanes`, the runner also runs lanes for other tools. Their adapters are known to be broken, so that output is not a fair comparison; use `--lanes codebase-context` to measure Codebase Context alone.
 
 **Prerequisites:** `git` and network access to clone the three pinned repos into `benchmark-repos/` (cloned with `core.autocrlf=false`, so Windows checkouts hold the same bytes as Linux ones).
 
@@ -58,11 +60,11 @@ Runs write to the gitignored `benchmark-runs/` folder by default, because the ev
 | --- | ---: | ---: | ---: | ---: |
 | **Codebase Context** | **50.0%** | 642 | 928 | 673 |
 
-Other tools' lanes are not reported until their adapters are fixed.
+These figures predate later ranking changes, including the ranked team-convention examples for #157; rerun the fixtures to measure the current code. Other tools' lanes are not reported until their adapters are fixed. The checked-in evidence JSON still contains their frozen output, which is not a fair comparison.
 
 Where Codebase Context lost in that run:
 
-- **Team-convention file ranking:** 0/6 top-3 file hits. `patterns` matched the expected signals but returned no ranked repo paths.
+- **Team-convention file ranking:** 0/6 top-3 file hits. `patterns` returned no ranked repo paths: three tasks matched the expected signal, and three (`ex-team-02`, `fa-team-01`, `fa-team-02`) returned an empty payload.
 - **Per niche:** edit preflight was 4/6 (misses: `ex-ep-01`, `fa-ep-02`) and symbol retrieval 5/6 (miss: `as-sym-01`); see `byNiche` and `taskResults` in the evidence JSON.
 
 ### What this does not claim

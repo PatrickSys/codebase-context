@@ -937,27 +937,50 @@ export class CodebaseSearcher {
     // hide relevant implementations behind hundreds of one-clue mentions.
     // Substrings only nominate; exact lexical and current-source checks below
     // still govern admission and confidence.
-    const candidates = availableCandidates
-      .map((result) => {
-        const { item } = result;
-        const filename = path.basename(item.relativePath).toLowerCase();
-        const body = item.content.toLowerCase();
-        const text = [body, filename, ...this.indexedSymbolNames(item)].join(' ').toLowerCase();
-        const filenameIdentifiers = literalAnchors.filter((anchor) => hasLiteral(filename, anchor));
-        const potentialIdentifiers = literalAnchors.filter(
-          (anchor) => !filenameIdentifiers.includes(anchor) && hasLiteral(body, anchor)
-        );
-        const bodyIdentifiers =
-          verifyBodyIdentifiers(item, potentialIdentifiers) ?? potentialIdentifiers;
-        const clues =
-          [...queryTerms.values()].filter((aliases) =>
-            aliases.some((alias) => text.includes(alias))
-          ).length +
-          filenameIdentifiers.length +
-          bodyIdentifiers.length;
-        return { result, filenameIdentifiers, bodyIdentifiers, clues };
-      })
-      .sort((a, b) => b.clues - a.clues || a.result.refIndex - b.result.refIndex)
+    const scoredCandidates = availableCandidates.map((result) => {
+      const { item } = result;
+      const filename = path.basename(item.relativePath).toLowerCase();
+      const body = item.content.toLowerCase();
+      const symbols = this.indexedSymbolNames(item);
+      const text = [body, filename, ...symbols].join(' ').toLowerCase();
+      const filenameIdentifiers = literalAnchors.filter((anchor) => hasLiteral(filename, anchor));
+      const potentialIdentifiers = literalAnchors.filter(
+        (anchor) => !filenameIdentifiers.includes(anchor) && hasLiteral(body, anchor)
+      );
+      const bodyIdentifiers =
+        verifyBodyIdentifiers(item, potentialIdentifiers) ?? potentialIdentifiers;
+      const clueKeys = [
+        ...[...queryTerms]
+          .filter(([, aliases]) => aliases.some((alias) => text.includes(alias)))
+          .map(([term]) => term),
+        ...filenameIdentifiers,
+        ...bodyIdentifiers
+      ];
+      const exactAnchor = symbols.some((name) => symbolAnchors.has(name.toLowerCase()));
+      const fileKey = this.indexedFileKey(item.filePath);
+      return { result, filenameIdentifiers, bodyIdentifiers, clueKeys, exactAnchor, fileKey };
+    });
+    // Admission needs two distinct clues in one file, or an exact anchor with
+    // graph corroboration. Each file costs one source inspection, so spend the
+    // window on files that could still qualify before isolated mentions that no
+    // amount of repetition across files can admit.
+    const fileClues = new Map<string, Set<string>>();
+    for (const { fileKey, clueKeys } of scoredCandidates) {
+      const clues = fileClues.get(fileKey) ?? new Set<string>();
+      for (const clue of clueKeys) clues.add(clue);
+      fileClues.set(fileKey, clues);
+    }
+    const candidates = scoredCandidates
+      .map((entry) => ({
+        ...entry,
+        plausible: entry.exactAnchor || fileClues.get(entry.fileKey)!.size >= 2 ? 1 : 0
+      }))
+      .sort(
+        (a, b) =>
+          b.plausible - a.plausible ||
+          b.clueKeys.length - a.clueKeys.length ||
+          a.result.refIndex - b.result.refIndex
+      )
       .slice(0, candidateLimit);
     const unavailableBefore = [...checkedSources.values()].filter(
       (source) => source === null

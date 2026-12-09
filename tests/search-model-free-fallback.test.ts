@@ -1059,6 +1059,25 @@ describe('identifier anchors in lexical rescue', () => {
       }
     });
 
+    it('keeps a real identifier match when comment-only files fill the source inspection budget', async () => {
+      // Each mention sits in its own file, so every one would cost a source
+      // inspection. None can reach two distinct clues, so none may starve settings.
+      const fixture = await searchFixture([
+        ...Array.from({ length: 800 }, (_, index) =>
+          lineChunk(`src/archive-${index}.ts`, 1, '// WIDGET_RETRY_LIMIT was removed')
+        ),
+        lineChunk('src/settings.ts', 1, 'const retry = process.env.WIDGET_RETRY_LIMIT;'),
+        lineChunk('src/settings.ts', 2, 'export const note = "throttling is unrelated here";')
+      ]);
+      try {
+        expect(
+          basenames(await fixture.search('How is WIDGET_RETRY_LIMIT combined with throttling?'))
+        ).toEqual(['settings.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    }, 60000);
+
     it('rejects comment-only identifiers when a block comment crosses a chunk boundary', async () => {
       const file = 'src/settings.css';
       const source = [

@@ -270,12 +270,18 @@ describe('CodebaseSearcher retrieval strategy', () => {
     }
   });
 
-  it.each([
-    ['only through another chunk', ['alpha-bottom', 'gamma']],
-    ['through another chunk, then the same chunk again', ['alpha-bottom', 'alpha-top', 'gamma']]
-  ])(
-    'credits a query variant once per file when it reaches the file %s',
-    async (_case, expansionIds) => {
+  it.each(
+    (['keyword', 'semantic'] as const).flatMap((channel) => [
+      [channel, 'only through another chunk', ['alpha-bottom', 'gamma']] as const,
+      [
+        channel,
+        'through another chunk, then the same chunk again',
+        ['alpha-bottom', 'alpha-top', 'gamma']
+      ] as const
+    ])
+  )(
+    'credits a %s query variant once per file when it reaches the file %s',
+    async (channel, _case, expansionIds) => {
       const lineChunk = (id: string, filePath: string, line: number, content: string) => ({
         ...createChunk(id, filePath, content),
         startLine: line,
@@ -298,23 +304,28 @@ describe('CodebaseSearcher retrieval strategy', () => {
       ]);
       const query = 'token refresh';
       const byId = new Map([alphaTop, alphaBottom, beta, gamma].map((chunk) => [chunk.id, chunk]));
-      harness.fuseIndex = {};
       // The primary query ranks beta above alpha. The expansion variant reaches
       // alpha first through its other chunk.
-      const keywordSearch = vi.fn(async (variant: string) =>
+      const retrieve = vi.fn(async (variant: string) =>
         (variant === query ? [beta, alphaTop] : expansionIds.map((id) => byId.get(id)!)).map(
           (chunk) => ({ chunk, score: 1 })
         )
       );
-      harness.keywordSearch = keywordSearch;
+      if (channel === 'keyword') {
+        harness.fuseIndex = {};
+        harness.keywordSearch = retrieve;
+      } else {
+        harness.semanticSearch = retrieve;
+      }
       try {
         const results = await searcher.search(query, 3, undefined, {
-          useSemanticSearch: false,
+          useSemanticSearch: channel === 'semantic',
+          useKeywordSearch: channel === 'keyword',
           enableQueryExpansion: true,
           enableLowConfidenceRescue: false,
           enableReranker: false
         });
-        expect(keywordSearch).toHaveBeenCalledTimes(2);
+        expect(retrieve).toHaveBeenCalledTimes(2);
         expect(results.map((result) => path.basename(result.filePath))).toEqual([
           'alpha.ts',
           'beta.ts',

@@ -81,6 +81,26 @@ describe('CLI', () => {
     }
   });
 
+  it('init keeps a --root= value that itself starts with --', async () => {
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-init-dashed-'));
+    const root = path.join(parent, '--checkout');
+    await fs.mkdir(root);
+    const previousCwd = process.cwd();
+    const previousExitCode = process.exitCode;
+    try {
+      process.chdir(parent);
+      process.exitCode = undefined;
+      await handleCliCommand(['init', '--client=codex', '--yes', '--root=--checkout']);
+      expect(await fs.readFile(path.join(root, '.codex', 'config.toml'), 'utf8')).toContain(
+        '[mcp_servers.codebase-context]'
+      );
+    } finally {
+      process.chdir(previousCwd);
+      process.exitCode = previousExitCode;
+      await fs.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('search errors when --query has no value', async () => {
     await expect(handleCliCommand(['search', '--query', '--json'])).rejects.toThrow(
       /process\.exit:1/
@@ -273,6 +293,44 @@ describe('CLI', () => {
     });
   });
 
+  it('search reads --flag=value options instead of dropping them', async () => {
+    toolMocks.dispatchTool.mockResolvedValue({
+      content: [{ type: 'text', text: JSON.stringify({ ok: true }) }]
+    });
+
+    await handleCliCommand([
+      'search',
+      '--query=a=b',
+      '--intent=edit',
+      '--limit=3',
+      '--lang=ts',
+      '--json'
+    ]);
+
+    expect(toolMocks.dispatchTool).toHaveBeenCalledWith(
+      'search_codebase',
+      {
+        query: 'a=b',
+        includeSnippets: true,
+        intent: 'edit',
+        limit: 3,
+        filters: { language: 'ts' }
+      },
+      expect.objectContaining({ rootPath: expect.any(String) })
+    );
+  });
+
+  it.each([['--limit=0'], ['--intent=nope'], ['--query=']])(
+    'search rejects invalid inline option %s before dispatch',
+    async (option) => {
+      const args = option.startsWith('--query')
+        ? ['search', option]
+        : ['search', '--query', 'foo', option];
+      await expect(handleCliCommand(args)).rejects.toThrow(/process\.exit:1/);
+      expect(toolMocks.dispatchTool).not.toHaveBeenCalled();
+    }
+  );
+
   it('patterns errors on invalid category', async () => {
     await expect(handleCliCommand(['patterns', '--category', 'nope'])).rejects.toThrow(
       /process\.exit:1/
@@ -406,6 +464,45 @@ describe('CLI', () => {
   it('memory list errors on invalid --type', async () => {
     await expect(handleMemoryCli(['list', '--type', 'nope'])).rejects.toThrow(/process\.exit:1/);
     expect(errorSpy).toHaveBeenCalled();
+  });
+
+  it('memory add and list honor --flag=value options', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-memory-inline-'));
+    const originalEnvRoot = process.env.CODEBASE_ROOT;
+    process.env.CODEBASE_ROOT = tempDir;
+
+    try {
+      logSpy.mockClear();
+      await handleMemoryCli([
+        'add',
+        '--type=gotcha',
+        '--category=testing',
+        '--memory=Snapshot tests need TZ=UTC',
+        '--reason',
+        'CI runs in UTC',
+        '--json'
+      ]);
+      const added = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? '')) as {
+        memory: { type: string; category: string; memory: string };
+      };
+      expect(added.memory).toMatchObject({
+        type: 'gotcha',
+        category: 'testing',
+        memory: 'Snapshot tests need TZ=UTC'
+      });
+
+      logSpy.mockClear();
+      await handleMemoryCli(['list', '--type=convention', '--json']);
+      expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? ''))).toEqual([]);
+
+      logSpy.mockClear();
+      await handleMemoryCli(['list', '--type=gotcha', '--json']);
+      expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? ''))).toHaveLength(1);
+    } finally {
+      if (originalEnvRoot === undefined) delete process.env.CODEBASE_ROOT;
+      else process.env.CODEBASE_ROOT = originalEnvRoot;
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
   });
 
   it('memory add/remove support --json output', async () => {

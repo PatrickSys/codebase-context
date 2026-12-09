@@ -26,6 +26,7 @@ import { CODEX_SETUP_COMMAND, CODEX_SETUP_LABEL, handleInitCli } from './cli-ini
 import { handleMapCli } from './cli-map.js';
 import { loadProjectConfig } from './server/config.js';
 import { cliProjectOptions } from './cli-project-options.js';
+import { expandInlineFlagValues } from './cli-args.js';
 
 analyzerRegistry.register(new AngularAnalyzer());
 analyzerRegistry.register(new NextJsAnalyzer());
@@ -252,7 +253,8 @@ function booleanFlag(flags: Flags, key: string, usage: string): boolean {
   exitWithError(`Error: --${key} must be a boolean (true/false)\nUsage: ${usage}`);
 }
 
-export async function handleCliCommand(argv: string[]): Promise<void> {
+export async function handleCliCommand(rawArgv: string[]): Promise<void> {
+  const argv = expandInlineFlagValues(rawArgv);
   const rawCommand = argv[0];
 
   if (!rawCommand || rawCommand === '--help' || rawCommand === 'help') {
@@ -269,12 +271,14 @@ export async function handleCliCommand(argv: string[]): Promise<void> {
 
   const command: CliCommand = rawCommand;
 
+  // memory expands inline values itself; init parses --client=/--root= directly, so a
+  // root spelled `--root=--name` must reach it unsplit.
   if (command === 'memory') {
-    return handleMemoryCli(argv.slice(1));
+    return handleMemoryCli(rawArgv.slice(1));
   }
 
   if (command === 'init') {
-    return handleInitCli(argv.slice(1));
+    return handleInitCli(rawArgv.slice(1));
   }
 
   if (command === 'map') {

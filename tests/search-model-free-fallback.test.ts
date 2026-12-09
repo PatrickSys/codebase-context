@@ -1106,6 +1106,29 @@ describe('identifier anchors in lexical rescue', () => {
       60000
     );
 
+    it('ranks an admissible "-ize" verb match for an "-ization" query ahead of files that cannot be admitted', async () => {
+      // Admission links "serialization" to "serializeAsJSON" through the bare
+      // "-ize" verb; the bounded window must count that clue the same way.
+      const fixture = await searchFixture([
+        lineChunk(
+          'src/settings.ts',
+          1,
+          'export const serializeAsJSON = [process.env.WIDGET_RETRY_LIMIT];'
+        ),
+        ...Array.from({ length: 800 }, (_, index) => [
+          lineChunk(`src/archive-${index}.ts`, 1, '// WIDGET_RETRY_LIMIT was removed'),
+          lineChunk(`src/archive-${index}.ts`, 2, 'export const mode = "serialization";')
+        ]).flat()
+      ]);
+      try {
+        expect(
+          basenames(await fixture.search('How is WIDGET_RETRY_LIMIT combined with serialization?'))
+        ).toEqual(['settings.ts']);
+      } finally {
+        await fixture.cleanup();
+      }
+    }, 60000);
+
     it('rejects comment-only identifiers when a block comment crosses a chunk boundary', async () => {
       const file = 'src/settings.css';
       const source = [

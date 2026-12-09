@@ -327,7 +327,7 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
   getSnippetPattern(category: string, name: string): RegExp | null {
     if (name !== 'React Context') return null;
     if (category === 'stateManagement') return /\bcreateContext\s*[<(]/;
-    if (category === 'dependencyInjection') return /\buseContext\s*[<(]|\.Provider\b/;
+    if (category === 'dependencyInjection') return /\buseContext\s*[<(]|\.(?:Provider|Consumer)\b/;
     return null;
   }
 

@@ -153,6 +153,28 @@ export function Shell({ api }: { api: Api }) {
     expect(code.match(snippet!)?.[0]).toBe('useContext(');
   });
 
+  it('gives a consumer-only file its own injection snippet', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'ApiBadge.tsx');
+    const code = `
+import { ApiContext } from "./api-context";
+
+export function ApiBadge() {
+  return <ApiContext.Consumer>{(api) => <span>{api.name}</span>}</ApiContext.Consumer>;
+}
+`;
+
+    const result = await analyzer.analyze(filePath, code);
+    const patterns = (result.metadata.detectedPatterns || []) as Array<{
+      category: string;
+      name: string;
+    }>;
+
+    expect(patterns).toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+    const snippet = analyzer.getSnippetPattern('dependencyInjection', 'React Context');
+    expect(code.match(snippet!)?.[0]).toBe('.Consumer');
+  });
+
   it('does not treat creating a context alone as injection', async () => {
     const analyzer = new ReactAnalyzer();
     const filePath = path.join(process.cwd(), 'src', 'state', 'theme.ts');

@@ -56,6 +56,30 @@ describe('detectPythonConventions', () => {
     expect(detectPythonConventions('from security import Security\ns = Security(1)')).toEqual([]);
   });
 
+  it('ignores docstrings, strings and comments', () => {
+    const documentedOnly = [
+      '"""Example:',
+      '',
+      'from fastapi import APIRouter, Depends',
+      '',
+      'def Depends(dependency=None):',
+      '    ...',
+      'router = APIRouter()',
+      '"""',
+      "HELP = 'use Depends(get_db) from fastapi'",
+      '# app.include_router(router)  # fastapi',
+      'def helper():',
+      '    return None'
+    ].join('\n');
+    expect(detectPythonConventions(documentedOnly)).toEqual([]);
+
+    // A real use stays a use: the quoted `def Depends` does not make it a definition.
+    expect(detectPythonConventions(`${documentedOnly}\n${ROUTER_MODULE}`)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' },
+      { category: 'routing', name: 'FastAPI APIRouter' }
+    ]);
+  });
+
   it('covers Flask blueprints and Django URLconfs', () => {
     expect(
       detectPythonConventions('from flask import Blueprint\nbp = Blueprint("api", __name__)')

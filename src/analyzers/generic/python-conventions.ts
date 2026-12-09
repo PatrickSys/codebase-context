@@ -60,12 +60,28 @@ const CONVENTIONS: readonly PythonConvention[] = [
   }
 ];
 
+// Triple-quoted strings (to the end of the file when unterminated), one-line strings
+// and comments. A `#` inside a string, or a quote inside a comment, is consumed by
+// whichever token starts first.
+const PYTHON_NON_CODE =
+  /("""|''')[\s\S]*?(?:\1|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g;
+
+/**
+ * Blank out comments and string literals, keeping line breaks, so documentation
+ * (docstrings, `Doc("...")` text, commented-out code) never counts as an import,
+ * a use or a declaration.
+ */
+function maskPythonNonCode(content: string): string {
+  return content.replace(PYTHON_NON_CODE, (token) => token.replace(/[^\n]/g, ' '));
+}
+
 export function detectPythonConventions(content: string): PythonConventionPattern[] {
   const detected: PythonConventionPattern[] = [];
+  const code = maskPythonNonCode(content);
   for (const convention of CONVENTIONS) {
-    if (!convention.framework.test(content)) continue;
-    const definition = convention.definition?.test(content) ?? false;
-    if (!definition && !convention.use.test(content)) continue;
+    if (!convention.framework.test(code)) continue;
+    const definition = convention.definition?.test(code) ?? false;
+    if (!definition && !convention.use.test(code)) continue;
     detected.push({
       category: convention.category,
       name: convention.name,

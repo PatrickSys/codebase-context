@@ -26,7 +26,7 @@ import { CODEX_SETUP_COMMAND, CODEX_SETUP_LABEL, handleInitCli } from './cli-ini
 import { handleMapCli } from './cli-map.js';
 import { loadProjectConfig } from './server/config.js';
 import { cliProjectOptions } from './cli-project-options.js';
-import { expandInlineFlagValues } from './cli-args.js';
+import { expandInlineFlagValues, readPortFlag } from './cli-args.js';
 
 analyzerRegistry.register(new AngularAnalyzer());
 analyzerRegistry.register(new NextJsAnalyzer());
@@ -54,6 +54,20 @@ type CliCommand = (typeof _CLI_COMMANDS)[number];
 const CLI_COMMAND_SET: ReadonlySet<string> = new Set(_CLI_COMMANDS);
 export function isCliCommand(value: string): value is CliCommand {
   return CLI_COMMAND_SET.has(value);
+}
+
+/**
+ * The HTTP `--port` flag for server startup. Exits with an error when its value is not a port,
+ * instead of letting the server listen somewhere else. Env var, config and default are
+ * resolved later by startHttp().
+ */
+export function httpPortFlagOrExit(argv: readonly string[]): number | undefined {
+  try {
+    return readPortFlag(argv);
+  } catch (error) {
+    console.error(`ERROR: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
 }
 
 const SEARCH_INTENTS = ['explore', 'edit', 'refactor', 'migrate'] as const;

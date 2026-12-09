@@ -407,3 +407,34 @@ describe('frozen rescue-only literal nomination contract', () => {
     }
   });
 });
+
+describe('lexical rescue nominalization aliases', () => {
+  it('lets a nominalization corroborate its verb form, and the reverse', async () => {
+    const subject = await setup([
+      chunk({ id: 'verb', filePath: 'src/scene.ts', content: '// serialize the scene' }),
+      chunk({ id: 'noun', filePath: 'src/deps.ts', content: '// dependency injection' }),
+      chunk({ id: 'other', filePath: 'src/other.ts', content: '// render the scene' })
+    ]);
+    try {
+      const serialization = await subject.harness.rescueKeywordMatches('scene serialization', 5);
+      expect(serialization.map(({ item }) => item.id)).toEqual(['verb']);
+      // Both clues matched (no declaration evidence), as in the frozen lexical controls.
+      expect(serialization[0]?.score).toBe(0.5);
+      const inject = await subject.harness.rescueKeywordMatches('inject dependency', 5);
+      expect(inject.map(({ item }) => item.id)).toEqual(['noun']);
+      expect(inject[0]?.score).toBe(0.5);
+    } finally {
+      await subject.cleanup();
+    }
+  });
+
+  it('keeps short or unrelated -ation and -ion words exact', async () => {
+    const subject = await setup([chunk({ content: '// station relation session' })]);
+    try {
+      const evidence = subject.harness.lexicalEvidence('station relation session');
+      expect([...evidence].sort()).toEqual(['relation', 'session', 'station']);
+    } finally {
+      await subject.cleanup();
+    }
+  });
+});

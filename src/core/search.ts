@@ -1701,9 +1701,40 @@ export class CodebaseSearcher {
       { chunk: CodeChunk; ranks: Array<{ rank: number; weight: number }> }
     > = new Map();
 
+    // Results are one per file, but variants can reach a file through
+    // different chunks. Credit a variant's first hit in a file to the chunk
+    // an earlier variant already ranked there, so the file's evidence is not
+    // split across chunks that file deduplication then compares separately.
+    const creditVariantRanks = (
+      ranks: Map<string, { chunk: CodeChunk; ranks: Array<{ rank: number; weight: number }> }>,
+      representatives: Map<string, string>,
+      results: Array<{ chunk: CodeChunk }>,
+      weightAt: (index: number) => number
+    ): void => {
+      const variantFiles = new Set<string>();
+      results.forEach((result, index) => {
+        const fileKey = this.indexedFileKey(result.chunk.filePath);
+        const representative = representatives.get(fileKey);
+        const firstInVariant = !variantFiles.has(fileKey);
+        variantFiles.add(fileKey);
+        if (!firstInVariant && result.chunk.id === representative) return;
+        const id = firstInVariant && representative ? representative : result.chunk.id;
+        // 0-indexed rank in this variant's retrieval order
+        const entry = { rank: index, weight: weightAt(index) };
+        const existing = ranks.get(id);
+        if (existing) {
+          existing.ranks.push(entry);
+        } else {
+          ranks.set(id, { chunk: result.chunk, ranks: [entry] });
+        }
+        if (!representative) representatives.set(fileKey, id);
+      });
+    };
+
     // RRF uses ranks instead of scores for fusion robustness
     if (useSemanticSearch && this.embeddingProvider && this.storageProvider) {
       try {
+        const semanticRepresentatives = new Map<string, string>();
         for (const variant of queryVariants) {
           const vectorResults = await this.semanticSearch(
             variant.query,
@@ -1712,22 +1743,12 @@ export class CodebaseSearcher {
             validation
           );
 
-          // Assign ranks based on retrieval order (0-indexed)
-          vectorResults.forEach((result, index) => {
-            const id = result.chunk.id;
-            const rank = index; // 0-indexed rank
-            const weight = semanticWeight * variant.weight;
-            const existing = semanticRanks.get(id);
-
-            if (existing) {
-              existing.ranks.push({ rank, weight });
-            } else {
-              semanticRanks.set(id, {
-                chunk: result.chunk,
-                ranks: [{ rank, weight }]
-              });
-            }
-          });
+          creditVariantRanks(
+            semanticRanks,
+            semanticRepresentatives,
+            vectorResults,
+            () => semanticWeight * variant.weight
+          );
         }
       } catch (error) {
         if (error instanceof IndexCorruptedError) {
@@ -1739,6 +1760,7 @@ export class CodebaseSearcher {
 
     if (useKeywordSearch && this.fuseIndex) {
       try {
+        const keywordRepresentatives = new Map<string, string>();
         for (const variant of queryVariants) {
           const keywordResults = await this.keywordSearch(
             variant.query,
@@ -1751,23 +1773,15 @@ export class CodebaseSearcher {
           // rank semantics and confidence calibration.
           const weightLexicalEvidence = this.lexicalQueryTerms(variant.query).size >= 2;
 
-          // Assign ranks based on retrieval order (0-indexed)
-          keywordResults.forEach((result, index) => {
-            const id = result.chunk.id;
-            const rank = index; // 0-indexed rank
-            const weight =
-              keywordWeight * variant.weight * (weightLexicalEvidence ? result.score : 1);
-            const existing = keywordRanks.get(id);
-
-            if (existing) {
-              existing.ranks.push({ rank, weight });
-            } else {
-              keywordRanks.set(id, {
-                chunk: result.chunk,
-                ranks: [{ rank, weight }]
-              });
-            }
-          });
+          creditVariantRanks(
+            keywordRanks,
+            keywordRepresentatives,
+            keywordResults,
+            (index) =>
+              keywordWeight *
+              variant.weight *
+              (weightLexicalEvidence ? keywordResults[index].score : 1)
+          );
         }
       } catch (error) {
         if (error instanceof IndexCorruptedError) {

@@ -270,6 +270,67 @@ describe('CodebaseSearcher retrieval strategy', () => {
     }
   });
 
+  it.each([
+    ['only through another chunk', ['alpha-bottom', 'gamma']],
+    ['through another chunk, then the same chunk again', ['alpha-bottom', 'alpha-top', 'gamma']]
+  ])(
+    'credits a query variant once per file when it reaches the file %s',
+    async (_case, expansionIds) => {
+      const lineChunk = (id: string, filePath: string, line: number, content: string) => ({
+        ...createChunk(id, filePath, content),
+        startLine: line,
+        endLine: line
+      });
+      const alphaTop = lineChunk('alpha-top', 'src/alpha.ts', 1, 'export function alphaTop() {}');
+      const alphaBottom = lineChunk(
+        'alpha-bottom',
+        'src/alpha.ts',
+        3,
+        'export function alphaEnd() {}'
+      );
+      const beta = lineChunk('beta', 'src/beta.ts', 1, 'export const beta = {};');
+      const gamma = lineChunk('gamma', 'src/gamma.ts', 1, 'export const gamma = 1;');
+      const { searcher, harness, cleanup } = await createSourceBackedSearcher([
+        alphaTop,
+        alphaBottom,
+        beta,
+        gamma
+      ]);
+      const query = 'token refresh';
+      const byId = new Map([alphaTop, alphaBottom, beta, gamma].map((chunk) => [chunk.id, chunk]));
+      harness.fuseIndex = {};
+      // The primary query ranks beta above alpha. The expansion variant reaches
+      // alpha first through its other chunk.
+      const keywordSearch = vi.fn(async (variant: string) =>
+        (variant === query ? [beta, alphaTop] : expansionIds.map((id) => byId.get(id)!)).map(
+          (chunk) => ({ chunk, score: 1 })
+        )
+      );
+      harness.keywordSearch = keywordSearch;
+      try {
+        const results = await searcher.search(query, 3, undefined, {
+          useSemanticSearch: false,
+          enableQueryExpansion: true,
+          enableLowConfidenceRescue: false,
+          enableReranker: false
+        });
+        expect(keywordSearch).toHaveBeenCalledTimes(2);
+        expect(results.map((result) => path.basename(result.filePath))).toEqual([
+          'alpha.ts',
+          'beta.ts',
+          'gamma.ts'
+        ]);
+        // The file keeps the chunk the primary query found.
+        expect(results[0].startLine).toBe(1);
+        // Primary rank 1 plus one expansion credit at rank 0 (weight 0.35), and
+        // no second credit for the same variant's later mention of the file.
+        expect(results[0].score / results[1].score).toBeCloseTo(60 / 61 + 0.35, 6);
+      } finally {
+        await cleanup();
+      }
+    }
+  );
+
   it('runs low-confidence rescue and can replace poor primary ranking', async () => {
     const specChunk = createChunk(
       'spec',

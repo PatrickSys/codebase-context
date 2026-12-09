@@ -271,12 +271,14 @@ export async function handleCliCommand(rawArgv: string[]): Promise<void> {
 
   const command: CliCommand = rawCommand;
 
+  // memory expands inline values itself; init parses --client=/--root= directly, so a
+  // root spelled `--root=--name` must reach it unsplit.
   if (command === 'memory') {
-    return handleMemoryCli(argv.slice(1));
+    return handleMemoryCli(rawArgv.slice(1));
   }
 
   if (command === 'init') {
-    return handleInitCli(argv.slice(1));
+    return handleInitCli(rawArgv.slice(1));
   }
 
   if (command === 'map') {

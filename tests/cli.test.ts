@@ -81,6 +81,26 @@ describe('CLI', () => {
     }
   });
 
+  it('init keeps a --root= value that itself starts with --', async () => {
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-init-dashed-'));
+    const root = path.join(parent, '--checkout');
+    await fs.mkdir(root);
+    const previousCwd = process.cwd();
+    const previousExitCode = process.exitCode;
+    try {
+      process.chdir(parent);
+      process.exitCode = undefined;
+      await handleCliCommand(['init', '--client=codex', '--yes', '--root=--checkout']);
+      expect(await fs.readFile(path.join(root, '.codex', 'config.toml'), 'utf8')).toContain(
+        '[mcp_servers.codebase-context]'
+      );
+    } finally {
+      process.chdir(previousCwd);
+      process.exitCode = previousExitCode;
+      await fs.rm(parent, { recursive: true, force: true });
+    }
+  });
+
   it('search errors when --query has no value', async () => {
     await expect(handleCliCommand(['search', '--query', '--json'])).rejects.toThrow(
       /process\.exit:1/

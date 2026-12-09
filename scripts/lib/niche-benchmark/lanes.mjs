@@ -105,9 +105,11 @@ export function ensureRepoCheckout(repo, projectRoot) {
   if (fetch.status !== 0) {
     throw new Error(`git fetch failed for ${repo.id}: ${fetch.stderr || fetch.error}`);
   }
+  // A fresh clone is blobless and was not checked out, so this first checkout downloads
+  // every blob of the pinned tree; give it the same budget as the clone.
   const checkoutRun = runCommand('git', ['checkout', '--force', repo.repositoryRef], {
     cwd: checkout,
-    timeoutMs: 120_000
+    timeoutMs: 600_000
   });
   if (checkoutRun.status !== 0) {
     throw new Error(`git checkout failed for ${repo.id}: ${checkoutRun.stderr || checkoutRun.error}`);

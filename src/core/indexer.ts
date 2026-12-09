@@ -845,15 +845,18 @@ export class CodebaseIndexer {
               for (const pattern of result.metadata.detectedPatterns as Array<{
                 category: string;
                 name: string;
+                definition?: boolean;
               }>) {
                 // Try to extract a relevant snippet for the pattern
                 const snippetPattern =
-                  analyzer?.getSnippetPattern?.(pattern.category, pattern.name) ?? null;
+                  analyzer?.getSnippetPattern?.(pattern.category, pattern.name, {
+                    definition: pattern.definition === true
+                  }) ?? null;
                 const snippet = snippetPattern ? extractSnippet(snippetPattern) : undefined;
                 patternDetector.track(
                   pattern.category,
                   pattern.name,
-                  { file: normalizedRelPath, snippet },
+                  { file: normalizedRelPath, snippet, definition: pattern.definition === true },
                   fileDate
                 );
               }

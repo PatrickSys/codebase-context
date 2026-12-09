@@ -27,6 +27,8 @@ import { type IndexMeta, readIndexMeta, validateIndexArtifacts } from './index-m
 import { hashFileContent, readReferenceManifest, type FileManifest } from './manifest.js';
 import { isPathWithin } from '../utils/project-discovery.js';
 import { isSourceBodyWithinInterval } from '../utils/source-interval.js';
+import { detectLanguage } from '../utils/language-detection.js';
+import { findLexicalIdentifierOccurrences, maskComments } from '../utils/tree-sitter.js';
 import {
   InternalSourceResolver,
   loadTsconfigCompilerOptions
@@ -90,6 +92,7 @@ type CheckedSources = Map<string, string[] | null>;
 
 interface SourceValidationContext {
   sources: CheckedSources;
+  maskedSources?: Map<string, string[] | null>;
   realRootPath?: Promise<string>;
   candidateBudgetExhausted?: true;
   candidateRetrievalFailed?: true;
@@ -237,6 +240,7 @@ export class CodebaseSearcher {
 
   private importCentrality: Map<string, number> | null = null;
   private indexedImports = new Map<string, Map<string, string[]>>();
+  private rescueDeclaredNames: Set<string> | undefined;
 
   constructor(rootPath: string) {
     this.rootPath = rootPath;
@@ -265,6 +269,7 @@ export class CodebaseSearcher {
           this.patternIntelligence = null;
           this.importCentrality = null;
           this.indexedImports.clear();
+          this.rescueDeclaredNames = undefined;
         }
         if (
           this.initialized &&
@@ -790,6 +795,23 @@ export class CodebaseSearcher {
       .flatMap((name) => name.split('+'));
   }
 
+  private indexedSymbolNames(chunk: CodeChunk): string[] {
+    return [...this.indexedDeclarationNames(chunk), ...(chunk.exports ?? [])];
+  }
+
+  private lexicalRescueDeclaredNames(): Set<string> {
+    if (this.rescueDeclaredNames) return this.rescueDeclaredNames;
+
+    const names = new Set<string>();
+    for (const chunk of this.chunks) {
+      for (const name of this.indexedSymbolNames(chunk)) {
+        if (typeof name === 'string') names.add(name.toLowerCase());
+      }
+    }
+    this.rescueDeclaredNames = names;
+    return names;
+  }
+
   private hasExactQueryDeclaration(chunk: Pick<CodeChunk, 'metadata'>, query: string): boolean {
     const identifiers = new Set(
       (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(query.trim())
@@ -835,11 +857,53 @@ export class CodebaseSearcher {
 
     const queryTerms = this.lexicalQueryTerms(query);
     const terms = [...queryTerms.keys()];
-    if (terms.length < 2) return [];
+    const symbolAnchors = new Set(
+      (query.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [])
+        .filter(
+          (term) =>
+            term.length >= 8 &&
+            (/[a-z][A-Z]/.test(term) || (term.includes('_') && term.replace(/_/g, '').length >= 4))
+        )
+        .map((term) => term.toLowerCase())
+    );
+    if (terms.length + symbolAnchors.size < 2) return [];
 
-    const symbolAnchors = (query.match(/[a-zA-Z_][a-zA-Z0-9_]*/g) ?? [])
-      .filter((term) => /[a-z][A-Z]/.test(term) && term.length >= 8)
-      .map((term) => term.toLowerCase());
+    // Declarations still require an indexed edge for corroboration. A name with
+    // no declaration can instead count as a literal clue in the file that uses it.
+    const literalAnchors = [...symbolAnchors].filter(
+      (anchor) => !this.lexicalRescueDeclaredNames().has(anchor)
+    );
+    const possibleClues = terms.length + literalAnchors.length;
+    if (possibleClues < 2) return [];
+
+    const hasLiteral = (text: string, anchor: string): boolean =>
+      findLexicalIdentifierOccurrences(text, anchor).length > 0;
+
+    const maskedSources = (validation.maskedSources ??= new Map());
+    const verifyBodyIdentifiers = (
+      item: CodeChunk,
+      identifiers: string[]
+    ): string[] | undefined => {
+      if (identifiers.length === 0) return identifiers;
+      const key = path.resolve(this.rootPath, item.filePath);
+      const masked = maskedSources.get(key);
+      if (masked === undefined) return undefined;
+      const lines = checkedSources.get(key);
+      if (!masked || !lines) return [];
+
+      const interval = lines.slice(item.startLine - 1, item.endLine).join('\n');
+      const maskedInterval = masked.slice(item.startLine - 1, item.endLine).join('\n');
+      let offset = interval.indexOf(item.content);
+      if (offset === -1) return [];
+      // A partial-line body can occur more than once in its verified interval.
+      // Count only evidence that survives masking at every possible position.
+      while (offset !== -1 && identifiers.length > 0) {
+        const body = maskedInterval.slice(offset, offset + item.content.length).toLowerCase();
+        identifiers = identifiers.filter((anchor) => hasLiteral(body, anchor));
+        offset = interval.indexOf(item.content, offset + 1);
+      }
+      return identifiers;
+    };
 
     const candidateLimit = Math.min(MAX_CANDIDATE_WORK, Math.max(256, limit * 80));
     const budget = sourceBudget ?? { limit: candidateLimit, inspected: new Set<string>() };
@@ -848,9 +912,12 @@ export class CodebaseSearcher {
     // "polic", and archive/archiving share "archiv". These fragments only nominate;
     // the unchanged exact lexical evidence below still decides admission.
     const fragments = [...new Set(aliases.map((alias) => alias.replace(/[ey]$/, '')))];
-    const lookupTerms = fragments.filter(
-      (fragment) => !fragments.some((other) => other !== fragment && fragment.includes(other))
-    );
+    const lookupTerms = [
+      ...fragments.filter(
+        (fragment) => !fragments.some((other) => other !== fragment && fragment.includes(other))
+      ),
+      ...symbolAnchors
+    ];
     // Keep original chunk ordinals, including ties, and nominate across every
     // exact evidence zone. Filters apply before the bounded evidence window.
     const rawCandidates =
@@ -860,15 +927,11 @@ export class CodebaseSearcher {
         const fields = [
           item.content,
           path.basename(item.relativePath),
-          ...this.indexedDeclarationNames(item),
-          ...(item.exports ?? [])
+          ...this.indexedSymbolNames(item)
         ];
         const matches = fields.some((field) => {
           const text = field.toLowerCase();
-          return (
-            lookupTerms.some((term) => text.includes(term)) ||
-            symbolAnchors.some((anchor) => text.includes(anchor))
-          );
+          return lookupTerms.some((term) => text.includes(term));
         });
         return matches ? [{ item, refIndex, score: 0 }] : [];
       });
@@ -881,32 +944,91 @@ export class CodebaseSearcher {
     // hide relevant implementations behind hundreds of one-clue mentions.
     // Substrings only nominate; exact lexical and current-source checks below
     // still govern admission and confidence.
-    const candidates = availableCandidates
-      .map((result) => {
-        const text = [
-          result.item.content,
-          path.basename(result.item.relativePath),
-          ...this.indexedDeclarationNames(result.item),
-          ...(result.item.exports ?? [])
-        ]
-          .join(' ')
-          .toLowerCase();
-        const clues = [...queryTerms.values()].filter((aliases) =>
-          aliases.some((alias) => text.includes(alias))
-        ).length;
-        return { result, clues };
-      })
-      .sort((a, b) => b.clues - a.clues || a.result.refIndex - b.result.refIndex)
-      .slice(0, candidateLimit)
-      .map(({ result }) => result);
+    const scoredCandidates = availableCandidates.map((result) => {
+      const { item } = result;
+      const filename = path.basename(item.relativePath).toLowerCase();
+      const body = item.content.toLowerCase();
+      const symbols = this.indexedSymbolNames(item);
+      const text = [body, filename, ...symbols].join(' ').toLowerCase();
+      const filenameIdentifiers = literalAnchors.filter((anchor) => hasLiteral(filename, anchor));
+      const potentialIdentifiers = literalAnchors.filter(
+        (anchor) => !filenameIdentifiers.includes(anchor) && hasLiteral(body, anchor)
+      );
+      const bodyIdentifiers =
+        verifyBodyIdentifiers(item, potentialIdentifiers) ?? potentialIdentifiers;
+      // Admission normalizes words ("retryPolicies" -> "policy"), which a raw
+      // substring misses. Count those clues too, from the case-preserving text,
+      // so the plausible tier below covers every file admission could accept.
+      let lexemes: Set<string> | undefined;
+      const hasClue = (alias: string): boolean =>
+        text.includes(alias) ||
+        (lexemes ??= this.lexicalEvidence(
+          [item.content, path.basename(item.relativePath), ...symbols].join(' ')
+        )).has(alias);
+      const clueKeys = [
+        ...[...queryTerms].filter(([, aliases]) => aliases.some(hasClue)).map(([term]) => term),
+        ...filenameIdentifiers,
+        ...bodyIdentifiers
+      ];
+      const exactAnchor = symbols.some((name) => symbolAnchors.has(name.toLowerCase()));
+      const fileKey = this.indexedFileKey(item.filePath);
+      return { result, filenameIdentifiers, bodyIdentifiers, clueKeys, exactAnchor, fileKey };
+    });
+    // Admission needs two distinct clues in one file, or an exact anchor with
+    // graph corroboration. Each file costs one source inspection, so spend the
+    // window on files that could still qualify before isolated mentions that no
+    // amount of repetition across files can admit.
+    const fileClues = new Map<string, Set<string>>();
+    for (const { fileKey, clueKeys } of scoredCandidates) {
+      const clues = fileClues.get(fileKey) ?? new Set<string>();
+      for (const clue of clueKeys) clues.add(clue);
+      fileClues.set(fileKey, clues);
+    }
+    const candidates = scoredCandidates
+      .map((entry) => ({
+        ...entry,
+        plausible: entry.exactAnchor || fileClues.get(entry.fileKey)!.size >= 2 ? 1 : 0
+      }))
+      .sort(
+        (a, b) =>
+          b.plausible - a.plausible ||
+          b.clueKeys.length - a.clueKeys.length ||
+          a.result.refIndex - b.result.refIndex
+      )
+      .slice(0, candidateLimit);
     const unavailableBefore = [...checkedSources.values()].filter(
       (source) => source === null
     ).length;
 
+    const bodyCandidates = candidates.filter(({ bodyIdentifiers }) => bodyIdentifiers.length > 0);
+    await this.validateCandidateSources(
+      bodyCandidates.map(({ result }) => result.item),
+      validation,
+      budget
+    );
+    // Carry comment state across chunks using one mask per validated file snapshot.
+    for (const {
+      result: { item }
+    } of bodyCandidates) {
+      const key = path.resolve(this.rootPath, item.filePath);
+      const lines = checkedSources.get(key);
+      if (!lines || maskedSources.has(key)) continue;
+      const masked = await maskComments(lines.join('\n'), detectLanguage(item.relativePath));
+      maskedSources.set(key, masked?.split('\n') ?? null);
+    }
+    let literalEvidenceChanged = false;
+    const verifiedCandidates = candidates.map(
+      ({ result, filenameIdentifiers, bodyIdentifiers }) => {
+        const verified = verifyBodyIdentifiers(result.item, bodyIdentifiers);
+        if (verified && verified.length < bodyIdentifiers.length) literalEvidenceChanged = true;
+        return { result, identifiers: [...filenameIdentifiers, ...(verified ?? [])] };
+      }
+    );
+
     const queryAliases = new Map(
       terms.map((term) => [term, new Set(queryTerms.get(term)!)] as const)
     );
-    const evidence = candidates.map((result) => {
+    const evidence = verifiedCandidates.map(({ result, identifiers }) => {
       const { item } = result;
       const bodyWords = this.lexicalWords(item.content);
       const bodyLexemes = new Set<string>();
@@ -936,18 +1058,15 @@ export class CodebaseSearcher {
         Math.sqrt(Math.max(1, bodyWords.length));
       // Export names remain useful lexical/graph clues, but can be re-exports;
       // exact definition priority below requires own declaration metadata.
-      const indexedSymbols = [...this.indexedDeclarationNames(item), ...(item.exports ?? [])];
-      const exactAnchor = symbolAnchors.some((symbol) =>
-        indexedSymbols.some(
-          (indexedSymbol) =>
-            typeof indexedSymbol === 'string' && indexedSymbol.toLowerCase() === symbol
-        )
+      const indexedSymbols = this.indexedSymbolNames(item);
+      const exactAnchor = indexedSymbols.some(
+        (name) => typeof name === 'string' && symbolAnchors.has(name.toLowerCase())
       );
       const declarationLexemes = this.lexicalEvidence(indexedSymbols.filter(Boolean).join(' '));
       const declarationMatching = new Set(
         terms.filter((term) => queryTerms.get(term)!.some((alias) => declarationLexemes.has(alias)))
       );
-      return { result, matching, declarationMatching, exactAnchor, density };
+      return { result, matching, identifiers, declarationMatching, exactAnchor, density };
     });
 
     const supportedCompanions = new Map(
@@ -1022,10 +1141,11 @@ export class CodebaseSearcher {
     }
 
     const fileEvidence = new Map<string, Set<string>>();
-    for (const { result, matching } of evidence) {
+    for (const { result, matching, identifiers } of evidence) {
       const key = this.indexedFileKey(result.item.filePath);
       const termsForFile = fileEvidence.get(key) ?? new Set<string>();
       for (const term of matching) termsForFile.add(term);
+      for (const identifier of identifiers) termsForFile.add(identifier);
       fileEvidence.set(key, termsForFile);
     }
 
@@ -1043,6 +1163,7 @@ export class CodebaseSearcher {
         const score = (entry: typeof a, key: string) =>
           ((fileEvidence.get(key)?.size ?? 0) + entry.declarationMatching.size) * 8 +
           entry.matching.size * 3 +
+          entry.identifiers.length * 8 +
           (entry.exactAnchor ? 8 : 0) -
           (this.isTestFile(entry.result.item.filePath) ? 2 : 0) -
           (entry.result.score ?? 0);
@@ -1056,16 +1177,17 @@ export class CodebaseSearcher {
         seenFiles.add(key);
         return true;
       })
-      .map(({ result, declarationMatching }) => ({
+      .map(({ result, declarationMatching, identifiers }) => ({
         ...result,
         // Equal document zones: distinct source clues nominate the file;
-        // indexed declaration clues distinguish its own work from mentions in
-        // imports or configuration. This remains bounded to [0, 1].
+        // declaration and literal clues in the selected chunk distinguish where
+        // the named evidence appears. This remains bounded to [0, 1].
         score:
           1 -
           ((fileEvidence.get(this.indexedFileKey(result.item.filePath))?.size ?? 0) +
-            declarationMatching.size) /
-            (terms.length * 2)
+            declarationMatching.size +
+            identifiers.length) /
+            (possibleClues * 2)
       }));
     const current = await this.selectCurrentCandidates(
       nominated,
@@ -1079,11 +1201,12 @@ export class CodebaseSearcher {
     ).length;
     if (
       current.length < limit &&
-      unavailableAfter > unavailableBefore &&
-      candidates.length === candidateLimit
+      candidates.length === candidateLimit &&
+      (unavailableAfter > unavailableBefore ||
+        (literalEvidenceChanged && budget.inspected.size < budget.limit))
     ) {
-      // Refill the same bounded evidence window after excluding every chunk of
-      // a rejected source. Fresh-prefix queries retain the original single pass.
+      // Refill from the same raw nominations after using verified evidence to
+      // remove stale files and discount comment-only matches.
       return this.rescueKeywordMatches(query, limit, filters, validation, budget, rawCandidates);
     }
     return current;

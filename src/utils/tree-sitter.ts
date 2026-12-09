@@ -526,6 +526,185 @@ export interface IdentifierOccurrence {
   nodeType: string;
 }
 
+interface CommentDelimiters {
+  line?: readonly string[];
+  /** Openers that look like a line comment but are code, such as PHP 8 `#[` attributes. */
+  notLine?: readonly string[];
+  block?: readonly (readonly [string, string])[];
+  /**
+   * Where a quote opens a string. Unset, every quote does. `prose` also has text outside
+   * strings, so an apostrophe after a letter or digit (`don't`) does not open one. `yaml` opens
+   * only where a scalar can start. `none` is markup, whose text has no string syntax.
+   */
+  quotes?: 'prose' | 'yaml' | 'none';
+}
+
+const slashBlock = [['/*', '*/']] as const;
+const markupBlock = [['<!--', '-->']] as const;
+const hashLine = { line: ['#'] };
+const slashComments = { line: ['//'], block: slashBlock };
+const markupComments: CommentDelimiters = { block: markupBlock, quotes: 'none' };
+const embeddedComments: CommentDelimiters = {
+  line: ['//'],
+  block: [...markupBlock, ...slashBlock],
+  quotes: 'prose'
+};
+const fallbackCommentDelimiters = new Map<string, CommentDelimiters>([
+  ['css', { block: slashBlock }],
+  ['scss', slashComments],
+  ['sass', slashComments],
+  ['less', slashComments],
+  ['jsonc', slashComments],
+  ['scala', slashComments],
+  ['swift', slashComments],
+  ['php', { line: ['//', '#'], notLine: ['#['], block: slashBlock, quotes: 'prose' }],
+  ['powershell', { line: ['#'], block: [['<#', '#>']] }],
+  ['sql', { line: ['--'], block: slashBlock }],
+  ['shellscript', hashLine],
+  ['ruby', hashLine],
+  ['yaml', { line: ['#'], quotes: 'yaml' }],
+  ['toml', hashLine],
+  ['graphql', hashLine],
+  ['html', markupComments],
+  ['xml', markupComments],
+  ['markdown', markupComments],
+  ['mdx', embeddedComments],
+  ['vue', embeddedComments],
+  ['svelte', embeddedComments]
+]);
+
+/** Mask comments without moving source offsets. Null indicates unavailable syntax evidence. */
+export async function maskComments(source: string, language: string): Promise<string | null> {
+  const grammar = language === 'javascriptreact' ? 'javascript' : language;
+  if (supportsTreeSitter(grammar)) {
+    if (!/\/\/|\/\*|<!--|#/.test(source)) return source;
+    if (Buffer.byteLength(source, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES) return null;
+    return maskParsedComments(source, grammar);
+  }
+
+  const delimiters = fallbackCommentDelimiters.get(language);
+  return delimiters ? maskDelimitedComments(source, delimiters) : source;
+}
+
+async function maskParsedComments(source: string, language: string): Promise<string | null> {
+  let parser: Parser | undefined;
+  try {
+    parser = await getParserForLanguage(language);
+    setParseTimeout(parser);
+    const tree = parser.parse(source);
+    if (!tree) {
+      evictParser(language, parser);
+      return null;
+    }
+
+    try {
+      const root = tree.rootNode;
+      const comments = root.descendantsOfType([
+        'comment',
+        'line_comment',
+        'block_comment',
+        'multiline_comment',
+        'html_comment',
+        'hash_bang_line',
+        'shebang',
+        'shebang_line'
+      ]);
+      if (comments.length === 0 && !root.hasError) return source;
+
+      const chars = source.split('');
+      const blank = (start: number, end: number) => {
+        for (let index = start; index < end; index += 1) {
+          if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
+        }
+      };
+      for (const comment of comments) {
+        if (comment) blank(comment.startIndex, comment.endIndex);
+      }
+      // An unterminated C-style block comment can appear as an error node.
+      if (root.hasError && language !== 'python') {
+        const unterminated = root
+          .descendantsOfType('ERROR')
+          .find(
+            (node) =>
+              node &&
+              source.startsWith('/*', node.startIndex) &&
+              source.indexOf('*/', node.startIndex + 2) === -1
+          );
+        if (unterminated) blank(unterminated.startIndex, chars.length);
+      }
+      return chars.join('');
+    } finally {
+      tree.delete();
+    }
+  } catch {
+    evictParser(language, parser);
+    return null;
+  }
+}
+
+function maskDelimitedComments(source: string, delimiters: CommentDelimiters): string {
+  const chars = source.split('');
+  let quote: string | undefined;
+  let escaped = false;
+
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index];
+
+    if (quote) {
+      if (escaped) escaped = false;
+      // A YAML single-quoted scalar has no backslash escapes.
+      else if (char === '\\' && !(delimiters.quotes === 'yaml' && quote === "'")) escaped = true;
+      else if (char === quote) quote = undefined;
+      continue;
+    }
+
+    if (opensString(source, index, delimiters.quotes)) {
+      quote = char;
+      continue;
+    }
+
+    const block = delimiters.block?.find(([opening]) => source.startsWith(opening, index));
+    if (block) {
+      const [opening, closing] = block;
+      const end = source.indexOf(closing, index + opening.length);
+      const stop = end < 0 ? chars.length : end + closing.length;
+      for (; index < stop; index += 1) {
+        if (chars[index] !== '\n' && chars[index] !== '\r') chars[index] = ' ';
+      }
+      index -= 1;
+    } else if (
+      delimiters.line?.some((opening) => source.startsWith(opening, index)) &&
+      !delimiters.notLine?.some((opening) => source.startsWith(opening, index))
+    ) {
+      while (index < chars.length && chars[index] !== '\n' && chars[index] !== '\r') {
+        chars[index] = ' ';
+        index += 1;
+      }
+      index -= 1;
+    }
+  }
+
+  return chars.join('');
+}
+
+function opensString(source: string, index: number, quotes: CommentDelimiters['quotes']): boolean {
+  const char = source[index];
+  if (char !== '"' && char !== "'" && char !== '`') return false;
+  if (quotes === 'none') return false;
+  if (quotes === 'prose') return char !== "'" || !/[\p{L}\p{N}]/u.test(source[index - 1] ?? '');
+  if (quotes !== 'yaml') return true;
+  if (char === '`') return false;
+  // A YAML scalar starts a line or follows `:`, `[`, `{`, `,` or a standalone `-` or `?`.
+  let previous = index - 1;
+  while (source[previous] === ' ' || source[previous] === '\t') previous -= 1;
+  const indicator = source[previous];
+  if (indicator === undefined || indicator === '\n' || indicator === '\r') return true;
+  if (':[{,'.includes(indicator)) return true;
+  if (indicator !== '-' && indicator !== '?') return false;
+  const before = source[previous - 1];
+  return before === undefined || /\s/.test(before);
+}
+
 const LEXICAL_IDENTIFIER_CONTINUE = /(?:\p{ID_Continue}|[$]|\u200c|\u200d)/u;
 const ASCII_IDENTIFIER_CONTINUE = /[A-Za-z0-9_$]/;
 const ASCII_IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;

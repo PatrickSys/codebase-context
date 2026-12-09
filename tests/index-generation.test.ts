@@ -9,6 +9,7 @@ import {
   IndexCapacityError,
   resolveIndexArtifact,
   withIndexSnapshot,
+  withIndexWriter,
   MAX_INDEX_GENERATIONS
 } from '../src/core/index-generation.js';
 import { withAvailableIndexSnapshot } from '../src/core/index-generation.js';
@@ -65,6 +66,32 @@ async function legacyFixture() {
 }
 
 describe('index generation fault boundaries', () => {
+  it.runIf(process.platform === 'win32')(
+    'ignores a writer ticket deleted during path resolution',
+    async () => {
+      root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-generation-'));
+      const realRoot = await fs.realpath(root);
+      const writers = path.join(realRoot, '.codebase-context', '.writers');
+      const ticket = path.join(writers, 'retiring.json');
+      await fs.mkdir(writers, { recursive: true });
+      await fs.writeFile(ticket, JSON.stringify({ pid: process.pid, choosing: false, ticket: 1 }));
+
+      const realpath = fs.realpath.bind(fs);
+      let removed = false;
+      vi.spyOn(fs, 'realpath').mockImplementation(async (...args) => {
+        if (String(args[0]) === ticket && !removed) {
+          await fs.rm(ticket);
+          removed = true;
+          return path.join(path.parse(realRoot).root, '$Extend', '$Deleted', 'retiring');
+        }
+        return realpath(...args);
+      });
+
+      await expect(withIndexWriter(root, async () => 'acquired')).resolves.toBe('acquired');
+      expect(removed).toBe(true);
+    }
+  );
+
   it('rejects a linked vector marker even when its external build identity matches', async () => {
     const meta = await fixture();
     const vector = await resolveIndexArtifact(root, 'index');

@@ -1,5 +1,5 @@
 import { resolveIndexArtifact } from '../src/core/index-generation.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
@@ -7,7 +7,8 @@ import { CodebaseIndexer } from '../src/core/indexer.js';
 import { analyzerRegistry } from '../src/core/analyzer-registry.js';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
 import {
-  CODEBASE_CONTEXT_DIRNAME,
+  HEALTH_FILENAME,
+  INDEXING_STATS_FILENAME,
   KEYWORD_INDEX_FILENAME
 } from '../src/constants/codebase-context.js';
 
@@ -21,6 +22,8 @@ describe('Indexer large file skip regression', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.restoreAllMocks();
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
@@ -82,5 +85,52 @@ describe('Indexer large file skip regression', () => {
     };
 
     expect(indexRaw.chunks).toHaveLength(2);
+  });
+
+  it('enforces the searchable chunk cap while preserving health and stats for the full scan', async () => {
+    await Promise.all(
+      ['one.ts', 'two.ts', 'three.ts'].map((fileName, index) =>
+        fs.writeFile(
+          path.join(tempDir, fileName),
+          `export function value${index}() {\n  return 'value-${index}';\n}\n`
+        )
+      )
+    );
+
+    const indexer = new CodebaseIndexer({
+      rootPath: tempDir,
+      config: {
+        skipEmbedding: true,
+        parsing: { maxChunks: 2 }
+      }
+    });
+
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stats = await indexer.index();
+    const healthPath = await resolveIndexArtifact(tempDir, HEALTH_FILENAME);
+    const statsPath = await resolveIndexArtifact(tempDir, INDEXING_STATS_FILENAME);
+    const health = JSON.parse(await fs.readFile(healthPath, 'utf-8')) as {
+      summary: { files: number };
+    };
+    const persistedStats = JSON.parse(await fs.readFile(statsPath, 'utf-8')) as {
+      totalFiles: number;
+      indexedFiles: number;
+      totalChunks: number;
+    };
+
+    expect(stats.totalFiles).toBe(3);
+    expect(stats.indexedFiles).toBe(3);
+    expect(stats.totalChunks).toBeGreaterThan(2);
+    expect(health.summary.files).toBe(3);
+    expect(stats.searchableChunks).toBe(2);
+    expect(stats.chunkLimitApplied).toBe(true);
+    expect(persistedStats).toMatchObject({
+      totalFiles: 3,
+      indexedFiles: 3,
+      totalChunks: stats.totalChunks
+    });
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringContaining(`${stats.totalChunks - 2} chunks omitted from text search.`)
+    );
   });
 });

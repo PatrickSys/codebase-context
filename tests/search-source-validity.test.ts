@@ -131,6 +131,55 @@ describe('search source-path validity', () => {
     await fs.rm(tempRoot, { recursive: true, force: true });
   });
 
+  it.each([
+    { extension: 'ts', symbolCount: 40 },
+    { extension: 'py', symbolCount: 40 },
+    { extension: 'ts', symbolCount: 760, candidateFloor: 1000 }
+  ])(
+    'keeps another matching file behind a long $extension source with $symbolCount symbols',
+    async ({ extension, symbolCount, candidateFloor }) => {
+      const rootPath = path.join(tempRoot, extension);
+      const crowdedPath = `src/archive.${extension}`;
+      const otherPath = `src/storage.${extension}`;
+      const crowdedSource = Array.from({ length: symbolCount }, (_, i) =>
+        extension === 'ts'
+          ? `export function archivePart${i}(value: number) {\n${Array.from(
+              { length: 12 },
+              (_, j) => `  value += ${i + j};`
+            ).join('\n')}\n  return value;\n}`
+          : `def archive_part_${i}(value):\n${Array.from(
+              { length: 12 },
+              (_, j) => `    value += ${i + j}`
+            ).join('\n')}\n    return value\n`
+      ).join('\n\n');
+      await createSourceFile(rootPath, crowdedPath, crowdedSource);
+      await createSourceFile(
+        rootPath,
+        otherPath,
+        extension === 'ts'
+          ? 'export function saveEntry() { return "archive entry"; }\n'
+          : 'def save_entry():\n    return "archive entry"\n'
+      );
+      await indexProject(rootPath);
+      const searcher = new CodebaseSearcher(rootPath);
+      const options = { ...KEYWORD_ONLY_OPTIONS, candidateFloor };
+      const results = await searcher.search('archive', 2, undefined, options);
+      expect(results.map((result) => path.relative(rootPath, result.filePath))).toEqual([
+        path.normalize(crowdedPath),
+        path.normalize(otherPath)
+      ]);
+
+      // File diversity must retain the same best chunk and source validation.
+      const best = await searcher.search('archive', 1, undefined, options);
+      expect(results[0].startLine).toBe(best[0].startLine);
+      await fs.unlink(path.join(rootPath, crowdedPath));
+      const current = await searcher.search('archive', 2, undefined, options);
+      expect(current.map((result) => path.relative(rootPath, result.filePath))).toEqual([
+        path.normalize(otherPath)
+      ]);
+    }
+  );
+
   it.each(['changed', 'deleted', 'unreadable'] as const)(
     'keeps a fresh lower nominee when the top source is %s without rebuilding',
     async (drift) => {

@@ -100,7 +100,7 @@ describe('persisted embedding mode', () => {
     await expect(resolveSkipEmbedding(rootPath, false)).resolves.toBe(false);
   });
 
-  it.each([1, 2, 3])(
+  it.each([1, 2, 3, 5])(
     'preserves a format-%i recorded semantic or model-free mode when no choice is supplied',
     async (formatVersion) => {
       rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-mode-existing-'));
@@ -303,7 +303,7 @@ describe('persisted embedding mode', () => {
     }
   }, 60000);
 
-  it.each([1, 2, 3])(
+  it.each([1, 2, 3, 5])(
     'rebuilds an otherwise consistent format-%i index on an unchanged incremental pass',
     async (formatVersion) => {
       rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-format-recovery-'));
@@ -326,7 +326,7 @@ describe('persisted embedding mode', () => {
     60000
   );
 
-  it.each([1, 2, 3])(
+  it.each([1, 2, 3, 5])(
     'preserves a format-%i successful index when semantic migration opt-in cannot initialize',
     async (formatVersion) => {
       rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-format-atomic-'));

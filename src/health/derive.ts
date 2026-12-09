@@ -5,7 +5,7 @@ interface DeriveCodebaseHealthParams {
   buildId: string;
   formatVersion: number;
   generatedAt: string;
-  chunks: CodeChunk[];
+  complexityByFile: ReadonlyMap<string, number>;
   graph: InternalFileGraph;
 }
 
@@ -23,7 +23,23 @@ function normalizePathLike(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-function collectFileMetrics(chunks: CodeChunk[], graph: InternalFileGraph): FileMetricsMap {
+export function maxChunkComplexity(chunks: readonly CodeChunk[]): number {
+  let max = 0;
+  for (const { metadata } of chunks) {
+    const complexity = metadata?.cyclomaticComplexity;
+    const fallback = metadata?.complexity;
+    max = Math.max(
+      max,
+      typeof complexity === 'number' ? complexity : typeof fallback === 'number' ? fallback : 0
+    );
+  }
+  return max;
+}
+
+function collectFileMetrics(
+  complexityByFile: ReadonlyMap<string, number>,
+  graph: InternalFileGraph
+): FileMetricsMap {
   const metrics = new Map<string, FileMetrics>();
   const graphJson = graph.toJSON();
   const reverseImports = new Map<string, Set<string>>();
@@ -58,24 +74,15 @@ function collectFileMetrics(chunks: CodeChunk[], graph: InternalFileGraph): File
     metrics.set(file, fileMetrics);
   }
 
-  for (const chunk of chunks) {
-    const file = normalizePathLike(chunk.relativePath || chunk.filePath);
+  for (const [filePath, complexity] of complexityByFile) {
+    const file = normalizePathLike(filePath);
     const fileMetrics = metrics.get(file) ?? {
       importCount: 0,
       importerCount: 0,
       cycleCount: 0,
       maxCyclomaticComplexity: 0
     };
-    const chunkComplexity =
-      typeof chunk.metadata?.cyclomaticComplexity === 'number'
-        ? chunk.metadata.cyclomaticComplexity
-        : typeof chunk.metadata?.complexity === 'number'
-          ? chunk.metadata.complexity
-          : 0;
-    fileMetrics.maxCyclomaticComplexity = Math.max(
-      fileMetrics.maxCyclomaticComplexity,
-      chunkComplexity
-    );
+    fileMetrics.maxCyclomaticComplexity = Math.max(fileMetrics.maxCyclomaticComplexity, complexity);
     metrics.set(file, fileMetrics);
   }
 
@@ -169,10 +176,10 @@ export function deriveCodebaseHealth({
   buildId,
   formatVersion,
   generatedAt,
-  chunks,
+  complexityByFile,
   graph
 }: DeriveCodebaseHealthParams): CodebaseHealthArtifact {
-  const fileMetrics = collectFileMetrics(chunks, graph);
+  const fileMetrics = collectFileMetrics(complexityByFile, graph);
   const files = Array.from(fileMetrics.entries())
     .map(([file, metrics]) => {
       const health = getHealthLevel(metrics);

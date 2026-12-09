@@ -38,6 +38,7 @@ export function getConfiguredDimensions(config: Partial<EmbeddingConfig> = {}): 
 
 let cachedProvider: EmbeddingProvider | null = null;
 let cachedProviderKey: string | null = null;
+const initializingProviders = new Map<string, Promise<EmbeddingProvider>>();
 
 export async function getEmbeddingProvider(
   config: Partial<EmbeddingConfig> = {}
@@ -55,23 +56,36 @@ export async function getEmbeddingProvider(
     return cachedProvider;
   }
 
+  const pendingInitialization = initializingProviders.get(providerKey);
+  if (pendingInitialization) {
+    return pendingInitialization;
+  }
+
   if (providerName === 'custom') {
     throw new Error("Custom provider not implemented. Use 'openai', 'ollama', or 'transformers'.");
   }
 
-  let provider: EmbeddingProvider;
-  if (providerName === 'openai') {
-    const { OpenAIEmbeddingProvider } = await import('./openai.js');
-    provider = new OpenAIEmbeddingProvider(model, apiKey, apiEndpoint);
-  } else if (providerName === 'ollama') {
-    provider = new OllamaEmbeddingProvider(model, apiEndpoint, requestTimeoutMs);
-  } else {
-    provider = new TransformersEmbeddingProvider(model);
+  const initialization = (async (): Promise<EmbeddingProvider> => {
+    let provider: EmbeddingProvider;
+    if (providerName === 'openai') {
+      const { OpenAIEmbeddingProvider } = await import('./openai.js');
+      provider = new OpenAIEmbeddingProvider(model, apiKey, apiEndpoint);
+    } else if (providerName === 'ollama') {
+      provider = new OllamaEmbeddingProvider(model, apiEndpoint, requestTimeoutMs);
+    } else {
+      provider = new TransformersEmbeddingProvider(model);
+    }
+    await provider.initialize();
+    return provider;
+  })();
+
+  initializingProviders.set(providerKey, initialization);
+  try {
+    const provider = await initialization;
+    cachedProvider = provider;
+    cachedProviderKey = providerKey;
+    return provider;
+  } finally {
+    initializingProviders.delete(providerKey);
   }
-
-  await provider.initialize();
-  cachedProvider = provider;
-  cachedProviderKey = providerKey;
-
-  return provider;
 }

@@ -1,0 +1,61 @@
+{
+  "description": "Development-only intrinsic map-quality slice for angular-spotify.",
+  "codebase": "angular-spotify",
+  "repository": "trungk18/angular-spotify",
+  "repositoryUrl": "https://github.com/trungk18/angular-spotify",
+  "repositoryRef": "ff9efa765c53cfde78c9a172c62d515ae8ef9fe0",
+  "frozenDate": "2026-04-21",
+  "slice": "development",
+  "lane": "intrinsic",
+  "notes": "Cold-start map-quality tasks for iteration and calibration only. These tasks stay separate from the claim-bearing slice.",
+  "tasks": [
+    {
+      "id": "as-dev-01",
+      "title": "Owning area for playback queue behavior",
+      "question": "Which owning area should a new agent inspect first for playback queue behavior?",
+      "axes": {
+        "owning_area": ["player", "queue", "store"]
+      }
+    },
+    {
+      "id": "as-dev-02",
+      "title": "First-read files for auth request flow",
+      "question": "What should I read first to understand how auth headers reach API requests?",
+      "axes": {
+        "first_read_files": ["auth.interceptor", "spotify.service"]
+      }
+    },
+    {
+      "id": "as-dev-03",
+      "title": "Safe exemplar for auth request handling",
+      "question": "What is the safest local example to imitate for request-time auth behavior?",
+      "axes": {
+        "safe_exemplar": ["auth", "interceptor"]
+      }
+    },
+    {
+      "id": "as-dev-04",
+      "title": "Convention judgment for state and async flow",
+      "question": "What looks normal here for state updates and async UI flow?",
+      "axes": {
+        "convention_judgment": ["store", "selector", "effect"]
+      }
+    },
+    {
+      "id": "as-dev-05",
+      "title": "Next step for playback localization",
+      "question": "After reading the map, what exact next move should an agent make to localize playback API behavior?",
+      "axes": {
+        "next_step": ["search_codebase", "player", "api"]
+      }
+    },
+    {
+      "id": "as-dev-06",
+      "title": "Justified abstention for broad product claims",
+      "question": "Can the map alone prove every auth edge case in angular-spotify?",
+      "axes": {
+        "justified_abstention": ["search_codebase", "verify", "auth"]
+      }
+    }
+  ]
+}

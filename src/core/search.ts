@@ -1557,7 +1557,8 @@ export class CodebaseSearcher {
     useKeywordSearch: boolean,
     semanticWeight: number,
     keywordWeight: number,
-    validation: SourceValidationContext
+    validation: SourceValidationContext,
+    resultLimit: number
   ): Promise<{
     semantic: Map<string, { chunk: CodeChunk; ranks: Array<{ rank: number; weight: number }> }>;
     keyword: Map<string, { chunk: CodeChunk; ranks: Array<{ rank: number; weight: number }> }>;
@@ -1614,7 +1615,8 @@ export class CodebaseSearcher {
             variant.query,
             candidateLimit,
             filters,
-            validation
+            validation,
+            resultLimit
           );
           // Grounded multi-clue rescue needs its evidence distinction retained
           // through fusion. Single/exact identifier searches keep their existing
@@ -1714,7 +1716,8 @@ export class CodebaseSearcher {
       Boolean(useKeywordSearch),
       finalSemanticWeight,
       finalKeywordWeight,
-      validation
+      validation,
+      limit
     );
 
     const keepCurrentMatches = (matches: typeof primaryMatches): void => {
@@ -1766,7 +1769,8 @@ export class CodebaseSearcher {
             Boolean(useKeywordSearch),
             finalSemanticWeight,
             finalKeywordWeight,
-            validation
+            validation,
+            limit
           );
 
           await this.validateCandidateSources(
@@ -1993,7 +1997,8 @@ export class CodebaseSearcher {
     query: string,
     limit: number,
     filters?: SearchFilters,
-    validation: SourceValidationContext = { sources: new Map() }
+    validation: SourceValidationContext = { sources: new Map() },
+    resultLimit: number = limit
   ): Promise<{ chunk: CodeChunk; score: number }[]> {
     if (!this.fuseIndex || this.chunks.length === 0) {
       return [];
@@ -2069,7 +2074,28 @@ export class CodebaseSearcher {
           b.score - a.score
       );
     if (pathTokens.length === 0) {
-      return this.selectCurrentCandidates(scored, limit, (result) => result.chunk, validation);
+      // Widen the existing ranked prefix when repeated chunks from one file would
+      // consume it. Keep the original cap on the number of sources read.
+      const candidateFiles = new Set<string>();
+      const ceiling = Math.max(limit, MAX_CANDIDATE_WORK);
+      let candidateLimit = 0;
+      for (const { chunk } of scored) {
+        if (
+          candidateLimit >= ceiling ||
+          (candidateLimit >= limit && candidateFiles.size >= resultLimit)
+        ) {
+          break;
+        }
+        candidateFiles.add(this.indexedFileKey(chunk.filePath));
+        candidateLimit++;
+      }
+      return this.selectCurrentCandidates(
+        scored,
+        candidateLimit,
+        (result) => result.chunk,
+        validation,
+        { limit, inspected: new Set() }
+      );
     }
     const seenFiles = new Set<string>();
     const distinct = scored.filter(({ chunk }) => {

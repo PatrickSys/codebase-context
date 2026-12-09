@@ -2,7 +2,7 @@ import { withToolIndexSnapshot } from './index-snapshot.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { promises as fs } from 'fs';
 import type { PatternResponse, ToolContext, ToolResponse } from './types.js';
-import { readMemoriesFile } from '../memory/store.js';
+import { applyUnfilteredLimit, readMemoriesFile } from '../memory/store.js';
 import {
   isComplementaryPatternConflict,
   shouldSkipLegacyTestingFrameworkCategory
@@ -10,6 +10,8 @@ import {
 import type { IntelligenceData, IntelligenceGoldenFile, PatternsData } from '../types/index.js';
 
 const MAX_EXEMPLARS = 3;
+const PATTERN_CATEGORIES = ['all', 'di', 'state', 'testing', 'libraries'];
+const MEMORY_PREVIEW_LIMIT = 5;
 
 function rankExemplars(patterns: PatternsData): NonNullable<PatternResponse['results']> {
   const groups = Object.entries(patterns).flatMap(([category, { primary, alsoDetected }]) => {
@@ -60,14 +62,15 @@ export const definition: Tool = {
   name: 'get_team_patterns',
   description:
     'Get actionable team pattern recommendations based on codebase analysis. ' +
-    'Returns consensus patterns for DI, state management, testing, library wrappers, etc.',
+    'Returns consensus patterns for DI, state management, testing, library wrappers, etc. ' +
+    'Includes at most five recent supplemental memories; use get_memory for targeted records.',
   inputSchema: {
     type: 'object',
     properties: {
       category: {
         type: 'string',
         description: 'Pattern category to retrieve',
-        enum: ['all', 'di', 'state', 'testing', 'libraries']
+        enum: PATTERN_CATEGORIES
       }
     }
   }
@@ -77,6 +80,23 @@ export async function handle(
   args: Record<string, unknown>,
   ctx: ToolContext
 ): Promise<ToolResponse> {
+  if (
+    args.category !== undefined &&
+    (typeof args.category !== 'string' || !PATTERN_CATEGORIES.includes(args.category))
+  ) {
+    return {
+      isError: true,
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            status: 'error',
+            message: `Invalid params: category must be one of ${PATTERN_CATEGORIES.join(', ')}. Omit it to retrieve all categories.`
+          })
+        }
+      ]
+    };
+  }
   return withToolIndexSnapshot(ctx, (pinned) => handlePinned(args, pinned));
 }
 
@@ -166,7 +186,15 @@ async function handlePinned(
       const matchingMemories = allMemories.filter((m) => relevantCategories.includes(m.category));
 
       if (matchingMemories.length > 0) {
-        result.memories = matchingMemories;
+        const preview = applyUnfilteredLimit(matchingMemories, {}, MEMORY_PREVIEW_LIMIT);
+        result.memories = preview.memories;
+        result.memorySummary = {
+          totalCount: preview.totalCount,
+          truncated: preview.truncated,
+          ...(preview.truncated && {
+            message: `Showing ${MEMORY_PREVIEW_LIMIT} most recent supplemental memories. Use get_memory with category/type/query for targeted records.`
+          })
+        };
       }
     } catch (_error) {
       // No memory file yet, that's fine - don't fail the whole request

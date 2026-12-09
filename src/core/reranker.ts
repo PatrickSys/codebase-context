@@ -10,7 +10,7 @@
 
 import type { SearchResult } from '../types/index.js';
 import type { PreTrainedTokenizer } from '@huggingface/transformers';
-import os from 'os';
+import { getOnnxThreadCount } from '../utils/onnx-thread-budget.js';
 
 const DEFAULT_RERANKER_MODEL = 'Xenova/ms-marco-MiniLM-L-6-v2';
 
@@ -60,9 +60,9 @@ async function ensureModelLoaded(): Promise<void> {
         DEFAULT_RERANKER_MODEL,
         {
           dtype: 'q8',
-          // Limit ONNX Runtime to half cores by default — prevents system freeze during indexing.
+          // Use the shared local-model thread budget to prevent system freeze during indexing.
           session_options: {
-            intraOpNumThreads: Math.max(1, Math.floor(os.cpus().length / 2)),
+            intraOpNumThreads: getOnnxThreadCount(),
             interOpNumThreads: 1
           }
         }

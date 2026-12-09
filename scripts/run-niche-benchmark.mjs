@@ -4,7 +4,7 @@
  *
  * Usage:
  *   node scripts/run-niche-benchmark.mjs
- *   node scripts/run-niche-benchmark.mjs --lanes codebase-context,ripgrep --output results/niche-benchmark-evidence.json
+ *   node scripts/run-niche-benchmark.mjs --lanes codebase-context,ripgrep --output benchmark-runs/niche.json
  *   node scripts/run-niche-benchmark.mjs --validate-fixtures
  */
 
@@ -32,7 +32,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.join(__dirname, '..');
 const defaultManifest = path.join(projectRoot, 'tests', 'fixtures', 'niche-benchmark-manifest.json');
 const defaultProtocol = path.join(projectRoot, 'tests', 'fixtures', 'niche-benchmark-protocol.json');
-const defaultOutput = path.join(projectRoot, 'results', 'niche-benchmark-evidence.json');
+// Local runs record absolute checkout paths, so they default to the gitignored
+// benchmark-runs/ folder; replacing the checked-in evidence takes an explicit --output.
+const defaultOutput = path.join(projectRoot, 'benchmark-runs', 'niche-benchmark-evidence.json');
 
 const ALL_LANES = ['codebase-context', 'jCodeMunch', 'aider-repo-map', 'repomix', 'ripgrep'];
 

@@ -43,10 +43,12 @@ A frozen, rerunnable comparison on **18 tasks** (team-convention lookup, edit-pr
 
 ```bash
 pnpm install && pnpm run build
-npm run benchmark:niche                      # all five lanes; rewrites results/niche-benchmark-evidence.json
+npm run benchmark:niche                      # all five lanes; writes benchmark-runs/niche-benchmark-evidence.json
 node scripts/run-niche-benchmark.mjs --lanes codebase-context --skip-build --output benchmark-runs/niche.json
 node scripts/run-niche-benchmark.mjs --validate-fixtures
 ```
+
+Runs write to the gitignored `benchmark-runs/` folder by default, because the evidence records each checkout's absolute path. Replacing the checked-in `results/niche-benchmark-evidence.json` takes an explicit `--output results/niche-benchmark-evidence.json`.
 
 **Prerequisites:** `git` and network access to clone the three pinned repos into `benchmark-repos/` (cloned with `core.autocrlf=false`, so Windows checkouts hold the same bytes as Linux ones). The comparator lanes also need `rg`, and `python3` with `jcodemunch-mcp` and `aider-chat`.
 

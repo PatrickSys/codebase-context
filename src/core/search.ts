@@ -735,17 +735,13 @@ export class CodebaseSearcher {
       aliases.add(`${stem}e`);
       if (/([b-df-hj-np-tv-z])\1$/.test(stem)) aliases.add(stem.slice(0, -1));
     }
-    // A nominalization names the same operation as its verb: "serialization"
-    // shares "serialize", "validation" shares "validate", "injection" shares
-    // "inject". The verb forms carry no new aliases, so only this side expands.
-    const nominal = /^(.{4,})ation$/.exec(word)?.[1];
-    if (nominal) {
-      aliases.add(nominal);
-      aliases.add(`${nominal}e`);
-      aliases.add(`${nominal}ate`);
-    } else if (/(?:ct|ss)ion$/.test(word) && word.length >= 8) {
-      aliases.add(word.slice(0, -3));
-    }
+    // "-ization" names the act of its "-ize" verb: "serialization" shares
+    // "serialize", "normalisation" shares "normalise". Only that regular pair
+    // links, and only through the bare verb: the shared token cannot be spelled
+    // by any word, so no inflection reaches it ("authorization" stays apart
+    // from "authorized") and other "-ation"/"-ion" words stay exact.
+    const verb = /^(.{4,})i[sz](?:ation|e)$/.exec(word)?.[1];
+    if (verb) aliases.add(`${verb}ize:verb`);
     return [...aliases];
   }
 

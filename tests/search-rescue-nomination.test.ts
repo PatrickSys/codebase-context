@@ -409,30 +409,65 @@ describe('frozen rescue-only literal nomination contract', () => {
 });
 
 describe('lexical rescue nominalization aliases', () => {
-  it('lets a nominalization corroborate its verb form, and the reverse', async () => {
+  it('lets an -ization noun corroborate its bare -ize verb, and the reverse', async () => {
     const subject = await setup([
-      chunk({ id: 'verb', filePath: 'src/scene.ts', content: '// serialize the scene' }),
-      chunk({ id: 'noun', filePath: 'src/deps.ts', content: '// dependency injection' }),
-      chunk({ id: 'other', filePath: 'src/other.ts', content: '// render the scene' })
+      chunk({ id: 'verb', filePath: 'src/scene.ts', content: 'export const serializeAsJSON = 1;' }),
+      chunk({ id: 'noun', filePath: 'src/paths.ts', content: '// path normalisation' }),
+      chunk({ id: 'other', filePath: 'src/other.ts', content: '// render the scene as json' })
     ]);
     try {
-      const serialization = await subject.harness.rescueKeywordMatches('scene serialization', 5);
+      const serialization = await subject.harness.rescueKeywordMatches('json serialization', 5);
       expect(serialization.map(({ item }) => item.id)).toEqual(['verb']);
       // Both clues matched (no declaration evidence), as in the frozen lexical controls.
       expect(serialization[0]?.score).toBe(0.5);
-      const inject = await subject.harness.rescueKeywordMatches('inject dependency', 5);
-      expect(inject.map(({ item }) => item.id)).toEqual(['noun']);
-      expect(inject[0]?.score).toBe(0.5);
+      const normalize = await subject.harness.rescueKeywordMatches('normalize paths', 5);
+      expect(normalize.map(({ item }) => item.id)).toEqual(['noun']);
+      expect(normalize[0]?.score).toBe(0.5);
     } finally {
       await subject.cleanup();
     }
   });
 
-  it('keeps short or unrelated -ation and -ion words exact', async () => {
-    const subject = await setup([chunk({ content: '// station relation session' })]);
+  it('does not chain a nominalization through an inflected verb', async () => {
+    const subject = await setup([
+      chunk({
+        id: 'participle',
+        filePath: 'src/player-api.ts',
+        content: 'return this.authorizedRequest(url);'
+      }),
+      chunk({
+        id: 'exact',
+        filePath: 'src/auth.interceptor.ts',
+        content: '// Authorization header on every request'
+      })
+    ]);
     try {
-      const evidence = subject.harness.lexicalEvidence('station relation session');
-      expect([...evidence].sort()).toEqual(['relation', 'session', 'station']);
+      const results = await subject.harness.rescueKeywordMatches('authorization request', 5);
+      expect(results.map(({ item }) => item.id)).toEqual(['exact']);
+      for (const [noun, inflected] of [
+        ['authorization', 'authorized'],
+        ['authorization', 'authorizing'],
+        ['serialization', 'serialized'],
+        ['compression', 'compressed']
+      ]) {
+        const nounEvidence = subject.harness.lexicalEvidence(noun);
+        const shared = [...subject.harness.lexicalEvidence(inflected)].filter((alias) =>
+          nounEvidence.has(alias)
+        );
+        expect(shared).toEqual([]);
+      }
+    } finally {
+      await subject.cleanup();
+    }
+  });
+
+  it('keeps other -ation, -ction and -ssion words exact', async () => {
+    const words =
+      'station relation session validation operation foundation injection reaction production expression compression';
+    const subject = await setup([chunk({ content: `// ${words}` })]);
+    try {
+      const evidence = subject.harness.lexicalEvidence(words);
+      expect([...evidence].sort()).toEqual(words.split(' ').sort());
     } finally {
       await subject.cleanup();
     }

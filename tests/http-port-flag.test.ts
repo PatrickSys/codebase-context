@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { readPortFlag } from '../src/cli-args.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ENTRY_POINT = path.resolve(__dirname, '..', 'dist', 'index.js');
+const REPO_ROOT = path.resolve(__dirname, '..');
+// Run the source entry point, not dist/, so the test never exercises a stale build.
+const ENTRY_POINT = path.join(REPO_ROOT, 'src', 'index.ts');
+let scratchDir = '';
 
 describe('readPortFlag', () => {
   it('returns undefined when --port is absent', () => {
@@ -20,6 +23,11 @@ describe('readPortFlag', () => {
     expect(readPortFlag(['node', 'index.js', '--http', '--port=4001', '/repo'])).toBe(4001);
   });
 
+  it('uses the last --port when the flag is repeated', () => {
+    expect(readPortFlag(['node', 'index.js', '--port', '4000', '--port=4001'])).toBe(4001);
+    expect(readPortFlag(['node', 'index.js', '--port=4001', '--port', '4000'])).toBe(4000);
+  });
+
   it.each([
     [['--port']],
     [['--port=']],
@@ -28,7 +36,9 @@ describe('readPortFlag', () => {
     [['--port', '0']],
     [['--port', '65536']],
     [['--port=40.5']],
-    [['--port', '-1']]
+    [['--port', '-1']],
+    [['--port', '4000', '--port=oops']],
+    [['--port=oops', '--port', '4000']]
   ])('rejects %j instead of falling back to another port', (flags) => {
     expect(() => readPortFlag(['node', 'index.js', '--http', ...flags])).toThrow(
       /--port must be a whole number from 1 to 65535/
@@ -48,17 +58,24 @@ function freePort(): Promise<number> {
   });
 }
 
-/** Start the built server; stop it once it logs its listening URL, and resolve after it exits. */
+/** Start the server; stop it once it logs its listening URL, and resolve after it exits. */
 function runHttpServer(
   args: string[],
-  timeoutMs = 20_000
+  timeoutMs = 45_000
 ): Promise<{ code: number | null; stderr: string; listening: boolean }> {
   return new Promise((resolve, reject) => {
     let stderr = '';
     let listening = false;
-    const child = spawn(process.execPath, [ENTRY_POINT, ...args], {
+    const child = spawn(process.execPath, ['--import', 'tsx', ENTRY_POINT, ...args], {
+      cwd: REPO_ROOT,
       stdio: ['ignore', 'ignore', 'pipe'],
-      env: { ...process.env, CODEBASE_CONTEXT_PORT: '', CODEBASE_CONTEXT_HTTP: '' }
+      env: {
+        ...process.env,
+        CODEBASE_CONTEXT_PORT: '',
+        CODEBASE_CONTEXT_HTTP: '',
+        // A missing file: the user's own server config (host, port) must not leak in.
+        CODEBASE_CONTEXT_CONFIG_PATH: path.join(scratchDir, 'no-config.json')
+      }
     });
     const timer = setTimeout(() => {
       child.kill();
@@ -81,27 +98,31 @@ function runHttpServer(
 
 describe('HTTP server --port flag', () => {
   beforeAll(() => {
-    if (!existsSync(ENTRY_POINT)) {
-      throw new Error('dist/index.js not found - run `pnpm build` before the HTTP port tests.');
-    }
+    scratchDir = mkdtempSync(path.join(os.tmpdir(), 'cbc-http-port-'));
+  });
+
+  afterAll(() => {
+    rmSync(scratchDir, { recursive: true, force: true });
   });
 
   it('listens on the port given as --port=N', async () => {
-    const root = mkdtempSync(path.join(os.tmpdir(), 'cbc-http-port-'));
-    try {
+    const root = path.join(scratchDir, 'project');
+    mkdirSync(root);
+    // Another process can take the free port before the server binds it; try a new one then.
+    for (let attempt = 1; ; attempt++) {
       const port = await freePort();
       const result = await runHttpServer(['--http', `--port=${port}`, root]);
-      expect(result.listening).toBe(true);
+      if (!result.listening && result.stderr.includes('already in use') && attempt < 3) continue;
+      expect(result.listening, result.stderr).toBe(true);
       expect(result.stderr).toContain(`:${port}/mcp`);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
+      break;
     }
-  }, 30_000);
+  }, 120_000);
 
   it('exits with an error for an invalid --port value', async () => {
     const result = await runHttpServer(['--http', '--port=nope']);
     expect(result.listening).toBe(false);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain('--port must be a whole number from 1 to 65535');
-  }, 30_000);
+  }, 60_000);
 });

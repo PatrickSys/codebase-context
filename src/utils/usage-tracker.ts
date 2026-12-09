@@ -242,9 +242,26 @@ const DEFAULT_TEST_FRAMEWORK_CONFIGS: TestFrameworkConfig[] = [
 
 import { calculateTrend } from './git-dates.js';
 
+/**
+ * How strongly a file demonstrates a pattern: a file that defines the pattern's own
+ * primitive (for example `def Depends(` in FastAPI) outranks one that shows a grounded
+ * usage snippet, which outranks a bare detection.
+ */
+const EXAMPLE_DEFINITION = 2;
+const EXAMPLE_SNIPPET = 1;
+const EXAMPLE_DETECTED = 0;
+
+export interface PatternExample {
+  file: string;
+  snippet?: string;
+  /** The file declares the pattern's primitive itself, not only a use of it. */
+  definition?: boolean;
+}
+
 export class PatternDetector {
   private patterns: Map<string, Map<string, number>> = new Map();
-  private exampleFiles = new Map<string, Map<string, boolean>>();
+  private exampleFiles = new Map<string, Map<string, number>>();
+  private canonicalDefinitions = new Set<string>();
   private canonicalExamples: Map<string, { file: string; snippet: string }> = new Map();
   private patternFileDates: Map<string, number[]> = new Map(); // Track ALL file dates per pattern (timestamps)
   private goldenFiles: GoldenFile[] = [];
@@ -254,12 +271,7 @@ export class PatternDetector {
     this.testFrameworkConfigs = customConfigs || DEFAULT_TEST_FRAMEWORK_CONFIGS;
   }
 
-  track(
-    category: string,
-    patternName: string,
-    example?: { file: string; snippet?: string },
-    fileDate?: Date
-  ): void {
+  track(category: string, patternName: string, example?: PatternExample, fileDate?: Date): void {
     if (!this.patterns.has(category)) {
       this.patterns.set(category, new Map());
     }
@@ -280,16 +292,25 @@ export class PatternDetector {
 
     const exampleKey = `${category}:${patternName}`;
     if (example) {
-      const files = this.exampleFiles.get(exampleKey) ?? new Map<string, boolean>();
-      files.set(example.file, Boolean(example.snippet) || files.get(example.file) === true);
+      const files = this.exampleFiles.get(exampleKey) ?? new Map<string, number>();
+      const strength =
+        example.definition && example.snippet
+          ? EXAMPLE_DEFINITION
+          : example.snippet
+            ? EXAMPLE_SNIPPET
+            : EXAMPLE_DETECTED;
+      files.set(example.file, Math.max(strength, files.get(example.file) ?? EXAMPLE_DETECTED));
       this.exampleFiles.set(exampleKey, files);
     }
 
     // Keep the canonical snippet selection independent of the ranked file list.
     if (example?.snippet) {
       const canonical = { file: example.file, snippet: example.snippet };
-      if (!this.canonicalExamples.has(exampleKey)) {
+      if (this.canonicalDefinitions.has(exampleKey)) {
+        // The primitive's own definition is the canonical snippet; keep the first one.
+      } else if (!this.canonicalExamples.has(exampleKey) || example.definition) {
         this.canonicalExamples.set(exampleKey, canonical);
+        if (example.definition) this.canonicalDefinitions.add(exampleKey);
       } else {
         // Check if new example is better
         const existing = this.canonicalExamples.get(exampleKey)!;
@@ -419,9 +440,9 @@ export class PatternDetector {
 
   private rankExampleFiles(key: string, importedBy: Record<string, string[]>): string[] {
     return [...(this.exampleFiles.get(key) ?? [])]
-      .sort(([fileA, snippetA], [fileB, snippetB]) => {
+      .sort(([fileA, strengthA], [fileB, strengthB]) => {
         return (
-          Number(snippetB) - Number(snippetA) ||
+          strengthB - strengthA ||
           (importedBy[fileB]?.length ?? 0) - (importedBy[fileA]?.length ?? 0) ||
           fileA.localeCompare(fileB)
         );

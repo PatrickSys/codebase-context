@@ -14,6 +14,7 @@ import {
   normalizeMemoryScope,
   withConfidence
 } from './memory/store.js';
+import { expandInlineFlagValues } from './cli-args.js';
 
 const MEMORY_CATEGORIES = [
   'tooling',
@@ -37,7 +38,8 @@ function isCliMemoryType(value: string): value is CliMemoryType {
   return MEMORY_TYPE_SET.has(value);
 }
 
-export async function handleMemoryCli(args: string[]): Promise<void> {
+export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
+  const args = expandInlineFlagValues(rawArgs);
   // Resolve project root: use CODEBASE_ROOT env or cwd (argv[2] is "memory", not a path)
   const cliRoot = process.env.CODEBASE_ROOT || process.cwd();
   const memoryPath = path.join(cliRoot, CODEBASE_CONTEXT_DIRNAME, MEMORY_FILENAME);

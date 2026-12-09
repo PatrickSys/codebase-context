@@ -60,6 +60,8 @@ interface ReactAstSummary {
   builtinHooksUsed: string[];
   customHooks: string[];
   usesContext: boolean;
+  /** Reads a context (useContext) or provides one (<X.Provider>): React's injection points. */
+  injectsContext: boolean;
   usesMemoization: boolean;
   usesSuspense: boolean;
   usesActionState: boolean;
@@ -159,6 +161,11 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
 
       if (summary.usesContext) {
         detectedPatterns.push({ category: 'stateManagement', name: 'React Context' });
+      }
+      if (summary.injectsContext) {
+        // Context is React's dependency injection: providers supply a value and
+        // useContext reads it without prop drilling.
+        detectedPatterns.push({ category: 'dependencyInjection', name: 'React Context' });
       }
       if (summary.usesSuspense) {
         detectedPatterns.push({ category: 'reactivity', name: 'Suspense' });
@@ -318,9 +325,10 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
   }
 
   getSnippetPattern(category: string, name: string): RegExp | null {
-    return category === 'stateManagement' && name === 'React Context'
-      ? /\bcreateContext\s*[<(]/
-      : null;
+    if (name !== 'React Context') return null;
+    if (category === 'stateManagement') return /\bcreateContext\s*[<(]/;
+    if (category === 'dependencyInjection') return /\buseContext\s*[<(]|\.(?:Provider|Consumer)\b/;
+    return null;
   }
 
   summarize(chunk: CodeChunk): string {
@@ -344,6 +352,7 @@ function summarizeReactProgram(
   const builtinHooksUsed = new Set<string>();
   const customHooks = new Set<string>();
   let usesContext = false;
+  let injectsContext = false;
   let usesMemoization = false;
   let usesSuspense = false;
   let usesActionState = false;
@@ -359,6 +368,9 @@ function summarizeReactProgram(
       }
       if (calleeName === 'createContext' || calleeName === 'useContext') {
         usesContext = true;
+      }
+      if (calleeName === 'useContext') {
+        injectsContext = true;
       }
       if (calleeName === 'memo' || calleeName === 'useMemo' || calleeName === 'useCallback') {
         usesMemoization = true;
@@ -394,6 +406,7 @@ function summarizeReactProgram(
       }
       if (tagName?.endsWith('.Provider') || tagName?.endsWith('.Consumer')) {
         usesContext = true;
+        injectsContext = true;
       }
     }
 
@@ -442,6 +455,7 @@ function summarizeReactProgram(
     builtinHooksUsed: Array.from(builtinHooksUsed).sort(),
     customHooks: Array.from(customHooks).sort(),
     usesContext,
+    injectsContext,
     usesMemoization,
     usesSuspense,
     usesActionState,

@@ -33,6 +33,48 @@ Known limits surfaced here (not fixed in this pass): default 5k chunk cap on ver
 
 ---
 
+## Reproducible niche benchmark
+
+A frozen, rerunnable benchmark on **18 tasks** (team-convention lookup, edit-preflight navigation, symbol retrieval) across **three public repos pinned by commit**: [angular-spotify](https://github.com/trungk18/angular-spotify) (TypeScript), [Excalidraw](https://github.com/excalidraw/excalidraw) (TypeScript) and [FastAPI](https://github.com/fastapi/fastapi) (Python). Tasks and expected path substrings live in `tests/fixtures/niche-benchmark-manifest.json`; scoring rules live in `tests/fixtures/niche-benchmark-protocol.json`. Both fixtures were frozen on 2026-10-30 and the runner refuses to score if their SHA-256 differs from the frozen hashes. The checked-in evidence is `results/niche-benchmark-evidence.json` (generated 2026-10-30 on Linux, Node v22.23.4).
+
+**Primary accuracy metric:** top-3 file hit rate (an expected path substring appears in the first three ranked paths returned for the task's query). **Efficiency metrics:** estimated tokens returned (UTF-8 bytes ÷ 4) and query latency; index time is reported separately in the evidence JSON.
+
+### Rerun
+
+```bash
+pnpm install && pnpm run build
+npm run benchmark:niche                      # every lane; writes benchmark-runs/niche-benchmark-evidence.json
+node scripts/run-niche-benchmark.mjs --lanes codebase-context --skip-build --output benchmark-runs/niche.json
+node scripts/run-niche-benchmark.mjs --validate-fixtures
+```
+
+Runs write to the gitignored `benchmark-runs/` folder by default, because the evidence records each checkout's absolute path. Replacing the checked-in `results/niche-benchmark-evidence.json` takes an explicit `--output results/niche-benchmark-evidence.json`.
+
+Without `--lanes`, the runner also runs lanes for other tools. Their adapters are known to be broken, so that output is not a fair comparison; use `--lanes codebase-context` to measure Codebase Context alone.
+
+**Prerequisites:** `git` and network access to clone the three pinned repos into `benchmark-repos/` (cloned with `core.autocrlf=false`, so Windows checkouts hold the same bytes as Linux ones).
+
+### Frozen results (2026-10-30, 18 tasks)
+
+| Tool | Top-3 hit rate | Avg est. tokens | Avg query ms | Avg index ms |
+| --- | ---: | ---: | ---: | ---: |
+| **Codebase Context** | **50.0%** | 642 | 928 | 673 |
+
+These figures predate later ranking changes, including the ranked team-convention examples for #157; rerun the fixtures to measure the current code. Other tools' lanes are not reported until their adapters are fixed. The checked-in evidence JSON still contains their frozen output, which is not a fair comparison.
+
+Where Codebase Context lost in that run:
+
+- **Team-convention file ranking:** 0/6 top-3 file hits. `patterns` returned no ranked repo paths: three tasks matched the expected signal, and three (`ex-team-02`, `fa-team-01`, `fa-team-02`) returned an empty payload.
+- **Per niche:** edit preflight was 4/6 (misses: `ex-ep-01`, `fa-ep-02`) and symbol retrieval 5/6 (miss: `as-sym-01`); see `byNiche` and `taskResults` in the evidence JSON.
+
+### What this does not claim
+
+- No patch correctness, agent productivity, or npm-package performance guarantees.
+- The table is the frozen run. Later code changes are measured by rerunning the same fixtures, not by editing them.
+- The ContextBench and discovery families below are separate evidence and are not merged into this table.
+
+---
+
 This report describes local evidence from five ways of giving an AI coding agent context: Raw-native, Codebase Context, jCodeMunch, Repowise, and context-mode. The evidence is split into separate families because retrieval, repeated runs, full-agent observations, and a metered replay do not answer the same question. The families are not pooled into one score.
 
 The clearest current finding is narrow: in this fixed retrieval setup, Codebase Context recovered 25.7% of expected gold files at 11.5% file precision, while fresh indexing had material local cost. These measurements do not show better completed coding tasks.

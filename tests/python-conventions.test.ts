@@ -80,6 +80,32 @@ describe('detectPythonConventions', () => {
     ]);
   });
 
+  it('does not end a triple-quoted string at an escaped triple quote', () => {
+    const escapedDocstring = [
+      'from fastapi import FastAPI',
+      '',
+      'HELP = """Use \\""" to escape a quote.',
+      '',
+      'router = APIRouter()',
+      '"""',
+      '',
+      'app = FastAPI()'
+    ].join('\n');
+    expect(detectPythonConventions(escapedDocstring)).toEqual([]);
+
+    const escapedSingleQuotedDocstring = [
+      'from fastapi import FastAPI',
+      '',
+      "HELP = '''Use \\''' to escape a quote.",
+      '',
+      'router = APIRouter()',
+      "'''",
+      '',
+      'app = FastAPI()'
+    ].join('\n');
+    expect(detectPythonConventions(escapedSingleQuotedDocstring)).toEqual([]);
+  });
+
   it('covers Flask blueprints and Django URLconfs', () => {
     expect(
       detectPythonConventions('from flask import Blueprint\nbp = Blueprint("api", __name__)')

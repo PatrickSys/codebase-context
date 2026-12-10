@@ -271,6 +271,47 @@ export function ThemeSwitcher() {
 
     expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
     expect(patterns).toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+    const snippet = analyzer.getSnippetPattern('dependencyInjection', 'React Context');
+    expect(code.match(snippet!)?.[0]).toBe('<ThemeContext value=');
+  });
+
+  it('resolves React context factories through their imports', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'ThemeRoot.tsx');
+    const injects = async (code: string): Promise<boolean> => {
+      const result = await analyzer.analyze(filePath, code);
+      const patterns = (result.metadata.detectedPatterns || []) as Array<{
+        category: string;
+        name: string;
+      }>;
+      return patterns.some(
+        (pattern) => pattern.category === 'dependencyInjection' && pattern.name === 'React Context'
+      );
+    };
+    const render = (factoryImport: string, factoryCall: string, element: string): string => `
+${factoryImport}
+
+const ThemeContext = ${factoryCall}(null);
+
+export function ThemeRoot() {
+  return ${element};
+}
+`;
+    const provider = '<ThemeContext.Provider value="dark"><Child /></ThemeContext.Provider>';
+    const direct = '<ThemeContext value="dark"><Child /></ThemeContext>';
+
+    const aliased = 'import { createContext as makeContext } from "react";';
+    expect(await injects(render(aliased, 'makeContext', provider))).toBe(true);
+    expect(await injects(render(aliased, 'makeContext', direct))).toBe(true);
+
+    const namespace = 'import * as R from "react";';
+    expect(await injects(render(namespace, 'R.createContext', direct))).toBe(true);
+
+    // Another library's factory still returns a context with a Provider, but a
+    // context rendered directly is a React 19 feature of React's own factory.
+    const selector = 'import { createContext } from "use-context-selector";';
+    expect(await injects(render(selector, 'createContext', provider))).toBe(true);
+    expect(await injects(render(selector, 'createContext', direct))).toBe(false);
   });
 
   it('detects React 19 action and optimistic hooks', async () => {

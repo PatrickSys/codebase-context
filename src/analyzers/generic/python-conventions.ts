@@ -28,91 +28,97 @@ interface PythonConvention {
 
 const FASTAPI_DI_MODULES = new Set(['params', 'security', 'param_functions', 'dependencies']);
 const FASTAPI_DI_PRIMITIVES = new Set(['Depends', 'Security']);
-// `from <module> import <specifiers>`, where a parenthesized specifier list may span lines.
-const PYTHON_FROM_IMPORT = /^[ \t]*from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)/gm;
-const PYTHON_PLAIN_IMPORT = /^[ \t]*import[ \t]+([^\n]+)/gm;
+// `from <module> import <specifiers>` (a parenthesized list may span lines) or
+// `import <modules>`, in source order.
+const PYTHON_IMPORT =
+  /^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/gm;
 
-interface FastApiBindings {
-  /** Local names bound to Depends/Security imports, including `as` aliases. */
-  callables: Set<string>;
-  /** Local module names through which Depends/Security can be reached (fastapi, params, ...). */
-  modules: Set<string>;
-  /** `from fastapi import *`: the standard spellings are plausibly bound. */
-  starImport: boolean;
-}
+/** What a local name was last imported as: a FastAPI DI callable, a FastAPI module, or other. */
+type FastApiBinding = 'callable' | 'module' | 'other';
 
-function parseFastApiBindings(code: string): FastApiBindings {
-  const bindings: FastApiBindings = {
-    callables: new Set(),
-    modules: new Set(),
-    starImport: false
-  };
-
-  for (const match of code.matchAll(PYTHON_FROM_IMPORT)) {
-    const moduleName = match[1];
-    const fromFastApi = moduleName === 'fastapi' || moduleName.startsWith('fastapi.');
-    // Inside the framework's own package the primitive is imported relatively
-    // (`from .params import Depends`), which is still a real binding.
-    const fromPackage = moduleName.startsWith('.');
-    if (!fromFastApi && !fromPackage) continue;
-
-    for (const rawSpecifier of match[2].replace(/[()]/g, '').split(',')) {
-      const specifier = rawSpecifier.trim();
-      if (!specifier) continue;
-      if (specifier === '*') {
-        bindings.starImport = true;
-        continue;
-      }
-      const parsed = /^([\w*]+)(?:[ \t]+as[ \t]+([\w]+))?$/.exec(specifier);
-      if (!parsed) continue;
-      const imported = parsed[1];
-      const local = parsed[2] ?? imported;
-      if (FASTAPI_DI_PRIMITIVES.has(imported)) {
-        bindings.callables.add(local);
-      } else if (fromPackage || FASTAPI_DI_MODULES.has(imported)) {
-        bindings.modules.add(local);
-      }
-    }
-  }
-
-  for (const match of code.matchAll(PYTHON_PLAIN_IMPORT)) {
-    for (const rawSpecifier of match[1].split(',')) {
-      const parsed = /^([\w.]+)(?:[ \t]+as[ \t]+([\w]+))?$/.exec(rawSpecifier.trim());
-      if (!parsed) continue;
-      const moduleName = parsed[1];
-      if (moduleName !== 'fastapi' && !moduleName.startsWith('fastapi.')) continue;
-      bindings.modules.add(parsed[2] ?? moduleName.split('.')[0]);
-    }
-  }
-
-  return bindings;
+function isFastApiModule(moduleName: string): boolean {
+  return moduleName === 'fastapi' || moduleName.startsWith('fastapi.');
 }
 
 /**
- * A bare `Depends(`/`Security(` counts only when that name was imported from
- * fastapi here; `fastapi.Depends(` and `fa.Depends(` count through the module
- * import. A file that shadows the name with its own import no longer matches.
+ * Local names bound by the file's imports, the last import of a name winning, so
+ * `from myapp.security import Security` after a FastAPI import replaces it.
+ * Returns whether `from fastapi import *` appears too.
+ */
+function parseFastApiBindings(code: string): {
+  names: Map<string, FastApiBinding>;
+  starImport: boolean;
+} {
+  const names = new Map<string, FastApiBinding>();
+  let starImport = false;
+  // Join explicit line continuations so `from fastapi import \` + `Depends` parses.
+  const joined = code.replace(/\\[ \t]*\r?\n/g, ' ');
+
+  for (const match of joined.matchAll(PYTHON_IMPORT)) {
+    const fromModule = match[1];
+    if (fromModule !== undefined) {
+      // Inside the framework's own package the primitive is imported relatively
+      // (`from .params import Depends`), which is still a real binding.
+      const fromPackage = fromModule.startsWith('.');
+      const trusted = fromPackage || isFastApiModule(fromModule);
+      for (const rawSpecifier of match[2].replace(/[()]/g, '').split(',')) {
+        const specifier = rawSpecifier.trim();
+        if (specifier === '*') {
+          if (isFastApiModule(fromModule)) starImport = true;
+          continue;
+        }
+        const parsed = /^(\w+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(specifier);
+        if (!parsed) continue;
+        const local = parsed[2] ?? parsed[1];
+        if (!trusted) names.set(local, 'other');
+        else if (FASTAPI_DI_PRIMITIVES.has(parsed[1])) names.set(local, 'callable');
+        else if (fromPackage || FASTAPI_DI_MODULES.has(parsed[1])) names.set(local, 'module');
+        else names.set(local, 'other');
+      }
+      continue;
+    }
+
+    for (const rawSpecifier of match[3].split(',')) {
+      const parsed = /^([\w.]+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(rawSpecifier.trim());
+      if (!parsed) continue;
+      const local = parsed[2] ?? parsed[1].split('.')[0];
+      names.set(local, isFastApiModule(parsed[1]) ? 'module' : 'other');
+    }
+  }
+
+  return { names, starImport };
+}
+
+/**
+ * A bare `Depends(`/`Security(` counts only when that name is bound to FastAPI's
+ * primitive here; `fastapi.Depends(`, `fa.Depends(` and `params.Depends(` count
+ * through a FastAPI module binding. A member call such as `client.Inject(` never
+ * uses the imported name, and a name re-bound by a later import no longer counts.
  */
 function usesFastApiDependencyInjection(code: string): boolean {
-  const bindings = parseFastApiBindings(code);
-  const modules = Array.from(bindings.modules);
+  const { names, starImport } = parseFastApiBindings(code);
+  const bound = (kind: FastApiBinding): string[] =>
+    [...names].filter(([, binding]) => binding === kind).map(([name]) => name);
+
+  const modules = bound('module');
   if (
     modules.length > 0 &&
     new RegExp(
-      `\\b(?:${modules.join('|')})\\s*\\.\\s*(?:\\w+\\s*\\.\\s*)*(?:Depends|Security)[ \\t]*\\(`
+      `(?<!\\.\\s*)\\b(?:${modules.join('|')})\\s*\\.\\s*(?:\\w+\\s*\\.\\s*)*(?:Depends|Security)\\s*\\(`
     ).test(code)
   ) {
     return true;
   }
 
-  const callables = new Set(bindings.callables);
-  if (bindings.starImport) {
-    callables.add('Depends');
-    callables.add('Security');
+  const callables = new Set(bound('callable'));
+  if (starImport) {
+    for (const primitive of FASTAPI_DI_PRIMITIVES) {
+      if (!names.has(primitive)) callables.add(primitive);
+    }
   }
   return (
     callables.size > 0 &&
-    new RegExp(`\\b(?:${Array.from(callables).join('|')})[ \\t]*\\(`).test(code)
+    new RegExp(`(?<!\\.\\s*)\\b(?:${[...callables].join('|')})\\s*\\(`).test(code)
   );
 }
 

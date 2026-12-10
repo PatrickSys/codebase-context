@@ -93,6 +93,31 @@ describe('detectPythonConventions', () => {
     expect(
       detectPythonConventions('from fastapi import FastAPI\n\nhandled = Depends(get_db)')
     ).toEqual([]);
+
+    const rebound = [
+      'from fastapi import Security',
+      'from myapp.security import Security',
+      '',
+      'security = Security()'
+    ].join('\n');
+    expect(detectPythonConventions(rebound)).toEqual([]);
+
+    const memberCall = 'from fastapi import Depends as Inject\n\nclient.Inject(token)';
+    expect(detectPythonConventions(memberCall)).toEqual([]);
+  });
+
+  it('reads FastAPI imports continued with a backslash', () => {
+    const continued = [
+      'from fastapi import APIRouter, \\',
+      '    Depends',
+      '',
+      'def read(db=Depends(get_db)):',
+      '    return db'
+    ].join('\n');
+    expect(detectPythonConventions(continued)).toContainEqual({
+      category: 'dependencyInjection',
+      name: 'FastAPI Depends()'
+    });
   });
 
   it('keeps import-bound and attribute-qualified FastAPI DI uses', () => {

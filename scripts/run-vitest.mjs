@@ -15,8 +15,11 @@ const sensitiveEnvName = /TOKEN|KEY|SECRET|PASSWORD|AUTH|OPENAI|ANTHROPIC|CLAUDE
 // Git exports these to hooks so that git commands find the hook's repository.
 // Tests run git in their own temporary repositories; inheriting them (the
 // pre-push hook runs this script) sends those commands into the checkout being
-// pushed. Names from `git rev-parse --local-env-vars`.
+// pushed. Names from `git rev-parse --local-env-vars`, plus GIT_QUARANTINE_PATH:
+// receive hooks set it, and Git then refuses every ref update, including a test's
+// own commit in its temporary repository.
 const repositoryGitEnvNames = new Set([
+  'GIT_QUARANTINE_PATH',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
   'GIT_CONFIG',
   'GIT_CONFIG_PARAMETERS',

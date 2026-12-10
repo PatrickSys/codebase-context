@@ -55,3 +55,22 @@ it('keeps git commands run by tests out of the repository whose hook runs the su
     await fs.rm(host, { recursive: true, force: true });
   }
 }, 180_000);
+
+it('lets tests commit when the suite runs inside a receive hook quarantine', async () => {
+  // Server-side hooks (pre-receive, update) run with GIT_QUARANTINE_PATH set, and Git
+  // then refuses every ref update: a test's own `git commit` in a temp repository
+  // fails with "ref updates forbidden inside quarantine environment".
+  const quarantine = await fs.mkdtemp(path.join(os.tmpdir(), 'run-vitest-quarantine-'));
+  try {
+    const result = spawnSync(process.execPath, [runVitest, 'tests/git-dates-subfolder.test.ts'], {
+      cwd: repoRoot,
+      env: { ...envWithoutGit, GIT_QUARANTINE_PATH: quarantine },
+      encoding: 'utf8',
+      timeout: 120_000
+    });
+
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+  } finally {
+    await fs.rm(quarantine, { recursive: true, force: true });
+  }
+}, 180_000);

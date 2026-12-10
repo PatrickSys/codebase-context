@@ -106,6 +106,26 @@ describe('detectPythonConventions', () => {
     expect(detectPythonConventions(memberCall)).toEqual([]);
   });
 
+  it.each(['from myapp.params import Depends', 'import myapp.params as Depends'])(
+    'preserves a FastAPI binding before the local import %s',
+    (localImport) => {
+      const code = [
+        'from fastapi import Depends',
+        '',
+        'def route(db=Depends(get_db)):',
+        '    return db',
+        '',
+        'def helper():',
+        `    ${localImport}`,
+        '    return Depends'
+      ].join('\n');
+
+      expect(detectPythonConventions(code)).toEqual([
+        { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+      ]);
+    }
+  );
+
   it('reads FastAPI imports continued with a backslash', () => {
     const continued = [
       'from fastapi import APIRouter, \\',

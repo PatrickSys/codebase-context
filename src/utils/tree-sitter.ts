@@ -794,7 +794,13 @@ function startsYamlNode(
       }
     }
 
-    if (indicator === ':') return previous < index - 1 || (inFlow && quoteEnd === previous - 1);
+    if (indicator === ':') {
+      if (previous < index - 1) return true;
+      if (!inFlow) return false;
+      let keyEnd = previous - 1;
+      while (source[keyEnd] === ' ' || source[keyEnd] === '\t') keyEnd -= 1;
+      return keyEnd === quoteEnd;
+    }
     if (inFlow && '[{,'.includes(indicator)) return true;
     if (indicator !== '-' && indicator !== '?') return false;
     const before = source[previous - 1];

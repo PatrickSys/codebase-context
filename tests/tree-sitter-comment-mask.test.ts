@@ -74,6 +74,16 @@ describe('YAML comment masking', () => {
   });
 
   it.each([
+    'mode: throttling\nobj: {"a" :"value # WIDGET_RETRY_LIMIT"}\n',
+    'obj: {\'a\'\t:"value # WIDGET_RETRY_LIMIT"}\n'
+  ])(
+    'keeps a quoted flow value after white space between a quoted key and its colon: %j',
+    async (source) => {
+      await expect(maskComments(source, 'yaml')).resolves.toBe(source);
+    }
+  );
+
+  it.each([
     'items: &defaults ["value # WIDGET_RETRY_LIMIT"]\n',
     'items: !!seq ["value # WIDGET_RETRY_LIMIT"]\n',
     '- &a ["value # WIDGET_RETRY_LIMIT"]\n',

@@ -14,7 +14,7 @@ import {
   normalizeMemoryScope,
   withConfidence
 } from './memory/store.js';
-import { expandInlineFlagValues } from './cli-args.js';
+import { hasSwitch, optionValue, tokenizeCliArgs } from './cli-args.js';
 
 const MEMORY_CATEGORIES = [
   'tooling',
@@ -39,12 +39,13 @@ function isCliMemoryType(value: string): value is CliMemoryType {
 }
 
 export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
-  const args = expandInlineFlagValues(rawArgs);
+  const tokens = tokenizeCliArgs(rawArgs);
   // Resolve project root: use CODEBASE_ROOT env or cwd (argv[2] is "memory", not a path)
   const cliRoot = process.env.CODEBASE_ROOT || process.cwd();
   const memoryPath = path.join(cliRoot, CODEBASE_CONTEXT_DIRNAME, MEMORY_FILENAME);
-  const subcommand = args[0]; // list | add | remove
-  const useJson = args.includes('--json');
+  const first = tokens[0];
+  const subcommand = first?.kind === 'value' ? first.text : undefined; // list | add | remove
+  const useJson = hasSwitch(tokens, 'json');
 
   const memoryUsage = 'Usage: codebase-context memory <list|add|remove>';
   const listUsage =
@@ -53,7 +54,7 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
     'Usage: codebase-context memory add --type <type> --category <category> --memory <text> --reason <text> [--scope-kind global|file|symbol] [--scope-file <path>] [--scope-symbol <name>] [--json]';
   const removeUsage = 'Usage: codebase-context memory remove <id> [--json]';
 
-  if (args.includes('--help')) {
+  if (hasSwitch(tokens, 'help')) {
     if (subcommand === 'list') console.log(listUsage);
     else if (subcommand === 'add') console.log(addUsage);
     else if (subcommand === 'remove') console.log(removeUsage);
@@ -81,20 +82,33 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
     process.exit(1);
   };
 
+  /**
+   * The value of the option at `tokens[index]` (its `=` value or the next plain argument),
+   * and the index of the last token it used. Exits with a usage error when there is none.
+   */
+  const requireOptionValue = (
+    index: number,
+    message: string,
+    usage: string
+  ): { value: string; last: number } => {
+    const { value, consumedNext } = optionValue(tokens, index);
+    if (value === undefined || value === '') return exitWithUsageError(message, usage);
+    return { value, last: consumedNext ? index + 1 : index };
+  };
+
   if (subcommand === 'list') {
     const memories = await readMemoriesFile(memoryPath);
     const opts: { category?: CliMemoryCategory; type?: CliMemoryType; query?: string } = {};
 
-    for (let i = 1; i < args.length; i++) {
-      if (args[i] === '--category') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError(
-            `Error: --category requires a value. Allowed: ${MEMORY_CATEGORIES.join(', ')}`,
-            listUsage
-          );
-        }
-
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.kind !== 'option') continue;
+      if (token.name === 'category') {
+        const { value, last } = requireOptionValue(
+          i,
+          `Error: --category requires a value. Allowed: ${MEMORY_CATEGORIES.join(', ')}`,
+          listUsage
+        );
         if (isCliMemoryCategory(value)) {
           opts.category = value;
         } else {
@@ -103,16 +117,13 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
             listUsage
           );
         }
-        i++;
-      } else if (args[i] === '--type') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError(
-            `Error: --type requires a value. Allowed: ${MEMORY_TYPES.join(', ')}`,
-            listUsage
-          );
-        }
-
+        i = last;
+      } else if (token.name === 'type') {
+        const { value, last } = requireOptionValue(
+          i,
+          `Error: --type requires a value. Allowed: ${MEMORY_TYPES.join(', ')}`,
+          listUsage
+        );
         if (isCliMemoryType(value)) {
           opts.type = value;
         } else {
@@ -121,16 +132,15 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
             listUsage
           );
         }
-        i++;
-      } else if (args[i] === '--query') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError('Error: --query requires a value.', listUsage);
-        }
+        i = last;
+      } else if (token.name === 'query') {
+        const { value, last } = requireOptionValue(
+          i,
+          'Error: --query requires a value.',
+          listUsage
+        );
         opts.query = value;
-        i++;
-      } else if (args[i] === '--json') {
-        // handled below
+        i = last;
       }
     }
 
@@ -169,16 +179,15 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
     let scopeFile: string | undefined;
     let scopeSymbol: string | undefined;
 
-    for (let i = 1; i < args.length; i++) {
-      if (args[i] === '--type') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError(
-            `Error: --type requires a value. Allowed: ${MEMORY_TYPES.join(', ')}`,
-            addUsage
-          );
-        }
-
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i];
+      if (token.kind !== 'option') continue;
+      if (token.name === 'type') {
+        const { value, last } = requireOptionValue(
+          i,
+          `Error: --type requires a value. Allowed: ${MEMORY_TYPES.join(', ')}`,
+          addUsage
+        );
         if (isCliMemoryType(value)) {
           type = value;
         } else {
@@ -187,16 +196,13 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
             addUsage
           );
         }
-        i++;
-      } else if (args[i] === '--category') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError(
-            `Error: --category requires a value. Allowed: ${MEMORY_CATEGORIES.join(', ')}`,
-            addUsage
-          );
-        }
-
+        i = last;
+      } else if (token.name === 'category') {
+        const { value, last } = requireOptionValue(
+          i,
+          `Error: --category requires a value. Allowed: ${MEMORY_CATEGORIES.join(', ')}`,
+          addUsage
+        );
         if (isCliMemoryCategory(value)) {
           category = value;
         } else {
@@ -205,26 +211,29 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
             addUsage
           );
         }
-        i++;
-      } else if (args[i] === '--memory') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError('Error: --memory requires a value.', addUsage);
-        }
+        i = last;
+      } else if (token.name === 'memory') {
+        const { value, last } = requireOptionValue(
+          i,
+          'Error: --memory requires a value.',
+          addUsage
+        );
         memory = value;
-        i++;
-      } else if (args[i] === '--reason') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError('Error: --reason requires a value.', addUsage);
-        }
+        i = last;
+      } else if (token.name === 'reason') {
+        const { value, last } = requireOptionValue(
+          i,
+          'Error: --reason requires a value.',
+          addUsage
+        );
         reason = value;
-        i++;
-      } else if (args[i] === '--scope-kind') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError('Error: --scope-kind requires a value.', addUsage);
-        }
+        i = last;
+      } else if (token.name === 'scope-kind') {
+        const { value, last } = requireOptionValue(
+          i,
+          'Error: --scope-kind requires a value.',
+          addUsage
+        );
         if (value === 'global' || value === 'file' || value === 'symbol') {
           scopeKind = value;
         } else {
@@ -233,23 +242,23 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
             addUsage
           );
         }
-        i++;
-      } else if (args[i] === '--scope-file') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError('Error: --scope-file requires a value.', addUsage);
-        }
+        i = last;
+      } else if (token.name === 'scope-file') {
+        const { value, last } = requireOptionValue(
+          i,
+          'Error: --scope-file requires a value.',
+          addUsage
+        );
         scopeFile = value;
-        i++;
-      } else if (args[i] === '--scope-symbol') {
-        const value = args[i + 1];
-        if (!value || value.startsWith('--')) {
-          exitWithUsageError('Error: --scope-symbol requires a value.', addUsage);
-        }
+        i = last;
+      } else if (token.name === 'scope-symbol') {
+        const { value, last } = requireOptionValue(
+          i,
+          'Error: --scope-symbol requires a value.',
+          addUsage
+        );
         scopeSymbol = value;
-        i++;
-      } else if (args[i] === '--json') {
-        // handled above
+        i = last;
       }
     }
 
@@ -311,9 +320,22 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
 
     console.log(`Added: [${id}] ${memory}`);
   } else if (subcommand === 'remove') {
-    const id = args.slice(1).find((value) => value !== '--json' && !value.startsWith('--'));
-    if (id === undefined) {
-      exitWithUsageError('Error: missing memory id.', removeUsage);
+    // Removing is destructive, so only one plain argument can name the memory. An unknown
+    // option may have taken the next argument as its value, and two ids are ambiguous.
+    const ids: string[] = [];
+    for (const token of tokens.slice(1)) {
+      if (token.kind === 'value') {
+        ids.push(token.text);
+      } else if (token.name !== 'json') {
+        exitWithUsageError(`Error: unknown option --${token.name}.`, removeUsage);
+      }
+    }
+    const [id] = ids;
+    if (id === undefined || ids.length > 1) {
+      exitWithUsageError(
+        id === undefined ? 'Error: missing memory id.' : 'Error: give exactly one memory id.',
+        removeUsage
+      );
       return;
     }
 

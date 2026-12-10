@@ -26,7 +26,8 @@ import { CODEX_SETUP_COMMAND, CODEX_SETUP_LABEL, handleInitCli } from './cli-ini
 import { handleMapCli } from './cli-map.js';
 import { loadProjectConfig } from './server/config.js';
 import { cliProjectOptions } from './cli-project-options.js';
-import { expandInlineFlagValues, readPortFlag } from './cli-args.js';
+import { hasSwitch, optionValue, readPortFlag, tokenizeCliArgs } from './cli-args.js';
+import type { CliToken } from './cli-args.js';
 
 analyzerRegistry.register(new AngularAnalyzer());
 analyzerRegistry.register(new NextJsAnalyzer());
@@ -204,21 +205,19 @@ function exitWithError(message: string): never {
   process.exit(1);
 }
 
-function parseFlags(argv: string[]): Flags {
+/**
+ * Options by name. A value is the inline `=` value (possibly empty) or the next plain argument;
+ * `true` means the option was given with no value. `--json` and `--help` are switches read
+ * separately, and positionals are ignored.
+ */
+function parseFlags(tokens: readonly CliToken[]): Flags {
   const flags: Flags = {};
-  for (let i = 1; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === '--json') continue;
-    if (arg.startsWith('--')) {
-      const key = arg.slice(2);
-      const next = argv[i + 1];
-      if (next && !next.startsWith('--')) {
-        flags[key] = next;
-        i++;
-      } else {
-        flags[key] = true;
-      }
-    }
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (token.kind !== 'option' || token.name === 'json' || token.name === 'help') continue;
+    const { value, consumedNext } = optionValue(tokens, i);
+    flags[token.name] = value ?? true;
+    if (consumedNext) i++;
   }
   return flags;
 }
@@ -228,7 +227,7 @@ function requireStringFlag(flags: Flags, key: string, usage: string): string {
   if (value === undefined) {
     exitWithError(`Error: --${key} is required\nUsage: ${usage}`);
   }
-  if (typeof value !== 'string') {
+  if (typeof value !== 'string' || value === '') {
     exitWithError(`Error: --${key} requires a value\nUsage: ${usage}`);
   }
   return value;
@@ -236,7 +235,7 @@ function requireStringFlag(flags: Flags, key: string, usage: string): string {
 
 function optionalStringFlag(flags: Flags, key: string, usage: string): string | undefined {
   const value = flags[key];
-  if (value === true) {
+  if (value === true || value === '') {
     exitWithError(`Error: --${key} requires a value\nUsage: ${usage}`);
   }
   return typeof value === 'string' ? value : undefined;
@@ -245,7 +244,7 @@ function optionalStringFlag(flags: Flags, key: string, usage: string): string | 
 function optionalPositiveIntFlag(flags: Flags, key: string, usage: string): number | undefined {
   const value = flags[key];
   if (value === undefined) return undefined;
-  if (typeof value !== 'string') {
+  if (typeof value !== 'string' || value === '') {
     exitWithError(`Error: --${key} requires a value\nUsage: ${usage}`);
   }
   const num = Number(value);
@@ -268,8 +267,7 @@ function booleanFlag(flags: Flags, key: string, usage: string): boolean {
 }
 
 export async function handleCliCommand(rawArgv: string[]): Promise<void> {
-  const argv = expandInlineFlagValues(rawArgv);
-  const rawCommand = argv[0];
+  const rawCommand = rawArgv[0];
 
   if (!rawCommand || rawCommand === '--help' || rawCommand === 'help') {
     printUsage();
@@ -285,8 +283,7 @@ export async function handleCliCommand(rawArgv: string[]): Promise<void> {
 
   const command: CliCommand = rawCommand;
 
-  // memory expands inline values itself; init parses --client=/--root= directly, so a
-  // root spelled `--root=--name` must reach it unsplit.
+  // memory, init and map read their own arguments.
   if (command === 'memory') {
     return handleMemoryCli(rawArgv.slice(1));
   }
@@ -296,17 +293,19 @@ export async function handleCliCommand(rawArgv: string[]): Promise<void> {
   }
 
   if (command === 'map') {
-    return handleMapCli(argv.slice(1));
+    return handleMapCli(rawArgv.slice(1));
   }
 
-  if (argv.slice(1).includes('--help')) {
+  const tokens = tokenizeCliArgs(rawArgv.slice(1));
+
+  if (hasSwitch(tokens, 'help')) {
     printUsage();
     return;
   }
 
-  const useJson = argv.includes('--json');
+  const useJson = hasSwitch(tokens, 'json');
 
-  const flags = parseFlags(argv);
+  const flags = parseFlags(tokens);
 
   const ctx = await initToolContext();
 

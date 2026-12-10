@@ -135,7 +135,9 @@ describe('CLI', () => {
       await fs.readFile(new URL('../package.json', import.meta.url), 'utf8')
     ) as { version: string };
     const output = logSpy.mock.calls.map((call) => String(call[0] ?? '').trim());
-    expect(output).toContain(`codex mcp add codebase-context -- npx -y codebase-context@${version}`);
+    expect(output).toContain(
+      `codex mcp add codebase-context -- npx -y codebase-context@${version}`
+    );
     expect(output).toContain(
       version.split('+', 1)[0].includes('-') ? 'Codex prerelease setup line:' : 'Codex setup line:'
     );
@@ -331,6 +333,56 @@ describe('CLI', () => {
     }
   );
 
+  it.each([
+    [['--query=--help'], '--help'],
+    [['--query=--json'], '--json'],
+    [['--query', 'foo', '--extra=--help'], 'foo']
+  ])('search keeps option text %j as a value, not as --help or --json', async (args, query) => {
+    toolMocks.dispatchTool.mockResolvedValue({
+      content: [{ type: 'text', text: JSON.stringify({ ok: true }) }]
+    });
+
+    await handleCliCommand(['search', ...args]);
+
+    expect(toolMocks.dispatchTool).toHaveBeenCalledWith(
+      'search_codebase',
+      { query, includeSnippets: true },
+      expect.objectContaining({ rootPath: expect.any(String) })
+    );
+  });
+
+  it('search ignores option-like arguments after --', async () => {
+    toolMocks.dispatchTool.mockResolvedValue({
+      content: [{ type: 'text', text: JSON.stringify({ ok: true }) }]
+    });
+
+    await handleCliCommand(['search', '--query', 'foo', '--', '--limit=3']);
+
+    expect(toolMocks.dispatchTool).toHaveBeenCalledWith(
+      'search_codebase',
+      { query: 'foo', includeSnippets: true },
+      expect.objectContaining({ rootPath: expect.any(String) })
+    );
+  });
+
+  it.each([['--json=false'], ['--json=']])(
+    'search rejects a value on the %s switch',
+    async (option) => {
+      await expect(handleCliCommand(['search', '--query', 'foo', option])).rejects.toThrow(
+        /--json takes no value/
+      );
+      expect(toolMocks.dispatchTool).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([['--embeddings='], ['--no-embeddings='], ['--embeddings=true']])(
+    'reindex rejects %s instead of switching the embedding mode',
+    async (option) => {
+      await expect(handleCliCommand(['reindex', option])).rejects.toThrow(/process\.exit:1/);
+      expect(cliContextMocks.indexer).not.toHaveBeenCalled();
+    }
+  );
+
   it('patterns errors on invalid category', async () => {
     await expect(handleCliCommand(['patterns', '--category', 'nope'])).rejects.toThrow(
       /process\.exit:1/
@@ -498,6 +550,97 @@ describe('CLI', () => {
       logSpy.mockClear();
       await handleMemoryCli(['list', '--type=gotcha', '--json']);
       expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? ''))).toHaveLength(1);
+    } finally {
+      if (originalEnvRoot === undefined) delete process.env.CODEBASE_ROOT;
+      else process.env.CODEBASE_ROOT = originalEnvRoot;
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('memory add saves a --memory= value that looks like an option', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-memory-dashed-'));
+    const originalEnvRoot = process.env.CODEBASE_ROOT;
+    process.env.CODEBASE_ROOT = tempDir;
+
+    try {
+      logSpy.mockClear();
+      await handleMemoryCli([
+        'add',
+        '--category',
+        'testing',
+        '--memory=--help',
+        '--reason=--json',
+        '--json'
+      ]);
+      const added = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? '')) as {
+        status: string;
+        memory: { memory: string; reason: string };
+      };
+      expect(added.status).toBe('added');
+      expect(added.memory).toMatchObject({ memory: '--help', reason: '--json' });
+    } finally {
+      if (originalEnvRoot === undefined) delete process.env.CODEBASE_ROOT;
+      else process.env.CODEBASE_ROOT = originalEnvRoot;
+      await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('memory remove never takes its id from an option value', async () => {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-memory-remove-'));
+    const originalEnvRoot = process.env.CODEBASE_ROOT;
+    process.env.CODEBASE_ROOT = tempDir;
+
+    const addMemory = async (text: string): Promise<string> => {
+      logSpy.mockClear();
+      await handleMemoryCli([
+        'add',
+        '--category',
+        'testing',
+        '--memory',
+        text,
+        '--reason',
+        'fixture',
+        '--json'
+      ]);
+      const added = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? '')) as {
+        memory: { id: string };
+      };
+      return added.memory.id;
+    };
+    const listIds = async (): Promise<string[]> => {
+      logSpy.mockClear();
+      await handleMemoryCli(['list', '--json']);
+      const listed = JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? '')) as Array<{
+        id: string;
+      }>;
+      return listed.map((memory) => memory.id).sort();
+    };
+
+    try {
+      const first = await addMemory('first memory');
+      const second = await addMemory('second memory');
+      const both = [first, second].sort();
+
+      // An unknown option on a destructive command is an error, not a guess at the id.
+      await expect(
+        handleMemoryCli(['remove', `--unknown=${first}`, second, '--json'])
+      ).rejects.toThrow(/process\.exit:1/);
+      await expect(handleMemoryCli(['remove', '--unknown', first, '--json'])).rejects.toThrow(
+        /process\.exit:1/
+      );
+      // Two ids are ambiguous: remove neither.
+      await expect(handleMemoryCli(['remove', first, second, '--json'])).rejects.toThrow(
+        /process\.exit:1/
+      );
+      expect(await listIds()).toEqual(both);
+
+      logSpy.mockClear();
+      await handleMemoryCli(['remove', '--json', second]);
+      expect(JSON.parse(String(logSpy.mock.calls.at(-1)?.[0] ?? ''))).toEqual({
+        status: 'removed',
+        id: second
+      });
+      expect(await listIds()).toEqual([first]);
     } finally {
       if (originalEnvRoot === undefined) delete process.env.CODEBASE_ROOT;
       else process.env.CODEBASE_ROOT = originalEnvRoot;

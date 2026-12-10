@@ -28,6 +28,12 @@ describe('readPortFlag', () => {
     expect(readPortFlag(['node', 'index.js', '--port=4001', '--port', '4000'])).toBe(4000);
   });
 
+  it('ignores --port when it is another option value or follows --', () => {
+    expect(readPortFlag(['node', 'index.js', '--http', '--extra=--port', '41234'])).toBeUndefined();
+    expect(readPortFlag(['node', 'index.js', '--http', '--', '--port=41234'])).toBeUndefined();
+    expect(readPortFlag(['node', 'index.js', '--http', '--', '--port', '41234'])).toBeUndefined();
+  });
+
   it.each([
     [['--port']],
     [['--port=']],

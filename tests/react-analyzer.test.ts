@@ -1,10 +1,168 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import os from 'node:os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { ReactAnalyzer } from '../src/analyzers/react/index';
 
+const REACT_CONTEXT_DI = { category: 'dependencyInjection', name: 'React Context' };
+
 describe('ReactAnalyzer', () => {
+  it.each([
+    [
+      'local namespace',
+      'Local',
+      'namespace C { export namespace AuthContext { export function Provider() { return <div />; } } }',
+      false
+    ],
+    [
+      'exported namespace',
+      'Feature',
+      'export namespace C { export namespace AuthContext { export function Provider() { return <div />; } } }',
+      false
+    ],
+    [
+      'type-only namespace',
+      'Feature',
+      'export namespace C { export namespace Types { export interface Props {} export type Id = string; } }',
+      true
+    ]
+  ])('resolves namespace shadowing for a %s', async (_label, outer, declaration, expected) => {
+    const code = `
+import * as C from './contexts';
+export namespace ${outer} {
+  ${declaration}
+  export function App() { return <C.AuthContext.Provider value={1}><div /></C.AuthContext.Provider>; }
+}`;
+    const result = await new ReactAnalyzer().analyze('feature.tsx', code);
+    const patterns = result.metadata.detectedPatterns ?? [];
+    (expected ? expect(patterns) : expect(patterns).not).toContainEqual(REACT_CONTEXT_DI);
+  });
+
+  it.each([
+    ['context basename', './AuthContext', null, null, true],
+    ['hyphenated basename', './auth-context', null, null, true],
+    ['dotted basename', './auth.context', null, null, true],
+    ['underscored basename with extension', './auth_context.tsx', null, null, true],
+    ['direct default export', './auth', 'auth.ts', 'export default createContext(0);', true],
+    [
+      'default export of a wrapped context',
+      './auth',
+      'auth.ts',
+      'const Auth = createContext(0) as Context<number>; export default Auth;',
+      true
+    ],
+    [
+      'aliased default export in a directory',
+      './auth',
+      'auth/index.ts',
+      'const Auth = React.createContext(0)!; export { Auth as default };',
+      true
+    ],
+    [
+      'JavaScript specifier for a TypeScript module',
+      './auth.js',
+      'auth.ts',
+      'export default (createContext(0) satisfies Context<number>);',
+      true
+    ],
+    ['plain object export', './auth', 'auth.ts', 'export default { Provider: () => null };', false],
+    ['missing module', './auth', null, null, false]
+  ])(
+    'detects a default-imported context for a %s',
+    async (_label, specifier, moduleFile, moduleCode, expected) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'react-context-'));
+      try {
+        if (moduleFile && moduleCode) {
+          const modulePath = path.join(dir, moduleFile);
+          await mkdir(path.dirname(modulePath), { recursive: true });
+          await writeFile(modulePath, moduleCode);
+        }
+        const code = `import Auth from '${specifier}';
+export function App() { return <Auth.Provider value={1}><div /></Auth.Provider>; }`;
+        const result = await new ReactAnalyzer().analyze(path.join(dir, 'feature.tsx'), code);
+        const patterns = result.metadata.detectedPatterns ?? [];
+        (expected ? expect(patterns) : expect(patterns).not).toContainEqual(REACT_CONTEXT_DI);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it.each([
+    [
+      'namespace import shadowed by a local variable',
+      "import * as C from './contexts'; export function App() { const C = { AuthContext: { Provider: () => <div /> } }; return <C.AuthContext.Provider value={1}><div /></C.AuthContext.Provider>; }",
+      false
+    ],
+    [
+      'context-named default import',
+      "import AuthContext from './AuthContext'; export function App() { return <AuthContext.Provider value={1}><div /></AuthContext.Provider>; }",
+      true
+    ],
+    [
+      'aliased named context import',
+      "import { AuthContext as Auth } from './contexts'; export function App() { return <Auth.Provider value={1}><div /></Auth.Provider>; }",
+      true
+    ],
+    [
+      'shadowed named import in a nested function',
+      "import { AuthContext as Auth } from './contexts'; export function App() { function Nested() { const Auth = { Provider: () => <div /> }; return <Auth.Provider />; } return <Nested />; }",
+      false
+    ],
+    [
+      'named import outside a nested shadow',
+      "import { AuthContext as Auth } from './contexts'; export function App() { function Nested() { const Auth = { Provider: () => <div /> }; return <Auth.Provider />; } return <Auth.Provider value={1}><Nested /></Auth.Provider>; }",
+      true
+    ],
+    [
+      'parameter shadow',
+      "import { AuthContext as Auth } from './contexts'; export function App(Auth: (p: { value: number }) => JSX.Element) { return <Auth value={1} />; }",
+      false
+    ],
+    [
+      'local context rendered directly',
+      "import { createContext } from 'react'; const Auth = createContext(0); export function App() { return <Auth value={1} />; }",
+      true
+    ],
+    [
+      'local context shadowed by a component',
+      "import { createContext } from 'react'; const Auth = createContext(0); export function App() { const Auth = (_p: { value: number }) => <div />; return <Auth value={1} />; }",
+      false
+    ],
+    [
+      'context-named import of a generic path',
+      "import AuthContext from './auth'; export function App() { return <AuthContext.Provider value={1}><div /></AuthContext.Provider>; }",
+      true
+    ],
+    [
+      'local default-exported context',
+      "import { createContext } from 'react'; const Auth = createContext(0) as React.Context<number>; export default Auth; export function App() { return <Auth.Provider value={1}><div /></Auth.Provider>; }",
+      true
+    ],
+    [
+      'shadowed namespace with a self-closing provider',
+      "import * as C from './contexts'; export function App() { const C = { AuthContext: { Provider: () => <div /> } }; return <C.AuthContext.Provider />; }",
+      false
+    ],
+    [
+      'standalone default-exported context',
+      "import { createContext } from 'react'; export default createContext(0);",
+      false,
+      true
+    ]
+  ])(
+    'preserves React context detection for a %s',
+    async (_label, code, expected, stateManagement) => {
+      const result = await new ReactAnalyzer().analyze('feature.tsx', code);
+      const patterns = result.metadata.detectedPatterns ?? [];
+      (expected ? expect(patterns) : expect(patterns).not).toContainEqual(REACT_CONTEXT_DI);
+      if (stateManagement) {
+        expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
+      }
+    }
+  );
+
   it('canAnalyze uses heuristics for non-JSX extensions', () => {
     const analyzer = new ReactAnalyzer();
 

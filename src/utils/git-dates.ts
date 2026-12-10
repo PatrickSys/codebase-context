@@ -3,11 +3,15 @@
  * Extracts file commit dates from git history for pattern momentum analysis
  */
 
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const commitDateCache = new Map<string, Map<string, Date>>();
+
+// The header text alone cannot frame a commit: every string without a NUL can
+// be a file name, so a path named `:::marker.ts` would read as a header.
+const COMMIT_HEADER_PREFIX = ':::';
 
 function normalizeRootPath(rootPath: string): string {
   return rootPath.replace(/\\/g, '/').toLowerCase();
@@ -46,10 +50,15 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
     // -z prints each path as-is and NUL-terminated. Without it Git quotes and
     // escapes "unusual" paths (e.g. "caf\303\251.ts" for café.ts), which then
     // never match the indexer's paths.
-    const { stdout } = await execAsync(
-      'git log -z --relative --format=":::%cd" --name-only --date=iso-strict',
+    // %x00 before the header makes every commit start with an empty field,
+    // which a path can never be (see parseFileCommitDates). Run git without a
+    // shell so cmd.exe never reads `%x00:::%` as a variable reference.
+    const { stdout } = await execFileAsync(
+      'git',
+      ['log', '-z', '--relative', '--format=%x00:::%cd', '--name-only', '--date=iso-strict'],
       {
         cwd: rootPath,
+        encoding: 'utf8',
         maxBuffer: 50 * 1024 * 1024 // 50MB buffer for large repos
       }
     );
@@ -72,21 +81,32 @@ export async function getFileCommitDates(rootPath: string): Promise<Map<string, 
 }
 
 /**
- * Parse `git log -z --format=":::%cd" --name-only` output, newest commit first.
+ * Parse `git log -z --format="%x00:::%cd" --name-only` output, newest commit first.
  *
- * Each commit is ":::DATE\0", then "\n" before its first path, then each path
- * followed by \0. Paths are kept exactly as Git prints them.
+ * Captured layout of two commits, one path for the newer and three for the older:
+ *   \0 :::DATE \0 \n first.ts \0 ... \0 :::DATE \0 \n a.ts \0 b.ts \0
+ * Every commit header is the field right after the empty field that the
+ * format's leading NUL produces, and a path is never empty, so the frame is
+ * unambiguous even when a path is named `:::2025-01-01T00:00:00Z`.
+ *
+ * Paths are kept exactly as Git prints them. Only the single "\n" Git writes
+ * before a commit's first path is dropped; a name that starts with a newline
+ * keeps its own one.
  *
  * @returns Map of each path to the date of the newest commit that touched it
  */
 export function parseFileCommitDates(output: string): Map<string, Date> {
   const fileDates = new Map<string, Date>();
+  const fields = output.split('\0');
   let currentDate: Date | null = null;
   let firstPathOfCommit = false;
 
-  for (const field of output.split('\0')) {
-    if (field.startsWith(':::')) {
-      currentDate = new Date(field.slice(3).trim());
+  for (let index = 0; index < fields.length; index += 1) {
+    const field = fields[index];
+    const afterHeaderMarker = index > 0 && fields[index - 1] === '';
+
+    if (afterHeaderMarker && field.startsWith(COMMIT_HEADER_PREFIX)) {
+      currentDate = new Date(field.slice(COMMIT_HEADER_PREFIX.length).trim());
       firstPathOfCommit = true;
       continue;
     }

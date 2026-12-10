@@ -1122,6 +1122,13 @@ describe('identifier anchors in lexical rescue', () => {
         admitted: false
       },
       {
+        name: 'a quoted hash inside a YAML literal block scalar',
+        language: 'yaml',
+        file: 'deploy/notes.yaml',
+        source: 'mode: throttling\nnote: |\n  "value # WIDGET_RETRY_LIMIT"',
+        admitted: true
+      },
+      {
         name: 'a whole-line comment in a file with an extra extension',
         language: 'plaintext',
         file: 'config/settings.conf',

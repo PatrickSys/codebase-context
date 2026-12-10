@@ -67,6 +67,20 @@ export function normalizeRepoPath(raw, repoPath, pathApi = path) {
   return repoRelativeFile(resolvedRepo, pathApi.resolve(resolvedRepo, raw.trim()), pathApi);
 }
 
+function addUniqueRepoFile(topFiles, raw, repoPath, pathApi = path) {
+  const normalized = normalizeRepoPath(raw, repoPath, pathApi);
+  if (!normalized) return;
+
+  if (pathApi === path.win32) {
+    const key = normalized.toLowerCase();
+    if (topFiles.some((file) => file.toLowerCase() === key)) return;
+  } else if (topFiles.includes(normalized)) {
+    return;
+  }
+
+  topFiles.push(normalized);
+}
+
 export function extractSearchFilesFromJson(value, repoPath, pathApi = path) {
   const topFiles = [];
   if (!value || typeof value !== 'object') return topFiles;
@@ -74,8 +88,7 @@ export function extractSearchFilesFromJson(value, repoPath, pathApi = path) {
   for (const entry of results) {
     // Dedupe here, before any caller slices the list to its rank cutoff, so a
     // repeated file can never occupy two of the top-3 slots.
-    const normalized = normalizeRepoPath(entry?.file ?? entry?.path ?? '', repoPath, pathApi);
-    if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
+    addUniqueRepoFile(topFiles, entry?.file ?? entry?.path ?? '', repoPath, pathApi);
   }
   return topFiles;
 }
@@ -199,11 +212,11 @@ export async function runCodebaseContextTask(task, repoPath, projectRoot, indexE
         for (const pattern of parsed.patterns) {
           // Pattern examples can be absolute too; the shared helper drops anything
           // outside the checkout instead of turning it into a fake relative hit.
-          const example = normalizeRepoPath(
+          addUniqueRepoFile(
+            topFiles,
             pattern?.bestExample ?? pattern?.example ?? '',
             repoPath
           );
-          if (example && !topFiles.includes(example)) topFiles.push(example);
         }
       }
     } catch {
@@ -251,8 +264,7 @@ export function runRipgrepTask(task, repoPath, indexElapsedMs = 0) {
       continue;
     }
     if (event.type !== 'match') continue;
-    const normalized = normalizeRepoPath(event.data?.path?.text ?? '', repoPath);
-    if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
+    addUniqueRepoFile(topFiles, event.data?.path?.text ?? '', repoPath);
     if (topFiles.length >= 5) break;
   }
   const payload = result.stdout.slice(0, 20_000);
@@ -281,16 +293,14 @@ function parseJCodeMunchPayload(result, repoPath) {
     const parsed = JSON.parse(payload);
     const results = Array.isArray(parsed.results) ? parsed.results : [];
     for (const entry of results) {
-      const normalized = normalizeRepoPath(entry.file ?? entry.path ?? '', repoPath);
-      if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
+      addUniqueRepoFile(topFiles, entry.file ?? entry.path ?? '', repoPath);
     }
   } catch {
     for (const line of payload.split('\n')) {
       if (!line.startsWith('s,')) continue;
       const columns = line.split(',');
       const fileColumn = columns[3] ?? columns[4];
-      const normalized = normalizeRepoPath(fileColumn ?? '', repoPath);
-      if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
+      addUniqueRepoFile(topFiles, fileColumn ?? '', repoPath);
     }
   }
   return { payload, topFiles };

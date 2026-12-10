@@ -270,15 +270,25 @@ async function main() {
   for (const laneId of lanes) {
     console.log(`\n=== Lane: ${laneId} ===`);
     try {
-      laneEvidence[laneId] = await runLane(laneId, manifest, repoCheckouts);
+      const lane = await runLane(laneId, manifest, repoCheckouts);
+      laneEvidence[laneId] = lane;
+      if ('reason' in lane) {
+        console.error(`  SETUP FAILED: ${lane.reason}`);
+        continue;
+      }
+
+      const { tasksTotal, tasksCompleted, tasksFailed, top3HitRate } = lane;
+      const top3Hits = Math.round((top3HitRate ?? 0) * tasksCompleted);
+      const rate = top3HitRate === null ? 'n/a' : `${(top3HitRate * 100).toFixed(1)}%`;
+      const failures = tasksFailed > 0 ? `, ${tasksFailed} failed` : '';
       console.log(
-        `  top-3 hit rate: ${laneEvidence[laneId].top3HitRate === null ? 'n/a' : (laneEvidence[laneId].top3HitRate * 100).toFixed(1) + '%'}`
+        `  top-3 hits: ${top3Hits}/${tasksCompleted} completed (${rate}), ${tasksCompleted}/${tasksTotal} tasks completed${failures}`
       );
       console.log(
-        `  avg tokens: ${laneEvidence[laneId].averageEstimatedTokens === null ? 'n/a' : Math.round(laneEvidence[laneId].averageEstimatedTokens)}`
+        `  avg tokens: ${lane.averageEstimatedTokens === null ? 'n/a' : Math.round(lane.averageEstimatedTokens)}`
       );
       console.log(
-        `  avg query ms: ${laneEvidence[laneId].averageQueryElapsedMs === null ? 'n/a' : Math.round(laneEvidence[laneId].averageQueryElapsedMs)}`
+        `  avg query ms: ${lane.averageQueryElapsedMs === null ? 'n/a' : Math.round(lane.averageQueryElapsedMs)}`
       );
     } catch (error) {
       laneEvidence[laneId] = { status: 'setup_failed', reason: error.message, taskResults: [] };

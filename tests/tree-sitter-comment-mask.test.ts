@@ -62,6 +62,45 @@ describe('YAML comment masking', () => {
     const masked = await maskComments("limits:\n  - '# WIDGET_RETRY_LIMIT'\n", 'yaml');
     expect(masked).toContain("'# WIDGET_RETRY_LIMIT'");
   });
+
+  it.each([
+    'items: [config#keep, "value # WIDGET_RETRY_LIMIT"]\n',
+    'items: [config#keep, "value\n  # WIDGET_RETRY_LIMIT"]\n',
+    'items: [config#keep, {"a":"x # WIDGET_RETRY_LIMIT"}]\n',
+    'obj: {"a":"x # WIDGET_RETRY_LIMIT"}\n',
+    "obj: {'it''s':\"x # WIDGET_RETRY_LIMIT\"}\n"
+  ])('keeps a quoted hash in a flow collection: %j', async (source) => {
+    await expect(maskComments(source, 'yaml')).resolves.toBe(source);
+  });
+
+  it.each(["key: prefix:'text", "key: a,'b", 'key: a["b', 'key: a{"b', 'items: [a\':"b'])(
+    'masks a comment after a quote inside a plain value: %s',
+    async (value) => {
+      const comment = '# WIDGET_RETRY_LIMIT';
+      await expect(maskComments(`${value} ${comment}\n`, 'yaml')).resolves.toBe(
+        `${value} ${' '.repeat(comment.length)}\n`
+      );
+    }
+  );
+});
+
+describe('plaintext comment masking', () => {
+  it.each([
+    ['# WIDGET_RETRY_LIMIT was removed', '\n'],
+    [' \t// WIDGET_RETRY_LIMIT was removed', '\r\n']
+  ])('masks a whole comment line: %s', async (line, newline) => {
+    const source = `${line}${newline}key = 1${newline}`;
+    await expect(maskComments(source, 'plaintext')).resolves.toBe(
+      `${' '.repeat(line.length)}${newline}key = 1${newline}`
+    );
+  });
+
+  it.each(['key = WIDGET_RETRY_LIMIT\n', 'key = WIDGET_RETRY_LIMIT # keep // keep\n'])(
+    'keeps plaintext content: %j',
+    async (source) => {
+      await expect(maskComments(source, 'plaintext')).resolves.toBe(source);
+    }
+  );
 });
 
 /** The YAML white-space rule must not relax comment starts in other fallback languages. */

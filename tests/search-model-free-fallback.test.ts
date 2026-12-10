@@ -1073,6 +1073,13 @@ describe('identifier anchors in lexical rescue', () => {
         admitted: true
       },
       {
+        name: 'a hash inside an unquoted YAML plain scalar',
+        language: 'yaml',
+        file: 'deploy/retries.yaml',
+        source: 'setting: config#WIDGET_RETRY_LIMIT\nmode: throttling',
+        admitted: true
+      },
+      {
         name: 'an XML comment after an apostrophe in text',
         language: 'xml',
         file: 'config/settings.xml',

@@ -588,7 +588,9 @@ export async function maskComments(source: string, language: string): Promise<st
   }
 
   if (language === 'plaintext') {
-    return source.replace(/^[ \t]*(?:#|\/\/).*/gm, (line) => ' '.repeat(line.length));
+    const leadingBom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
+    const content = source.slice(leadingBom.length);
+    return leadingBom + content.replace(/^[ \t]*(?:#|\/\/).*/gm, (line) => ' '.repeat(line.length));
   }
 
   const delimiters = fallbackCommentDelimiters.get(language);
@@ -773,15 +775,31 @@ function startsYamlNode(
   inFlow: boolean,
   quoteEnd: number | undefined
 ): boolean {
-  let previous = index - 1;
-  while (source[previous] === ' ' || source[previous] === '\t') previous -= 1;
-  const indicator = source[previous];
-  if (indicator === undefined || indicator === '\n' || indicator === '\r') return true;
-  if (indicator === ':') return previous < index - 1 || (inFlow && quoteEnd === previous - 1);
-  if (inFlow && '[{,'.includes(indicator)) return true;
-  if (indicator !== '-' && indicator !== '?') return false;
-  const before = source[previous - 1];
-  return before === undefined || /\s/.test(before);
+  while (true) {
+    let previous = index - 1;
+    while (source[previous] === ' ' || source[previous] === '\t') previous -= 1;
+    const indicator = source[previous];
+    if (indicator === undefined || indicator === '\n' || indicator === '\r') return true;
+    if (previous === 0 && indicator === '\uFEFF') return true;
+
+    if (previous < index - 1) {
+      let propertyStart = previous + 1;
+      while (propertyStart > 0 && !/[\s[\]{},]/.test(source[propertyStart - 1])) {
+        propertyStart -= 1;
+      }
+      // An anchor or tag is transparent only if it starts at a node boundary.
+      if (source[propertyStart] === '&' || source[propertyStart] === '!') {
+        index = propertyStart;
+        continue;
+      }
+    }
+
+    if (indicator === ':') return previous < index - 1 || (inFlow && quoteEnd === previous - 1);
+    if (inFlow && '[{,'.includes(indicator)) return true;
+    if (indicator !== '-' && indicator !== '?') return false;
+    const before = source[previous - 1];
+    return before === undefined || /\s/.test(before);
+  }
 }
 
 const LEXICAL_IDENTIFIER_CONTINUE = /(?:\p{ID_Continue}|[$]|\u200c|\u200d)/u;

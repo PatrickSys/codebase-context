@@ -76,3 +76,21 @@ describe('non-YAML comment masking', () => {
     expect(masked).toBe(`value${' '.repeat('#fragment'.length)}\n`);
   });
 });
+
+describe('YAML quote after a kept hash', () => {
+  const leaking = [
+    'pattern: prefix#["',
+    'a#{"',
+    'a#b,"',
+    'a#b:"'
+  ];
+  for (const line of leaking) {
+    it(`does not let a quote after a kept hash open a string: ${JSON.stringify(line)}`, async () => {
+      const source = `${line}\n# WIDGET_RETRY_LIMIT\n`;
+      const masked = await maskComments(source, 'yaml');
+      expect(masked).not.toBeNull();
+      expect(masked!.length).toBe(source.length);
+      expect(masked).not.toContain('WIDGET_RETRY_LIMIT');
+    });
+  }
+});

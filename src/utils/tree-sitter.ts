@@ -651,6 +651,9 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
   const chars = source.split('');
   let quote: string | undefined;
   let escaped = false;
+  // Set after a hash kept as plain-scalar text. Before that hash was kept, it masked the rest of
+  // its line, so no quote after it on that line may open a string that runs into later lines.
+  let inPlainHashLine = false;
 
   for (let index = 0; index < chars.length; index += 1) {
     const char = chars[index];
@@ -663,7 +666,18 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
       continue;
     }
 
-    if (opensString(source, index, delimiters.quotes)) {
+    if (char === '\n' || char === '\r') inPlainHashLine = false;
+
+    if (
+      delimiters.lineNeedsSpaceBefore &&
+      delimiters.line?.some((opening) => source.startsWith(opening, index)) &&
+      !isLineStartOrAfterSpace(source, index)
+    ) {
+      inPlainHashLine = true;
+      continue;
+    }
+
+    if (!inPlainHashLine && opensString(source, index, delimiters.quotes)) {
       quote = char;
       continue;
     }

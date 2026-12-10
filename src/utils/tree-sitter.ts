@@ -587,6 +587,12 @@ export async function maskComments(source: string, language: string): Promise<st
     return maskParsedComments(source, grammar);
   }
 
+  if (language === 'plaintext') {
+    const leadingBom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
+    const content = source.slice(leadingBom.length);
+    return leadingBom + content.replace(/^[ \t]*(?:#|\/\/).*/gm, (line) => ' '.repeat(line.length));
+  }
+
   const delimiters = fallbackCommentDelimiters.get(language);
   return delimiters ? maskDelimitedComments(source, delimiters) : source;
 }
@@ -649,24 +655,42 @@ async function maskParsedComments(source: string, language: string): Promise<str
 
 function maskDelimitedComments(source: string, delimiters: CommentDelimiters): string {
   const chars = source.split('');
+  const isYaml = delimiters.quotes === 'yaml';
   let quote: string | undefined;
   let escaped = false;
-  // Set after a hash kept as plain-scalar text. Before that hash was kept, it masked the rest of
-  // its line, so no quote after it on that line may open a string that runs into later lines.
+  let yamlFlowDepth = 0;
+  let yamlQuoteEnd: number | undefined;
+  // A kept plain-scalar hash blocks new nodes until a line break or flow separator.
   let inPlainHashLine = false;
 
   for (let index = 0; index < chars.length; index += 1) {
     const char = chars[index];
 
     if (quote) {
+      const yamlSingleQuote = isYaml && quote === "'";
       if (escaped) escaped = false;
-      // A YAML single-quoted scalar has no backslash escapes.
-      else if (char === '\\' && !(delimiters.quotes === 'yaml' && quote === "'")) escaped = true;
-      else if (char === quote) quote = undefined;
+      else if (char === '\\' && !yamlSingleQuote) escaped = true;
+      else if (char === quote) {
+        if (yamlSingleQuote && chars[index + 1] === quote) {
+          index += 1;
+        } else {
+          quote = undefined;
+          if (isYaml) yamlQuoteEnd = index;
+        }
+      }
       continue;
     }
 
     if (char === '\n' || char === '\r') inPlainHashLine = false;
+
+    if (yamlFlowDepth > 0) {
+      if (char === ']' || char === '}') {
+        yamlFlowDepth -= 1;
+        inPlainHashLine = false;
+      } else if (char === ',') {
+        inPlainHashLine = false;
+      }
+    }
 
     if (
       delimiters.lineNeedsSpaceBefore &&
@@ -677,7 +701,21 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
       continue;
     }
 
-    if (!inPlainHashLine && opensString(source, index, delimiters.quotes)) {
+    const inYamlFlow = yamlFlowDepth > 0;
+    if (
+      isYaml &&
+      !inPlainHashLine &&
+      (char === '[' || char === '{') &&
+      startsYamlNode(source, index, inYamlFlow, yamlQuoteEnd)
+    ) {
+      yamlFlowDepth += 1;
+      continue;
+    }
+
+    if (
+      !inPlainHashLine &&
+      opensString(source, index, delimiters.quotes, inYamlFlow, yamlQuoteEnd)
+    ) {
       quote = char;
       continue;
     }
@@ -716,22 +754,52 @@ function isLineStartOrAfterSpace(source: string, index: number): boolean {
   );
 }
 
-function opensString(source: string, index: number, quotes: CommentDelimiters['quotes']): boolean {
+function opensString(
+  source: string,
+  index: number,
+  quotes: CommentDelimiters['quotes'],
+  inYamlFlow: boolean,
+  yamlQuoteEnd: number | undefined
+): boolean {
   const char = source[index];
   if (char !== '"' && char !== "'" && char !== '`') return false;
   if (quotes === 'none') return false;
   if (quotes === 'prose') return char !== "'" || !/[\p{L}\p{N}]/u.test(source[index - 1] ?? '');
   if (quotes !== 'yaml') return true;
-  if (char === '`') return false;
-  // A YAML scalar starts a line or follows `:`, `[`, `{`, `,` or a standalone `-` or `?`.
-  let previous = index - 1;
-  while (source[previous] === ' ' || source[previous] === '\t') previous -= 1;
-  const indicator = source[previous];
-  if (indicator === undefined || indicator === '\n' || indicator === '\r') return true;
-  if (':[{,'.includes(indicator)) return true;
-  if (indicator !== '-' && indicator !== '?') return false;
-  const before = source[previous - 1];
-  return before === undefined || /\s/.test(before);
+  return char !== '`' && startsYamlNode(source, index, inYamlFlow, yamlQuoteEnd);
+}
+
+function startsYamlNode(
+  source: string,
+  index: number,
+  inFlow: boolean,
+  quoteEnd: number | undefined
+): boolean {
+  while (true) {
+    let previous = index - 1;
+    while (source[previous] === ' ' || source[previous] === '\t') previous -= 1;
+    const indicator = source[previous];
+    if (indicator === undefined || indicator === '\n' || indicator === '\r') return true;
+    if (previous === 0 && indicator === '\uFEFF') return true;
+
+    if (previous < index - 1) {
+      let propertyStart = previous + 1;
+      while (propertyStart > 0 && !/[\s[\]{},]/.test(source[propertyStart - 1])) {
+        propertyStart -= 1;
+      }
+      // An anchor or tag is transparent only if it starts at a node boundary.
+      if (source[propertyStart] === '&' || source[propertyStart] === '!') {
+        index = propertyStart;
+        continue;
+      }
+    }
+
+    if (indicator === ':') return previous < index - 1 || (inFlow && quoteEnd === previous - 1);
+    if (inFlow && '[{,'.includes(indicator)) return true;
+    if (indicator !== '-' && indicator !== '?') return false;
+    const before = source[previous - 1];
+    return before === undefined || /\s/.test(before);
+  }
 }
 
 const LEXICAL_IDENTIFIER_CONTINUE = /(?:\p{ID_Continue}|[$]|\u200c|\u200d)/u;

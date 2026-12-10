@@ -1080,6 +1080,69 @@ describe('identifier anchors in lexical rescue', () => {
         admitted: true
       },
       {
+        name: 'a quoted YAML hash after a plain hash in a flow list',
+        language: 'yaml',
+        file: 'deploy/limits.yaml',
+        source: 'items: [config#keep, "value # WIDGET_RETRY_LIMIT"]\nmode: throttling',
+        admitted: true
+      },
+      {
+        name: 'a multiline quoted YAML hash after a plain hash in a flow list',
+        language: 'yaml',
+        file: 'deploy/limits.yaml',
+        source: 'items: [config#keep, "value\n  # WIDGET_RETRY_LIMIT"]\nmode: throttling',
+        admitted: true
+      },
+      {
+        name: 'a quoted YAML hash in a flow list after an anchor',
+        language: 'yaml',
+        file: 'deploy/limits.yaml',
+        source: 'items: &defaults ["value # WIDGET_RETRY_LIMIT"]\nmode: throttling',
+        admitted: true
+      },
+      {
+        name: 'a quoted YAML hash in a flow list after a leading byte-order mark',
+        language: 'yaml',
+        file: 'deploy/limits.yaml',
+        source: '\uFEFF[config, "value # WIDGET_RETRY_LIMIT"]\nmode: throttling',
+        admitted: true
+      },
+      {
+        name: 'a YAML comment after a colon and quote inside a plain value',
+        language: 'yaml',
+        file: 'deploy/settings.yaml',
+        source: "key: prefix:'text # WIDGET_RETRY_LIMIT\nmode: throttling",
+        admitted: false
+      },
+      {
+        name: 'a YAML comment after a comma and quote inside a block plain value',
+        language: 'yaml',
+        file: 'deploy/settings.yaml',
+        source: "key: a,'b # WIDGET_RETRY_LIMIT\nmode: throttling",
+        admitted: false
+      },
+      {
+        name: 'a whole-line comment in a file with an extra extension',
+        language: 'plaintext',
+        file: 'config/settings.conf',
+        source: '# WIDGET_RETRY_LIMIT was removed\nmode: throttling',
+        admitted: false
+      },
+      {
+        name: 'a whole-line comment after a leading byte-order mark in a file with an extra extension',
+        language: 'plaintext',
+        file: 'config/settings.conf',
+        source: '\uFEFF# WIDGET_RETRY_LIMIT was removed\nmode: throttling',
+        admitted: false
+      },
+      {
+        name: 'a real identifier in a file with an extra extension',
+        language: 'plaintext',
+        file: 'config/settings.conf',
+        source: 'key = WIDGET_RETRY_LIMIT\nmode: throttling',
+        admitted: true
+      },
+      {
         name: 'an XML comment after an apostrophe in text',
         language: 'xml',
         file: 'config/settings.xml',

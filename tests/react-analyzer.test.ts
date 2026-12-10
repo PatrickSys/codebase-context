@@ -193,6 +193,86 @@ export const ThemeContext = createContext("light");
     expect(patterns).not.toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
   });
 
+  it('does not treat a component member named Provider as context injection', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'LayoutShell.tsx');
+    const code = `
+import { Layout } from "./layout";
+
+export function LayoutShell() {
+  return <Layout.Provider value={1}><Child /></Layout.Provider>;
+}
+`;
+
+    const result = await analyzer.analyze(filePath, code);
+    const patterns = (result.metadata.detectedPatterns || []) as Array<{
+      category: string;
+      name: string;
+    }>;
+
+    expect(patterns).not.toContainEqual({
+      category: 'dependencyInjection',
+      name: 'React Context'
+    });
+    expect(patterns).not.toContainEqual({ category: 'stateManagement', name: 'React Context' });
+  });
+
+  it('counts a provider only when the tag is bound to a context', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'ThemeProvider.tsx');
+    const localContext = `
+import { createContext } from "react";
+
+const ThemeContext = createContext("light");
+
+export function ThemeProvider() {
+  return <ThemeContext.Provider value="dark"><Child /></ThemeContext.Provider>;
+}
+`;
+    const importedContext = `
+import { AuthContext } from "./auth-context";
+
+export function AuthGate() {
+  return <AuthContext.Provider value={null}><Child /></AuthContext.Provider>;
+}
+`;
+
+    for (const code of [localContext, importedContext]) {
+      const result = await analyzer.analyze(filePath, code);
+      const patterns = (result.metadata.detectedPatterns || []) as Array<{
+        category: string;
+        name: string;
+      }>;
+
+      expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
+      expect(patterns).toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+    }
+  });
+
+  it('detects React 19 direct context rendering as injection', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'ThemeSwitcher.tsx');
+    const code = `
+import { createContext, useState } from "react";
+
+const ThemeContext = createContext("light");
+
+export function ThemeSwitcher() {
+  const [theme] = useState("dark");
+  return <ThemeContext value={theme}><Child /></ThemeContext>;
+}
+`;
+
+    const result = await analyzer.analyze(filePath, code);
+    const patterns = (result.metadata.detectedPatterns || []) as Array<{
+      category: string;
+      name: string;
+    }>;
+
+    expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
+    expect(patterns).toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+  });
+
   it('detects React 19 action and optimistic hooks', async () => {
     const analyzer = new ReactAnalyzer();
     const filePath = path.join(process.cwd(), 'src', 'components', 'CheckoutForm.tsx');

@@ -351,6 +351,7 @@ function summarizeReactProgram(
   const components: CodeComponent[] = [];
   const builtinHooksUsed = new Set<string>();
   const customHooks = new Set<string>();
+  const contextBindings = collectContextBindings(program);
   let usesContext = false;
   let injectsContext = false;
   let usesMemoization = false;
@@ -404,7 +405,26 @@ function summarizeReactProgram(
       if (tagName === 'Suspense' || tagName === 'React.Suspense') {
         usesSuspense = true;
       }
-      if (tagName?.endsWith('.Provider') || tagName?.endsWith('.Consumer')) {
+      if (tagName?.endsWith('.Provider')) {
+        const contextName = tagName.slice(0, -'.Provider'.length);
+        if (contextBindings.created.has(contextName) || contextBindings.imported.has(contextName)) {
+          usesContext = true;
+          injectsContext = true;
+        }
+      } else if (tagName?.endsWith('.Consumer')) {
+        usesContext = true;
+        injectsContext = true;
+      } else if (
+        tagName &&
+        contextBindings.created.has(tagName) &&
+        node.openingElement.attributes.some(
+          (attribute) =>
+            attribute.type === 'JSXAttribute' &&
+            attribute.name.type === 'JSXIdentifier' &&
+            attribute.name.name === 'value'
+        )
+      ) {
+        // React 19 renders a context directly as its own provider.
         usesContext = true;
         injectsContext = true;
       }
@@ -462,6 +482,58 @@ function summarizeReactProgram(
     usesOptimistic,
     usesFormStatus
   };
+}
+
+function collectContextBindings(program: TSESTree.Program): {
+  created: Set<string>;
+  imported: Set<string>;
+} {
+  const created = new Set<string>();
+  const imported = new Set<string>();
+
+  const addVariables = (declaration: TSESTree.Node | null | undefined): void => {
+    if (declaration?.type !== 'VariableDeclaration') return;
+    for (const declarator of declaration.declarations) {
+      if (declarator.id.type === 'Identifier' && isCreateContextCall(declarator.init)) {
+        created.add(declarator.id.name);
+      }
+    }
+  };
+
+  for (const statement of program.body) {
+    if (statement.type === 'ImportDeclaration') {
+      for (const specifier of statement.specifiers) {
+        const localName = specifier.local.name;
+        if (specifier.type === 'ImportSpecifier') {
+          const importedName = getModuleExportedName(specifier.imported);
+          if (localName.endsWith('Context') || importedName.endsWith('Context')) {
+            imported.add(localName);
+          }
+        } else if (localName.endsWith('Context')) {
+          imported.add(localName);
+        }
+      }
+      continue;
+    }
+    addVariables(statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement);
+  }
+
+  return { created, imported };
+}
+
+function isCreateContextCall(node: TSESTree.Node | null | undefined): boolean {
+  if (!node || node.type !== 'CallExpression') return false;
+  const callee = node.callee;
+  if (callee.type === 'Identifier') {
+    return callee.name === 'createContext';
+  }
+  return (
+    callee.type === 'MemberExpression' &&
+    callee.object.type === 'Identifier' &&
+    callee.object.name === 'React' &&
+    callee.property.type === 'Identifier' &&
+    callee.property.name === 'createContext'
+  );
 }
 
 function addReactUseBindings(bindings: Set<string>, specifiers: TSESTree.ImportClause[]): void {

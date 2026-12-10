@@ -72,6 +72,48 @@ describe('niche benchmark codebase-context lane', () => {
   });
 });
 
+describe('niche benchmark path containment', () => {
+  // Windows paths are case-insensitive: the same checkout can come back with a
+  // different drive or segment case than the one the runner was given.
+  const winRepo = 'E:\\app\\Checkout';
+
+  it('relativizes a differently-cased Windows path and dedupes it', () => {
+    const files = extractSearchFilesFromJson(
+      {
+        results: [{ file: 'e:\\app\\checkout\\lib\\plain.ts' }, { file: 'lib/plain.ts' }]
+      },
+      winRepo,
+      path.win32
+    );
+    expect(files).toEqual(['lib/plain.ts']);
+    // The drive-stripped 'app/checkout/lib/plain.ts' used to match the pattern
+    // and hand out top-3 credit for a file the checkout does not contain.
+    expect(scoreTaskResult({ expectedFilePatterns: ['app'] } as never, { topFiles: files }).top3Hit).toBe(
+      false
+    );
+  });
+
+  it('drops absolute and relative results that resolve outside the checkout', () => {
+    const outside = extractSearchFilesFromJson(
+      {
+        results: [{ file: 'E:\\other\\checkout\\lib\\plain.ts' }, { file: '../outside/lib/plain.ts' }]
+      },
+      winRepo,
+      path.win32
+    );
+    expect(outside).toEqual([]);
+  });
+
+  it('keeps the same-case control relative to the checkout', () => {
+    const files = extractSearchFilesFromJson(
+      { results: [{ file: 'E:\\app\\Checkout\\lib\\plain.ts' }] },
+      winRepo,
+      path.win32
+    );
+    expect(files).toEqual(['lib/plain.ts']);
+  });
+});
+
 describe('niche benchmark scoring', () => {
   it('marks top-3 pattern hits without tuning scores upward', () => {
     const task = manifest.tasks.find((entry) => entry.id === 'as-sym-01');

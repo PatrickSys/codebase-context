@@ -32,22 +32,45 @@ function runCommand(command, args, options = {}) {
   };
 }
 
-export function extractSearchFilesFromJson(value, repoPath) {
+/**
+ * Turn an absolute file path into a repo-relative path, or null when the file is
+ * not inside the checkout.
+ *
+ * `pathApi` defaults to node:path and is injectable so Windows semantics can be
+ * tested on Linux CI. path.win32.relative compares case-insensitively, which is
+ * the whole point: a result like e:\app\checkout\lib\plain.ts belongs to the
+ * E:\app\Checkout checkout. A prefix test with startsWith() cannot express that,
+ * and normalizing an absolute path instead (which strips the drive letter and
+ * leaves app/checkout/lib/plain.ts) invents a relative path that then matches
+ * expected-file patterns by accident.
+ */
+export function repoRelativeFile(resolvedRepo, resolvedFile, pathApi = path) {
+  const rel = pathApi.relative(resolvedRepo, resolvedFile);
+  if (!rel || pathApi.isAbsolute(rel)) return null;
+  // '..' or '..\\x' means the file resolves outside the checkout; drop it rather
+  // than normalize it into a fake relative path.
+  if (rel === '..' || rel.startsWith(`..${pathApi.sep}`)) return null;
+  return normalizeRelativePath(rel);
+}
+
+/**
+ * Resolve a raw path reported by a lane (absolute or repo-relative) against the
+ * checkout and return it repo-relative, or null when it escapes the checkout.
+ */
+export function normalizeRepoPath(raw, repoPath, pathApi = path) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const resolvedRepo = pathApi.resolve(repoPath);
+  return repoRelativeFile(resolvedRepo, pathApi.resolve(resolvedRepo, raw.trim()), pathApi);
+}
+
+export function extractSearchFilesFromJson(value, repoPath, pathApi = path) {
   const topFiles = [];
   if (!value || typeof value !== 'object') return topFiles;
   const results = Array.isArray(value.results) ? value.results : [];
-  const resolvedRepo = path.resolve(repoPath);
   for (const entry of results) {
-    const raw = entry?.file ?? entry?.path ?? '';
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    // Relativize before normalizing: normalizing first strips a Windows drive letter
-    // and leaves a bogus relative path that never matches the checkout prefix.
-    const resolvedFile = path.resolve(resolvedRepo, raw.trim());
-    const normalized = normalizeRelativePath(
-      resolvedFile.startsWith(resolvedRepo + path.sep)
-        ? path.relative(resolvedRepo, resolvedFile)
-        : raw
-    );
+    // Dedupe here, before any caller slices the list to its rank cutoff, so a
+    // repeated file can never occupy two of the top-3 slots.
+    const normalized = normalizeRepoPath(entry?.file ?? entry?.path ?? '', repoPath, pathApi);
     if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
   }
   return topFiles;
@@ -166,8 +189,13 @@ export async function runCodebaseContextTask(task, repoPath, projectRoot, indexE
       topFiles = extractSearchFilesFromJson(parsed, repoPath);
       if (topFiles.length === 0 && Array.isArray(parsed.patterns)) {
         for (const pattern of parsed.patterns) {
-          const example = normalizeRelativePath(pattern?.bestExample ?? pattern?.example ?? '');
-          if (example) topFiles.push(example);
+          // Pattern examples can be absolute too; the shared helper drops anything
+          // outside the checkout instead of turning it into a fake relative hit.
+          const example = normalizeRepoPath(
+            pattern?.bestExample ?? pattern?.example ?? '',
+            repoPath
+          );
+          if (example && !topFiles.includes(example)) topFiles.push(example);
         }
       }
     } catch {
@@ -215,7 +243,7 @@ export function runRipgrepTask(task, repoPath, indexElapsedMs = 0) {
       continue;
     }
     if (event.type !== 'match') continue;
-    const normalized = normalizeRelativePath(event.data?.path?.text ?? '');
+    const normalized = normalizeRepoPath(event.data?.path?.text ?? '', repoPath);
     if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
     if (topFiles.length >= 5) break;
   }
@@ -233,7 +261,7 @@ export function runRipgrepTask(task, repoPath, indexElapsedMs = 0) {
   };
 }
 
-function parseJCodeMunchPayload(result) {
+function parseJCodeMunchPayload(result, repoPath) {
   const textParts = Array.isArray(result?.content)
     ? result.content
         .map((item) => (typeof item?.text === 'string' ? item.text.trim() : ''))
@@ -245,7 +273,7 @@ function parseJCodeMunchPayload(result) {
     const parsed = JSON.parse(payload);
     const results = Array.isArray(parsed.results) ? parsed.results : [];
     for (const entry of results) {
-      const normalized = normalizeRelativePath(entry.file ?? entry.path ?? '');
+      const normalized = normalizeRepoPath(entry.file ?? entry.path ?? '', repoPath);
       if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
     }
   } catch {
@@ -253,7 +281,7 @@ function parseJCodeMunchPayload(result) {
       if (!line.startsWith('s,')) continue;
       const columns = line.split(',');
       const fileColumn = columns[3] ?? columns[4];
-      const normalized = normalizeRelativePath(fileColumn ?? '');
+      const normalized = normalizeRepoPath(fileColumn ?? '', repoPath);
       if (normalized && !topFiles.includes(normalized)) topFiles.push(normalized);
     }
   }
@@ -282,7 +310,7 @@ export async function warmJCodeMunchRepo(repoPath) {
           extra_ignore_patterns: ['.codebase-context/**', 'node_modules/**']
         }
       });
-      const { payload } = parseJCodeMunchPayload(indexResult);
+      const { payload } = parseJCodeMunchPayload(indexResult, repoPath);
       let repoName = null;
       try {
         const parsed = JSON.parse(payload || '{}');
@@ -331,7 +359,7 @@ export async function runJCodeMunchTask(task, repoPath, repoName, indexElapsedMs
         }
       });
       const queryElapsedMs = Date.now() - started;
-      const { payload, topFiles } = parseJCodeMunchPayload(result);
+      const { payload, topFiles } = parseJCodeMunchPayload(result, repoPath);
       const score = scoreTaskResult(task, { payload, topFiles });
       return {
         status: 'completed',

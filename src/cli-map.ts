@@ -21,6 +21,7 @@ import { loadProjectConfig } from './server/config.js';
 import { cliProjectOptions } from './cli-project-options.js';
 import { inspectIndexDiskState, permitsFirstBuild } from './core/index-generation.js';
 import { IndexCorruptedError } from './errors/index.js';
+import { hasSwitch, tokenizeCliArgs } from './cli-args.js';
 
 function resolveMapRootPath(): string {
   return path.resolve(process.env.CODEBASE_ROOT ?? process.cwd());
@@ -42,11 +43,15 @@ function printMapUsage(): void {
 }
 
 export async function handleMapCli(args: string[]): Promise<void> {
-  const useJson = args.includes('--json');
-  const usePretty = args.includes('--pretty');
-  const useExport = args.includes('--export');
-  const useFull = args.includes('--full');
-  const showHelp = args.includes('--help') || args.includes('-h');
+  // Read switches from whole options only, so `--note=--export` never writes a file.
+  const tokens = tokenizeCliArgs(args);
+  const useJson = hasSwitch(tokens, 'json');
+  const usePretty = hasSwitch(tokens, 'pretty');
+  const useExport = hasSwitch(tokens, 'export');
+  const useFull = hasSwitch(tokens, 'full');
+  const showHelp =
+    hasSwitch(tokens, 'help') ||
+    tokens.some((token) => token.kind === 'value' && !token.afterTerminator && token.text === '-h');
 
   if (showHelp) {
     printMapUsage();

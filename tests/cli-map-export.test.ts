@@ -1,7 +1,8 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtemp, rm, access, readFile, writeFile } from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { handleCliCommand } from '../src/cli.js';
 import { handleMapCli } from '../src/cli-map.js';
 import { resolveIndexArtifact } from '../src/core/index-generation.js';
 
@@ -57,6 +58,22 @@ describe('handleMapCli --export', () => {
       const content = await readFile(path.join(tmpDir, 'CODEBASE_MAP.md'), 'utf-8');
       expect(content).toContain('# Codebase Map');
     } finally {
+      if (original === undefined) delete process.env.CODEBASE_ROOT;
+      else process.env.CODEBASE_ROOT = original;
+    }
+  });
+
+  it('does not export when --export is only the value of another option', async () => {
+    tmpDir = await mkdtemp(path.join(os.tmpdir(), 'cli-map-inline-'));
+    const original = process.env.CODEBASE_ROOT;
+    process.env.CODEBASE_ROOT = tmpDir;
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      await handleCliCommand(['map', '--note=--export']);
+      await expect(access(path.join(tmpDir, 'CODEBASE_MAP.md'))).rejects.toThrow();
+      expect(String(log.mock.calls.at(-1)?.[0] ?? '')).toContain('# Codebase Map');
+    } finally {
+      log.mockRestore();
       if (original === undefined) delete process.env.CODEBASE_ROOT;
       else process.env.CODEBASE_ROOT = original;
     }

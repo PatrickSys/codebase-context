@@ -530,6 +530,11 @@ interface CommentDelimiters {
   line?: readonly string[];
   /** Openers that look like a line comment but are code, such as PHP 8 `#[` attributes. */
   notLine?: readonly string[];
+  /**
+   * YAML only treats a line opener as a comment at the start of a line or after white space,
+   * so a hash inside a plain scalar (`config#WIDGET`) is value text.
+   */
+  lineNeedsSpaceBefore?: boolean;
   block?: readonly (readonly [string, string])[];
   /**
    * Where a quote opens a string. Unset, every quote does. `prose` also has text outside
@@ -562,7 +567,7 @@ const fallbackCommentDelimiters = new Map<string, CommentDelimiters>([
   ['sql', { line: ['--'], block: slashBlock }],
   ['shellscript', hashLine],
   ['ruby', hashLine],
-  ['yaml', { line: ['#'], quotes: 'yaml' }],
+  ['yaml', { line: ['#'], lineNeedsSpaceBefore: true, quotes: 'yaml' }],
   ['toml', hashLine],
   ['graphql', hashLine],
   ['html', markupComments],
@@ -674,7 +679,8 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
       index -= 1;
     } else if (
       delimiters.line?.some((opening) => source.startsWith(opening, index)) &&
-      !delimiters.notLine?.some((opening) => source.startsWith(opening, index))
+      !delimiters.notLine?.some((opening) => source.startsWith(opening, index)) &&
+      (!delimiters.lineNeedsSpaceBefore || isLineStartOrAfterSpace(source, index))
     ) {
       while (index < chars.length && chars[index] !== '\n' && chars[index] !== '\r') {
         chars[index] = ' ';
@@ -685,6 +691,13 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
   }
 
   return chars.join('');
+}
+
+function isLineStartOrAfterSpace(source: string, index: number): boolean {
+  const before = source[index - 1];
+  return (
+    before === undefined || before === ' ' || before === '\t' || before === '\n' || before === '\r'
+  );
 }
 
 function opensString(source: string, index: number, quotes: CommentDelimiters['quotes']): boolean {

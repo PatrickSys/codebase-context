@@ -126,6 +126,56 @@ describe('detectPythonConventions', () => {
     }
   );
 
+  it('detects FastAPI Depends imported inside a router factory', () => {
+    const code = [
+      'from myapp.params import Depends',
+      '',
+      'def make_router():',
+      '    from fastapi import APIRouter, Depends',
+      '    router = APIRouter()',
+      '    @router.get("/")',
+      '    def route(db=Depends(get_db)):',
+      '        return db',
+      '    return router'
+    ].join('\n');
+
+    expect(
+      detectPythonConventions(code).filter(({ category }) => category === 'dependencyInjection')
+    ).toEqual([{ category: 'dependencyInjection', name: 'FastAPI Depends()' }]);
+  });
+
+  it('detects FastAPI Security imported inside a function', () => {
+    const code = [
+      'import fastapi',
+      'from myapp.auth import Security',
+      '',
+      'def guard(checker):',
+      '    from fastapi import Security',
+      '    return Security(checker)'
+    ].join('\n');
+
+    expect(detectPythonConventions(code)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+  });
+
+  it('detects a fallback FastAPI Depends import after ImportError', () => {
+    const code = [
+      'import fastapi',
+      'try:',
+      '    from myapp.compat import Depends',
+      'except ImportError:',
+      '    from fastapi import Depends',
+      '',
+      'def route(db=Depends(get_db)):',
+      '    return db'
+    ].join('\n');
+
+    expect(detectPythonConventions(code)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+  });
+
   it('reads FastAPI imports continued with a backslash', () => {
     const continued = [
       'from fastapi import APIRouter, \\',

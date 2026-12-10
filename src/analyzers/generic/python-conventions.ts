@@ -21,7 +21,105 @@ interface PythonConvention {
   /** The file must belong to this framework (import or package reference). */
   framework: RegExp;
   use: RegExp;
+  /** Stricter use test for conventions where the spelling must be import-bound. */
+  isUsed?: (code: string) => boolean;
   definition?: RegExp;
+}
+
+const FASTAPI_DI_MODULES = new Set(['params', 'security', 'param_functions', 'dependencies']);
+const FASTAPI_DI_PRIMITIVES = new Set(['Depends', 'Security']);
+// `from <module> import <specifiers>` (a parenthesized list may span lines) or
+// `import <modules>`, in source order.
+const PYTHON_IMPORT =
+  /^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/gm;
+
+/** What a local name was last imported as: a FastAPI DI callable, a FastAPI module, or other. */
+type FastApiBinding = 'callable' | 'module' | 'other';
+
+function isFastApiModule(moduleName: string): boolean {
+  return moduleName === 'fastapi' || moduleName.startsWith('fastapi.');
+}
+
+/**
+ * Local names bound by the file's imports, the last import of a name winning, so
+ * `from myapp.security import Security` after a FastAPI import replaces it.
+ * Returns whether `from fastapi import *` appears too.
+ */
+function parseFastApiBindings(code: string): {
+  names: Map<string, FastApiBinding>;
+  starImport: boolean;
+} {
+  const names = new Map<string, FastApiBinding>();
+  let starImport = false;
+  // Join explicit line continuations so `from fastapi import \` + `Depends` parses.
+  const joined = code.replace(/\\[ \t]*\r?\n/g, ' ');
+
+  for (const match of joined.matchAll(PYTHON_IMPORT)) {
+    const fromModule = match[1];
+    if (fromModule !== undefined) {
+      // Inside the framework's own package the primitive is imported relatively
+      // (`from .params import Depends`), which is still a real binding.
+      const fromPackage = fromModule.startsWith('.');
+      const trusted = fromPackage || isFastApiModule(fromModule);
+      for (const rawSpecifier of match[2].replace(/[()]/g, '').split(',')) {
+        const specifier = rawSpecifier.trim();
+        if (specifier === '*') {
+          if (isFastApiModule(fromModule)) starImport = true;
+          continue;
+        }
+        const parsed = /^(\w+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(specifier);
+        if (!parsed) continue;
+        const local = parsed[2] ?? parsed[1];
+        if (!trusted) names.set(local, 'other');
+        else if (FASTAPI_DI_PRIMITIVES.has(parsed[1])) names.set(local, 'callable');
+        else if (fromPackage || FASTAPI_DI_MODULES.has(parsed[1])) names.set(local, 'module');
+        else names.set(local, 'other');
+      }
+      continue;
+    }
+
+    for (const rawSpecifier of match[3].split(',')) {
+      const parsed = /^([\w.]+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(rawSpecifier.trim());
+      if (!parsed) continue;
+      const local = parsed[2] ?? parsed[1].split('.')[0];
+      names.set(local, isFastApiModule(parsed[1]) ? 'module' : 'other');
+    }
+  }
+
+  return { names, starImport };
+}
+
+/**
+ * A bare `Depends(`/`Security(` counts only when that name is bound to FastAPI's
+ * primitive here; `fastapi.Depends(`, `fa.Depends(` and `params.Depends(` count
+ * through a FastAPI module binding. A member call such as `client.Inject(` never
+ * uses the imported name, and a name re-bound by a later import no longer counts.
+ */
+function usesFastApiDependencyInjection(code: string): boolean {
+  const { names, starImport } = parseFastApiBindings(code);
+  const bound = (kind: FastApiBinding): string[] =>
+    [...names].filter(([, binding]) => binding === kind).map(([name]) => name);
+
+  const modules = bound('module');
+  if (
+    modules.length > 0 &&
+    new RegExp(
+      `(?<!\\.\\s*)\\b(?:${modules.join('|')})\\s*\\.\\s*(?:\\w+\\s*\\.\\s*)*(?:Depends|Security)\\s*\\(`
+    ).test(code)
+  ) {
+    return true;
+  }
+
+  const callables = new Set(bound('callable'));
+  if (starImport) {
+    for (const primitive of FASTAPI_DI_PRIMITIVES) {
+      if (!names.has(primitive)) callables.add(primitive);
+    }
+  }
+  return (
+    callables.size > 0 &&
+    new RegExp(`(?<!\\.\\s*)\\b(?:${[...callables].join('|')})\\s*\\(`).test(code)
+  );
 }
 
 const CONVENTIONS: readonly PythonConvention[] = [
@@ -30,6 +128,7 @@ const CONVENTIONS: readonly PythonConvention[] = [
     name: 'FastAPI Depends()',
     framework: /\bfastapi\b/,
     use: /\b(?:Depends|Security)\s*\(/,
+    isUsed: usesFastApiDependencyInjection,
     definition: /^[ \t]*(?:def|class)[ \t]+(?:Depends|Security)\b/m
   },
   {
@@ -85,7 +184,8 @@ export function detectPythonConventions(content: string): PythonConventionPatter
   for (const convention of CONVENTIONS) {
     if (!convention.framework.test(code)) continue;
     const definition = convention.definition?.test(code) ?? false;
-    if (!definition && !convention.use.test(code)) continue;
+    const used = convention.isUsed ? convention.isUsed(code) : convention.use.test(code);
+    if (!definition && !used) continue;
     detected.push({
       category: convention.category,
       name: convention.name,

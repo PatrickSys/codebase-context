@@ -193,6 +193,127 @@ export const ThemeContext = createContext("light");
     expect(patterns).not.toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
   });
 
+  it('does not treat a component member named Provider as context injection', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'LayoutShell.tsx');
+    const code = `
+import { Layout } from "./layout";
+
+export function LayoutShell() {
+  return <Layout.Provider value={1}><Child /></Layout.Provider>;
+}
+`;
+
+    const result = await analyzer.analyze(filePath, code);
+    const patterns = (result.metadata.detectedPatterns || []) as Array<{
+      category: string;
+      name: string;
+    }>;
+
+    expect(patterns).not.toContainEqual({
+      category: 'dependencyInjection',
+      name: 'React Context'
+    });
+    expect(patterns).not.toContainEqual({ category: 'stateManagement', name: 'React Context' });
+  });
+
+  it('counts a provider only when the tag is bound to a context', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'ThemeProvider.tsx');
+    const localContext = `
+import { createContext } from "react";
+
+const ThemeContext = createContext("light");
+
+export function ThemeProvider() {
+  return <ThemeContext.Provider value="dark"><Child /></ThemeContext.Provider>;
+}
+`;
+    const importedContext = `
+import { AuthContext } from "./auth-context";
+
+export function AuthGate() {
+  return <AuthContext.Provider value={null}><Child /></AuthContext.Provider>;
+}
+`;
+
+    for (const code of [localContext, importedContext]) {
+      const result = await analyzer.analyze(filePath, code);
+      const patterns = (result.metadata.detectedPatterns || []) as Array<{
+        category: string;
+        name: string;
+      }>;
+
+      expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
+      expect(patterns).toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+    }
+  });
+
+  it('detects React 19 direct context rendering as injection', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'ThemeSwitcher.tsx');
+    const code = `
+import { createContext, useState } from "react";
+
+const ThemeContext = createContext("light");
+
+export function ThemeSwitcher() {
+  const [theme] = useState("dark");
+  return <ThemeContext value={theme}><Child /></ThemeContext>;
+}
+`;
+
+    const result = await analyzer.analyze(filePath, code);
+    const patterns = (result.metadata.detectedPatterns || []) as Array<{
+      category: string;
+      name: string;
+    }>;
+
+    expect(patterns).toContainEqual({ category: 'stateManagement', name: 'React Context' });
+    expect(patterns).toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+    const snippet = analyzer.getSnippetPattern('dependencyInjection', 'React Context');
+    expect(code.match(snippet!)?.[0]).toBe('<ThemeContext value=');
+  });
+
+  it('resolves React context factories through their imports', async () => {
+    const analyzer = new ReactAnalyzer();
+    const filePath = path.join(process.cwd(), 'src', 'components', 'ThemeRoot.tsx');
+    const injects = async (code: string): Promise<boolean> => {
+      const result = await analyzer.analyze(filePath, code);
+      const patterns = (result.metadata.detectedPatterns || []) as Array<{
+        category: string;
+        name: string;
+      }>;
+      return patterns.some(
+        (pattern) => pattern.category === 'dependencyInjection' && pattern.name === 'React Context'
+      );
+    };
+    const render = (factoryImport: string, factoryCall: string, element: string): string => `
+${factoryImport}
+
+const ThemeContext = ${factoryCall}(null);
+
+export function ThemeRoot() {
+  return ${element};
+}
+`;
+    const provider = '<ThemeContext.Provider value="dark"><Child /></ThemeContext.Provider>';
+    const direct = '<ThemeContext value="dark"><Child /></ThemeContext>';
+
+    const aliased = 'import { createContext as makeContext } from "react";';
+    expect(await injects(render(aliased, 'makeContext', provider))).toBe(true);
+    expect(await injects(render(aliased, 'makeContext', direct))).toBe(true);
+
+    const namespace = 'import * as R from "react";';
+    expect(await injects(render(namespace, 'R.createContext', direct))).toBe(true);
+
+    // Another library's factory still returns a context with a Provider, but a
+    // context rendered directly is a React 19 feature of React's own factory.
+    const selector = 'import { createContext } from "use-context-selector";';
+    expect(await injects(render(selector, 'createContext', provider))).toBe(true);
+    expect(await injects(render(selector, 'createContext', direct))).toBe(false);
+  });
+
   it('detects React 19 action and optimistic hooks', async () => {
     const analyzer = new ReactAnalyzer();
     const filePath = path.join(process.cwd(), 'src', 'components', 'CheckoutForm.tsx');

@@ -56,6 +56,109 @@ describe('detectPythonConventions', () => {
     expect(detectPythonConventions('from security import Security\ns = Security(1)')).toEqual([]);
   });
 
+  it('binds FastAPI DI names to their fastapi imports', () => {
+    const aliased = [
+      'from fastapi import Depends as Inject, FastAPI',
+      '',
+      'app = FastAPI()',
+      '',
+      'def read(db=Inject(get_db)):',
+      '    return db'
+    ].join('\n');
+    expect(detectPythonConventions(aliased)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+
+    const aliasedSecurity = [
+      'from fastapi.security import Security as Sec',
+      '',
+      'def read(user=Sec(checker)):',
+      '    return user'
+    ].join('\n');
+    expect(detectPythonConventions(aliasedSecurity)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+  });
+
+  it('does not credit a name bound outside fastapi', () => {
+    const shadowed = [
+      'from fastapi import FastAPI',
+      'from myapp.security import Security',
+      '',
+      'app = FastAPI()',
+      'security = Security()'
+    ].join('\n');
+    expect(detectPythonConventions(shadowed)).toEqual([]);
+
+    expect(
+      detectPythonConventions('from fastapi import FastAPI\n\nhandled = Depends(get_db)')
+    ).toEqual([]);
+
+    const rebound = [
+      'from fastapi import Security',
+      'from myapp.security import Security',
+      '',
+      'security = Security()'
+    ].join('\n');
+    expect(detectPythonConventions(rebound)).toEqual([]);
+
+    const memberCall = 'from fastapi import Depends as Inject\n\nclient.Inject(token)';
+    expect(detectPythonConventions(memberCall)).toEqual([]);
+  });
+
+  it('reads FastAPI imports continued with a backslash', () => {
+    const continued = [
+      'from fastapi import APIRouter, \\',
+      '    Depends',
+      '',
+      'def read(db=Depends(get_db)):',
+      '    return db'
+    ].join('\n');
+    expect(detectPythonConventions(continued)).toContainEqual({
+      category: 'dependencyInjection',
+      name: 'FastAPI Depends()'
+    });
+  });
+
+  it('keeps import-bound and attribute-qualified FastAPI DI uses', () => {
+    const bare = 'from fastapi import Depends\n\ndef read(db=Depends(get_db)):\n    return db';
+    expect(detectPythonConventions(bare)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+
+    const moduleAttribute = 'import fastapi\n\nread = fastapi.Depends(get_db)';
+    expect(detectPythonConventions(moduleAttribute)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+
+    const aliasedModule = 'import fastapi as fa\n\nread = fa.Depends(get_db)';
+    expect(detectPythonConventions(aliasedModule)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+
+    const paramsAttribute = 'from fastapi import params\n\nread = params.Depends(get_db)';
+    expect(detectPythonConventions(paramsAttribute)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+
+    const packageRelative = [
+      'from fastapi import params',
+      'from .params import Depends',
+      'from . import security',
+      '',
+      'def read(db=Depends(get_db)):',
+      '    return security.Security(db)'
+    ].join('\n');
+    expect(detectPythonConventions(packageRelative)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+
+    const starImport = 'from fastapi import *\n\nread = Depends(get_db)';
+    expect(detectPythonConventions(starImport)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+  });
+
   it('ignores docstrings, strings and comments', () => {
     const documentedOnly = [
       '"""Example:',

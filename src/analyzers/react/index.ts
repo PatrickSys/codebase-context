@@ -327,7 +327,10 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
   getSnippetPattern(category: string, name: string): RegExp | null {
     if (name !== 'React Context') return null;
     if (category === 'stateManagement') return /\bcreateContext\s*[<(]/;
-    if (category === 'dependencyInjection') return /\buseContext\s*[<(]|\.(?:Provider|Consumer)\b/;
+    if (category === 'dependencyInjection') {
+      // The last alternative is React 19's `<ThemeContext value={...}>`.
+      return /\buseContext\s*[<(]|\.(?:Provider|Consumer)\b|<[A-Z]\w*Context\s[^>]*?\bvalue\s*=/;
+    }
     return null;
   }
 
@@ -351,6 +354,7 @@ function summarizeReactProgram(
   const components: CodeComponent[] = [];
   const builtinHooksUsed = new Set<string>();
   const customHooks = new Set<string>();
+  const contextBindings = collectContextBindings(program);
   let usesContext = false;
   let injectsContext = false;
   let usesMemoization = false;
@@ -404,7 +408,29 @@ function summarizeReactProgram(
       if (tagName === 'Suspense' || tagName === 'React.Suspense') {
         usesSuspense = true;
       }
-      if (tagName?.endsWith('.Provider') || tagName?.endsWith('.Consumer')) {
+      if (tagName?.endsWith('.Provider')) {
+        const contextName = tagName.slice(0, -'.Provider'.length);
+        if (
+          contextBindings.createdAny.has(contextName) ||
+          contextBindings.imported.has(contextName)
+        ) {
+          usesContext = true;
+          injectsContext = true;
+        }
+      } else if (tagName?.endsWith('.Consumer')) {
+        usesContext = true;
+        injectsContext = true;
+      } else if (
+        tagName &&
+        contextBindings.created.has(tagName) &&
+        node.openingElement.attributes.some(
+          (attribute) =>
+            attribute.type === 'JSXAttribute' &&
+            attribute.name.type === 'JSXIdentifier' &&
+            attribute.name.name === 'value'
+        )
+      ) {
+        // React 19 renders a context directly as its own provider.
         usesContext = true;
         injectsContext = true;
       }
@@ -462,6 +488,78 @@ function summarizeReactProgram(
     usesOptimistic,
     usesFormStatus
   };
+}
+
+/**
+ * Names that hold a context in this file.
+ * - `created`: top-level names bound to React's `createContext`, through its import
+ *   (aliases included) or a React default/namespace import (`React.createContext`).
+ * - `createdAny`: `created` plus names from any factory spelled `createContext`
+ *   (for example use-context-selector), which also returns a context with a Provider.
+ * - `imported`: imported names ending in `Context`, since contexts usually live in
+ *   another file.
+ */
+function collectContextBindings(program: TSESTree.Program): {
+  created: Set<string>;
+  createdAny: Set<string>;
+  imported: Set<string>;
+} {
+  const created = new Set<string>();
+  const createdAny = new Set<string>();
+  const imported = new Set<string>();
+  const reactFactories = new Set<string>();
+  const reactNamespaces = new Set<string>(['React']);
+
+  for (const statement of program.body) {
+    if (statement.type !== 'ImportDeclaration') continue;
+    const fromReact = statement.source.value === 'react';
+    for (const specifier of statement.specifiers) {
+      const localName = specifier.local.name;
+      if (specifier.type === 'ImportSpecifier') {
+        const importedName = getModuleExportedName(specifier.imported);
+        if (fromReact && importedName === 'createContext') reactFactories.add(localName);
+        if (localName.endsWith('Context') || importedName.endsWith('Context')) {
+          imported.add(localName);
+        }
+      } else {
+        if (fromReact) reactNamespaces.add(localName);
+        if (localName.endsWith('Context')) imported.add(localName);
+      }
+    }
+  }
+
+  const contextFactory = (node: TSESTree.Node | null | undefined): 'react' | 'other' | null => {
+    if (!node || node.type !== 'CallExpression') return null;
+    const callee = node.callee;
+    if (callee.type === 'Identifier') {
+      if (reactFactories.has(callee.name)) return 'react';
+      return callee.name === 'createContext' ? 'other' : null;
+    }
+    if (
+      callee.type === 'MemberExpression' &&
+      callee.object.type === 'Identifier' &&
+      callee.property.type === 'Identifier' &&
+      callee.property.name === 'createContext'
+    ) {
+      return reactNamespaces.has(callee.object.name) ? 'react' : 'other';
+    }
+    return null;
+  };
+
+  for (const statement of program.body) {
+    const declaration =
+      statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+    if (declaration?.type !== 'VariableDeclaration') continue;
+    for (const declarator of declaration.declarations) {
+      if (declarator.id.type !== 'Identifier') continue;
+      const factory = contextFactory(declarator.init);
+      if (!factory) continue;
+      createdAny.add(declarator.id.name);
+      if (factory === 'react') created.add(declarator.id.name);
+    }
+  }
+
+  return { created, createdAny, imported };
 }
 
 function addReactUseBindings(bindings: Set<string>, specifiers: TSESTree.ImportClause[]): void {

@@ -1,9 +1,11 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { extractSearchFilesFromJson } from '../scripts/lib/niche-benchmark/lanes.mjs';
+import { packageManagerInvocation } from '../scripts/lib/package-manager-invocation.mjs';
 import { aggregateLaneResults, scoreTaskResult } from '../scripts/lib/niche-benchmark/scoring.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,6 +74,51 @@ describe('niche benchmark codebase-context lane', () => {
   });
 });
 
+describe('niche benchmark path containment', () => {
+  // Windows paths are case-insensitive: the same checkout can come back with a
+  // different drive or segment case than the one the runner was given.
+  const winRepo = 'E:\\app\\Checkout';
+
+  it('relativizes a differently-cased Windows path and dedupes it', () => {
+    const files = extractSearchFilesFromJson(
+      {
+        results: [{ file: 'e:\\app\\checkout\\lib\\plain.ts' }, { file: 'lib/plain.ts' }]
+      },
+      winRepo,
+      path.win32
+    );
+    expect(files).toEqual(['lib/plain.ts']);
+    // The drive-stripped 'app/checkout/lib/plain.ts' used to match the pattern
+    // and hand out top-3 credit for a file the checkout does not contain.
+    expect(
+      scoreTaskResult({ expectedFilePatterns: ['app'] } as never, { topFiles: files }).top3Hit
+    ).toBe(false);
+  });
+
+  it('drops absolute and relative results that resolve outside the checkout', () => {
+    const outside = extractSearchFilesFromJson(
+      {
+        results: [
+          { file: 'E:\\other\\checkout\\lib\\plain.ts' },
+          { file: '../outside/lib/plain.ts' }
+        ]
+      },
+      winRepo,
+      path.win32
+    );
+    expect(outside).toEqual([]);
+  });
+
+  it('keeps the same-case control relative to the checkout', () => {
+    const files = extractSearchFilesFromJson(
+      { results: [{ file: 'E:\\app\\Checkout\\lib\\plain.ts' }] },
+      winRepo,
+      path.win32
+    );
+    expect(files).toEqual(['lib/plain.ts']);
+  });
+});
+
 describe('niche benchmark scoring', () => {
   it('marks top-3 pattern hits without tuning scores upward', () => {
     const task = manifest.tasks.find((entry) => entry.id === 'as-sym-01');
@@ -114,5 +161,44 @@ describe('niche benchmark scoring', () => {
     expect(aggregated.tasksCompleted).toBe(1);
     expect(aggregated.tasksFailed).toBe(1);
     expect(aggregated.top3HitRate).toBe(1);
+  });
+});
+
+describe('niche benchmark process invocation', () => {
+  it('runs package managers through a shell on win32 only', () => {
+    // pnpm/npm/npx are .cmd shims on Windows, and Node >= 18.20.2 refuses to
+    // spawn them without a shell (EINVAL; older versions report ENOENT).
+    expect(packageManagerInvocation('win32', 'pnpm', ['run', 'build'])).toEqual({
+      command: 'pnpm run build',
+      args: [],
+      shell: true
+    });
+    expect(packageManagerInvocation('linux', 'pnpm', ['run', 'build'])).toEqual({
+      command: 'pnpm',
+      args: ['run', 'build'],
+      shell: false
+    });
+  });
+
+  it('never passes an argument the Windows shell would re-split or interpret', () => {
+    for (const unsafe of ['two words', 'a&b', 'x|y', '"quoted"', '%PATH%']) {
+      expect(() => packageManagerInvocation('win32', 'npx', ['--yes', unsafe])).toThrow(
+        /through the Windows shell/
+      );
+    }
+    expect(packageManagerInvocation('linux', 'npx', ['two words']).args).toEqual(['two words']);
+  });
+
+  it('actually runs a package-manager shim on this platform', () => {
+    // npm ships with Node, so this also runs where pnpm is not installed; on Windows
+    // it is the same kind of .cmd shim as pnpm and npx.
+    const invocation = packageManagerInvocation(process.platform, 'npm', ['--version']);
+    const result = spawnSync(invocation.command, invocation.args, {
+      encoding: 'utf8',
+      shell: invocation.shell
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
   });
 });

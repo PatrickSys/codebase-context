@@ -44,6 +44,14 @@ export interface FrameworkAnalyzer {
     name: string,
     options?: { definition?: boolean }
   ): RegExp | null;
+
+  /**
+   * Text a snippet pattern should be matched against (optional).
+   * Analyzers whose comments or strings are not code return a masked copy that keeps
+   * the original offsets and line breaks; the snippet is still sliced from the raw
+   * file. The default is the file content unchanged.
+   */
+  getSnippetSearchText?(content: string, filePath: string): string;
 }
 
 export interface AnalysisOptions {

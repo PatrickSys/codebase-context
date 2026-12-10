@@ -62,16 +62,20 @@ const CONVENTIONS: readonly PythonConvention[] = [
 
 // Triple-quoted strings (to the end of the file when unterminated), one-line strings
 // and comments. A `#` inside a string, or a quote inside a comment, is consumed by
-// whichever token starts first.
+// whichever token starts first. Inside a triple-quoted string a backslash escapes the
+// next character, so an escaped triple quote (`\"""`) never ends it.
 const PYTHON_NON_CODE =
-  /("""|''')[\s\S]*?(?:\1|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g;
+  /("""|''')(?:[^\\]|\\[\s\S]?)*?(?:\1|$)|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g;
 
 /**
  * Blank out comments and string literals, keeping line breaks, so documentation
  * (docstrings, `Doc("...")` text, commented-out code) never counts as an import,
  * a use or a declaration.
+ *
+ * Offsets and line breaks are preserved, so callers can match on the masked copy
+ * and slice the corresponding text out of the original.
  */
-function maskPythonNonCode(content: string): string {
+export function maskPythonNonCode(content: string): string {
   return content.replace(PYTHON_NON_CODE, (token) => token.replace(/[^\n]/g, ' '));
 }
 

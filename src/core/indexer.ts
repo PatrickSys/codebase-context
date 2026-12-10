@@ -813,16 +813,19 @@ export class CodebaseIndexer {
             // Detect generic patterns from code
             patternDetector.detectFromCode(content, file);
 
-            // Helper to extract code snippet around a pattern
+            // Helper to extract code snippet around a pattern. The pattern runs on
+            // `searchText`, which an analyzer may mask (Python: no comments or strings)
+            // with offsets preserved, so the snippet is still sliced from the raw content.
             const extractSnippet = (
               pattern: RegExp,
+              searchText: string,
               linesBefore = 1,
               linesAfter = 3
             ): string | undefined => {
-              const match = content.match(pattern);
+              const match = searchText.match(pattern);
               if (!match) return undefined;
               const lines = content.split('\n');
-              const matchIndex = content.substring(0, match.index).split('\n').length - 1;
+              const matchIndex = searchText.substring(0, match.index).split('\n').length - 1;
               const start = Math.max(0, matchIndex - linesBefore);
               const end = Math.min(lines.length, matchIndex + linesAfter + 1);
               return lines.slice(start, end).join('\n').trim();
@@ -842,6 +845,7 @@ export class CodebaseIndexer {
             ) {
               // Ask analyzer registry for snippet pattern (framework-agnostic delegation)
               const analyzer = analyzerRegistry.findAnalyzer(file, content, resolvedProjectOptions);
+              let snippetSearchText: string | undefined;
               for (const pattern of result.metadata.detectedPatterns as Array<{
                 category: string;
                 name: string;
@@ -852,7 +856,11 @@ export class CodebaseIndexer {
                   analyzer?.getSnippetPattern?.(pattern.category, pattern.name, {
                     definition: pattern.definition === true
                   }) ?? null;
-                const snippet = snippetPattern ? extractSnippet(snippetPattern) : undefined;
+                let snippet: string | undefined;
+                if (snippetPattern) {
+                  snippetSearchText ??= analyzer?.getSnippetSearchText?.(content, file) ?? content;
+                  snippet = extractSnippet(snippetPattern, snippetSearchText);
+                }
                 patternDetector.track(
                   pattern.category,
                   pattern.name,

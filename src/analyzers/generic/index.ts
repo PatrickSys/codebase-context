@@ -36,7 +36,11 @@ import {
   detectFrontendFrameworkFromDeps,
   extractSingleFileComponentScripts
 } from '../../utils/frontend-framework-metadata.js';
-import { detectPythonConventions, pythonConventionSnippetPattern } from './python-conventions.js';
+import {
+  detectPythonConventions,
+  pythonConventionSnippetPattern,
+  maskPythonNonCode
+} from './python-conventions.js';
 
 export class GenericAnalyzer implements FrameworkAnalyzer {
   readonly name = 'generic';
@@ -113,6 +117,15 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
     options?: { definition?: boolean }
   ): RegExp | null {
     return pythonConventionSnippetPattern(category, name, options);
+  }
+
+  /**
+   * Python snippets must not match inside docstrings, comments or string literals,
+   * so the pattern runs against the masked copy. Offsets are preserved and the
+   * indexer slices the snippet from the original file.
+   */
+  getSnippetSearchText(content: string, filePath: string): string {
+    return detectLanguage(filePath) === 'python' ? maskPythonNonCode(content) : content;
   }
 
   async analyze(

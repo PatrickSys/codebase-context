@@ -813,16 +813,22 @@ export class CodebaseIndexer {
             // Detect generic patterns from code
             patternDetector.detectFromCode(content, file);
 
+            // The analyzer may need a masked copy for snippet matching (Python: no
+            // comments or strings). Offsets are preserved, so the snippet below is
+            // still sliced from the raw content.
+            const analyzer = analyzerRegistry.findAnalyzer(file, content, resolvedProjectOptions);
+            const snippetSearchText = analyzer?.getSnippetSearchText?.(content, file) ?? content;
+
             // Helper to extract code snippet around a pattern
             const extractSnippet = (
               pattern: RegExp,
               linesBefore = 1,
               linesAfter = 3
             ): string | undefined => {
-              const match = content.match(pattern);
+              const match = snippetSearchText.match(pattern);
               if (!match) return undefined;
               const lines = content.split('\n');
-              const matchIndex = content.substring(0, match.index).split('\n').length - 1;
+              const matchIndex = snippetSearchText.substring(0, match.index).split('\n').length - 1;
               const start = Math.max(0, matchIndex - linesBefore);
               const end = Math.min(lines.length, matchIndex + linesAfter + 1);
               return lines.slice(start, end).join('\n').trim();
@@ -841,7 +847,6 @@ export class CodebaseIndexer {
               result.metadata.detectedPatterns.length > 0
             ) {
               // Ask analyzer registry for snippet pattern (framework-agnostic delegation)
-              const analyzer = analyzerRegistry.findAnalyzer(file, content, resolvedProjectOptions);
               for (const pattern of result.metadata.detectedPatterns as Array<{
                 category: string;
                 name: string;

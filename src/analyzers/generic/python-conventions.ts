@@ -70,8 +70,11 @@ const PYTHON_NON_CODE =
  * Blank out comments and string literals, keeping line breaks, so documentation
  * (docstrings, `Doc("...")` text, commented-out code) never counts as an import,
  * a use or a declaration.
+ *
+ * Offsets and line breaks are preserved, so callers can match on the masked copy
+ * and slice the corresponding text out of the original.
  */
-function maskPythonNonCode(content: string): string {
+export function maskPythonNonCode(content: string): string {
   return content.replace(PYTHON_NON_CODE, (token) => token.replace(/[^\n]/g, ' '));
 }
 

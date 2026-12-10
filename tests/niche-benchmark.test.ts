@@ -189,8 +189,10 @@ describe('niche benchmark process invocation', () => {
     expect(packageManagerInvocation('linux', 'npx', ['two words']).args).toEqual(['two words']);
   });
 
-  it('actually runs the package manager on this platform', () => {
-    const invocation = packageManagerInvocation(process.platform, 'pnpm', ['--version']);
+  it('actually runs a package-manager shim on this platform', () => {
+    // npm ships with Node, so this also runs where pnpm is not installed; on Windows
+    // it is the same kind of .cmd shim as pnpm and npx.
+    const invocation = packageManagerInvocation(process.platform, 'npm', ['--version']);
     const result = spawnSync(invocation.command, invocation.args, {
       encoding: 'utf8',
       shell: invocation.shell

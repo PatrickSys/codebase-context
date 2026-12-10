@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { extractSearchFilesFromJson } from '../scripts/lib/niche-benchmark/lanes.mjs';
+import { packageManagerInvocation } from '../scripts/lib/package-manager-invocation.mjs';
 import { aggregateLaneResults, scoreTaskResult } from '../scripts/lib/niche-benchmark/scoring.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -88,15 +89,18 @@ describe('niche benchmark path containment', () => {
     expect(files).toEqual(['lib/plain.ts']);
     // The drive-stripped 'app/checkout/lib/plain.ts' used to match the pattern
     // and hand out top-3 credit for a file the checkout does not contain.
-    expect(scoreTaskResult({ expectedFilePatterns: ['app'] } as never, { topFiles: files }).top3Hit).toBe(
-      false
-    );
+    expect(
+      scoreTaskResult({ expectedFilePatterns: ['app'] } as never, { topFiles: files }).top3Hit
+    ).toBe(false);
   });
 
   it('drops absolute and relative results that resolve outside the checkout', () => {
     const outside = extractSearchFilesFromJson(
       {
-        results: [{ file: 'E:\\other\\checkout\\lib\\plain.ts' }, { file: '../outside/lib/plain.ts' }]
+        results: [
+          { file: 'E:\\other\\checkout\\lib\\plain.ts' },
+          { file: '../outside/lib/plain.ts' }
+        ]
       },
       winRepo,
       path.win32
@@ -156,5 +160,22 @@ describe('niche benchmark scoring', () => {
     expect(aggregated.tasksCompleted).toBe(1);
     expect(aggregated.tasksFailed).toBe(1);
     expect(aggregated.top3HitRate).toBe(1);
+  });
+});
+
+describe('niche benchmark process invocation', () => {
+  it('runs package managers through a shell on win32 only', () => {
+    // pnpm/npm/npx are .cmd shims on Windows, and Node >= 18.20.2 refuses to
+    // spawn them without a shell (EINVAL; older versions report ENOENT).
+    expect(packageManagerInvocation('win32', 'pnpm', ['run', 'build'])).toEqual({
+      command: 'pnpm',
+      args: ['run', 'build'],
+      shell: true
+    });
+    expect(packageManagerInvocation('linux', 'pnpm', ['run', 'build'])).toEqual({
+      command: 'pnpm',
+      args: ['run', 'build'],
+      shell: false
+    });
   });
 });

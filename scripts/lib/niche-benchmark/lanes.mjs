@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { withManagedStdioClientSession } from '../managed-mcp-session.mjs';
+import { packageManagerInvocation } from '../package-manager-invocation.mjs';
 import {
   countUtf8Bytes,
   estimateTokens,
@@ -21,7 +22,10 @@ function runCommand(command, args, options = {}) {
     maxBuffer: 256 * 1024 * 1024,
     timeout: options.timeoutMs ?? 300_000,
     cwd: options.cwd ?? process.cwd(),
-    env: options.env ?? process.env
+    env: options.env ?? process.env,
+    // Only package-manager shims on Windows need a shell; see
+    // packageManagerInvocation().
+    shell: options.shell === true
   });
   return {
     status: typeof result.status === 'number' ? result.status : 1,
@@ -79,12 +83,10 @@ export function extractSearchFilesFromJson(value, repoPath, pathApi = path) {
 function codebaseContextCommand(projectRoot) {
   const distIndex = path.join(projectRoot, 'dist', 'index.js');
   if (existsSync(distIndex)) {
-    return { command: process.execPath, args: [distIndex] };
+    return { command: process.execPath, args: [distIndex], shell: false };
   }
-  return {
-    command: process.platform === 'win32' ? 'npm.cmd' : 'npm',
-    args: ['exec', '--', 'codebase-context']
-  };
+  // npm is npm.cmd on Windows, which Node cannot spawn without a shell.
+  return packageManagerInvocation(process.platform, 'npm', ['exec', '--', 'codebase-context']);
 }
 
 export function ensureRepoCheckout(repo, projectRoot) {
@@ -160,7 +162,7 @@ export async function warmCodebaseContextIndex(repoPath, projectRoot) {
   return runCommand(
     base.command,
     [...base.args, 'reindex', '--no-embeddings', '--json'],
-    { env, timeoutMs: 900_000 }
+    { env, timeoutMs: 900_000, shell: base.shell }
   );
 }
 
@@ -178,7 +180,7 @@ export async function runCodebaseContextTask(task, repoPath, projectRoot, indexE
   }
   args.push(...cc.args);
   const started = Date.now();
-  const result = runCommand(base.command, args, { env, timeoutMs: 180_000 });
+  const result = runCommand(base.command, args, { env, timeoutMs: 180_000, shell: base.shell });
   const queryElapsedMs = Date.now() - started;
   let payload = `${result.stdout}\n${result.stderr}`.trim();
   let topFiles = [];
@@ -440,11 +442,20 @@ function rankRepomixPack(packText, query, limit) {
 
 export function warmRepomixRepo(repoPath) {
   const started = Date.now();
-  const result = runCommand(
-    process.platform === 'win32' ? 'npx.cmd' : 'npx',
-    ['--yes', 'repomix', '--stdout', '--quiet', '--style', 'plain'],
-    { cwd: repoPath, timeoutMs: 900_000 }
-  );
+  // npx is npx.cmd on Windows, which Node cannot spawn without a shell.
+  const base = packageManagerInvocation(process.platform, 'npx', [
+    '--yes',
+    'repomix',
+    '--stdout',
+    '--quiet',
+    '--style',
+    'plain'
+  ]);
+  const result = runCommand(base.command, base.args, {
+    cwd: repoPath,
+    timeoutMs: 900_000,
+    shell: base.shell
+  });
   return {
     packText: result.stdout,
     indexElapsedMs: Date.now() - started,

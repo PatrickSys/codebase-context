@@ -27,6 +27,7 @@ import {
   warmRepomixRepo
 } from './lib/niche-benchmark/lanes.mjs';
 import { aggregateEvidence, aggregateLaneResults } from './lib/niche-benchmark/scoring.mjs';
+import { packageManagerInvocation } from './lib/package-manager-invocation.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.join(__dirname, '..');
@@ -57,12 +58,14 @@ function ensureBuilt() {
   const distIndex = path.join(projectRoot, 'dist', 'index.js');
   if (existsSync(distIndex)) return;
   console.log('Building codebase-context (dist missing)...');
-  const build = spawnSync('pnpm', ['run', 'build'], {
+  const build = packageManagerInvocation(process.platform, 'pnpm', ['run', 'build']);
+  const buildRun = spawnSync(build.command, build.args, {
     cwd: projectRoot,
     stdio: 'inherit',
-    encoding: 'utf8'
+    encoding: 'utf8',
+    shell: build.shell
   });
-  if (build.status !== 0) {
+  if (buildRun.status !== 0) {
     throw new Error('pnpm run build failed; dist/index.js is required for the codebase-context lane');
   }
 }

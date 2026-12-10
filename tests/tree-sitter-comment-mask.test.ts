@@ -283,6 +283,60 @@ describe('YAML comment masking', () => {
   });
 
   it.each([
+    [
+      'a spaced quoted flow key',
+      'mode: throttling\nobj: {"a" :"value # WIDGET_RETRY_LIMIT"}\n',
+      null
+    ],
+    [
+      'an adjacent quoted flow key',
+      'mode: throttling\nobj: {"a":"value # WIDGET_RETRY_LIMIT"}\n',
+      null
+    ],
+    [
+      'a multi-line flow quoted hash key',
+      'obj: {\n  "a # WIDGET_RETRY_LIMIT" :"kept",\n  "b" :">"\n}\n',
+      null
+    ],
+    [
+      'a multi-line CRLF flow quoted hash value',
+      'obj: {\r\n  "a # kept" :"value # WIDGET_RETRY_LIMIT",\r\n  "b" :">"\r\n}\r\n',
+      null
+    ],
+    [
+      'a quoted hash key with CRLF',
+      'mode: throttling\r\n"# WIDGET_RETRY_LIMIT": value # unrelated comment\r\n',
+      '# unrelated comment'
+    ],
+    [
+      'a nested CRLF flow list',
+      'mode: throttling\r\nitems: [config#kept, {"a":"value # WIDGET_RETRY_LIMIT"}]\r\n',
+      null
+    ],
+    [
+      'a CRLF separate document',
+      '---\r\nmode: throttling # old comment\r\n...\r\n---\r\n"# WIDGET_RETRY_LIMIT": enabled\r\n',
+      '# old comment'
+    ],
+    [
+      'plain punctuation before a quote',
+      'mode: throttling\nvalue: a,"b # WIDGET_RETRY_LIMIT\n',
+      RETRY_COMMENT
+    ],
+    [
+      'a tagged and anchored flow list',
+      'mode: throttling\nitems: !!seq &a ["value # WIDGET_RETRY_LIMIT"]\n',
+      null
+    ],
+    ['a flow list after a byte-order mark', '\uFEFF["value # WIDGET_RETRY_LIMIT"]\n', null]
+  ])(
+    'keeps YAML data and masks comments for earlier review inputs: %s',
+    async (_name, source, masked) => {
+      expect(await maskComments(source, 'yaml')).toBe(blanked(source, masked));
+    }
+  );
+
+  it.each([
     'items: &defaults ["value # WIDGET_RETRY_LIMIT"]\n',
     'items: !!seq ["value # WIDGET_RETRY_LIMIT"]\n',
     '- &a ["value # WIDGET_RETRY_LIMIT"]\n',

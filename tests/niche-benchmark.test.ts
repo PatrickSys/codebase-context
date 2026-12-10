@@ -95,6 +95,38 @@ describe('niche benchmark path containment', () => {
     ).toBe(false);
   });
 
+  it('counts differently-cased Windows results as one rank slot', () => {
+    const files = extractSearchFilesFromJson(
+      {
+        results: [
+          { file: 'e:\\app\\checkout\\lib\\plain.ts' },
+          { file: 'LIB\\PLAIN.TS' },
+          { file: 'lib/other.ts' },
+          { file: 'lib/target.ts' }
+        ]
+      },
+      winRepo,
+      path.win32
+    );
+    const score = scoreTaskResult({ expectedFilePatterns: ['lib/target.ts'] } as never, {
+      topFiles: files
+    });
+
+    expect(files).toEqual(['lib/plain.ts', 'lib/other.ts', 'lib/target.ts']);
+    expect(score.top3Hit).toBe(true);
+    expect(score.firstRelevantHit).toBe(3);
+  });
+
+  it('keeps differently-cased POSIX results in separate rank slots', () => {
+    const files = extractSearchFilesFromJson(
+      { results: [{ file: 'lib/plain.ts' }, { file: 'LIB/plain.ts' }] },
+      '/app/checkout',
+      path.posix
+    );
+
+    expect(files).toEqual(['lib/plain.ts', 'LIB/plain.ts']);
+  });
+
   it('drops absolute and relative results that resolve outside the checkout', () => {
     const outside = extractSearchFilesFromJson(
       {

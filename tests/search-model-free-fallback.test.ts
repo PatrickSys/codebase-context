@@ -1129,6 +1129,14 @@ describe('identifier anchors in lexical rescue', () => {
         admitted: true
       },
       {
+        name: 'a YAML comment after a block scalar on a document marker line',
+        language: 'yaml',
+        file: 'deploy/notes.yaml',
+        source:
+          '--- |-\n  [\n...\n---\nvalue: value#kept,"text # WIDGET_RETRY_LIMIT\nmode: throttling',
+        admitted: false
+      },
+      {
         name: 'a whole-line comment in a file with an extra extension',
         language: 'plaintext',
         file: 'config/settings.conf',

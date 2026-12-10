@@ -827,6 +827,17 @@ function yamlNodeBoundary(
       return keyEnd === quoteEnd ? previous : undefined;
     }
     if (inFlow && '[{,'.includes(indicator)) return previous;
+    if (
+      indicator === '-' &&
+      previous >= 2 &&
+      previous < index - 1 &&
+      source.startsWith('---', previous - 2)
+    ) {
+      const beforeMarker = previous - 3;
+      const before = source[beforeMarker];
+      // The node after a document start marker has the same boundary as a bare root node.
+      if (isYamlLineEnd(before) || (beforeMarker === 0 && before === '\uFEFF')) return beforeMarker;
+    }
     if (indicator !== '-' && indicator !== '?') return undefined;
     const before = source[previous - 1];
     return before === undefined || /\s/.test(before) ? previous : undefined;

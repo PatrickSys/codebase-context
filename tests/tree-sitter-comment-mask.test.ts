@@ -249,6 +249,40 @@ describe('YAML comment masking', () => {
   );
 
   it.each([
+    [
+      'a block scalar after a document marker',
+      '--- |-\n  [\n...\n---\nvalue: value#kept,"text # WIDGET_RETRY_LIMIT\n',
+      RETRY_COMMENT
+    ],
+    [
+      'a CRLF block scalar after a document marker',
+      '--- |-\r\n  [\r\n...\r\n---\r\nvalue: value#kept,"text # WIDGET_RETRY_LIMIT\r\n',
+      RETRY_COMMENT
+    ],
+    ['a folded root body with a plain hash', '--- >\n  value # WIDGET_RETRY_LIMIT\n', null],
+    ['a quoted root after a document marker', '--- "value # WIDGET_RETRY_LIMIT"\n', null],
+    ['a flow root after a document marker', '--- ["x # WIDGET_RETRY_LIMIT"]\n', null],
+    ['a tagged root after a document marker', '--- !!str "x # WIDGET_RETRY_LIMIT"\n', null],
+    ['a root body with a quoted hash', '--- |\n  "x # WIDGET_RETRY_LIMIT"\n', null],
+    ['a root indentation indicator', '--- >2\n   "x # WIDGET_RETRY_LIMIT"\n', null],
+    [
+      'a document marker after a byte-order mark',
+      '\uFEFF--- |\n  "x # WIDGET_RETRY_LIMIT"\n',
+      null
+    ],
+    ['a comment after a root body', '--- |\n  text\n...\n# WIDGET_RETRY_LIMIT\n', RETRY_COMMENT],
+    [
+      'a header comment after a document marker',
+      '--- | # WIDGET_RETRY_LIMIT\n  text\n',
+      RETRY_COMMENT
+    ],
+    ['a plain hash after a document marker', '--- a#b "x # WIDGET_RETRY_LIMIT\n', RETRY_COMMENT],
+    ['marker text inside a value', 'key: --- "x # WIDGET_RETRY_LIMIT"\n', '# WIDGET_RETRY_LIMIT"']
+  ])('recognises a document marker before a same-line node: %s', async (_name, source, masked) => {
+    expect(await maskComments(source, 'yaml')).toBe(blanked(source, masked));
+  });
+
+  it.each([
     'items: &defaults ["value # WIDGET_RETRY_LIMIT"]\n',
     'items: !!seq ["value # WIDGET_RETRY_LIMIT"]\n',
     '- &a ["value # WIDGET_RETRY_LIMIT"]\n',

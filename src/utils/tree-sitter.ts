@@ -186,6 +186,40 @@ async function getParserForLanguage(language: string): Promise<Parser> {
   return cachedParser;
 }
 
+export async function withTreeSitterTree<T>(
+  content: string,
+  language: string,
+  visit: (root: Node) => T
+): Promise<T | null> {
+  if (
+    !supportsTreeSitter(language) ||
+    Buffer.byteLength(content, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES
+  ) {
+    return null;
+  }
+
+  let parser: Parser | undefined;
+  let tree: ReturnType<Parser['parse']>;
+  try {
+    parser = await getParserForLanguage(language);
+    setParseTimeout(parser);
+    tree = parser.parse(content);
+  } catch {
+    if (parser) evictParser(language, parser);
+    return null;
+  }
+  if (!tree) {
+    evictParser(language, parser);
+    return null;
+  }
+
+  try {
+    return visit(tree.rootNode);
+  } finally {
+    tree.delete();
+  }
+}
+
 function getNodeKind(nodeType: string): string {
   if (nodeType.includes('class')) return 'class';
   if (nodeType.includes('interface')) return 'interface';

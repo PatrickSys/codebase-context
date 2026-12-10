@@ -35,17 +35,23 @@ async function writeFastImportRepo(fixture: string): Promise<string> {
       ],
       { cwd: repo, env: process.env, encoding: 'utf8' }
     );
-  git(['init', '--quiet']);
-  // fast-import writes refs/heads/main; point HEAD at it so a plain `git log`
-  // (the command git-dates runs) sees the commits.
-  git(['symbolic-ref', 'HEAD', 'refs/heads/main']);
-  execFileSync('git', ['fast-import', '--quiet'], {
-    cwd: repo,
-    input: fixture,
-    env: process.env,
-    encoding: 'utf8'
-  });
-  return repo;
+  try {
+    git(['init', '--quiet']);
+    // fast-import writes refs/heads/main; point HEAD at it so a plain `git log`
+    // (the command git-dates runs) sees the commits.
+    git(['symbolic-ref', 'HEAD', 'refs/heads/main']);
+    execFileSync('git', ['fast-import', '--quiet'], {
+      cwd: repo,
+      input: fixture,
+      env: process.env,
+      encoding: 'utf8'
+    });
+    return repo;
+  } catch (error) {
+    // The caller only cleans up a repository it received.
+    await fs.rm(repo, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 it('keeps file names that Git prints with a backslash or a leading newline', () => {

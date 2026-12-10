@@ -74,6 +74,39 @@ describe('YAML comment masking', () => {
   });
 
   it.each([
+    'mode: throttling\nobj: {"a" :"value # WIDGET_RETRY_LIMIT"}\n',
+    'obj: {\'a\'\t:"value # WIDGET_RETRY_LIMIT"}\n'
+  ])(
+    'keeps a quoted flow value after white space between a quoted key and its colon: %j',
+    async (source) => {
+      await expect(maskComments(source, 'yaml')).resolves.toBe(source);
+    }
+  );
+
+  it('does not open a flow collection or string inside a block scalar body', async () => {
+    const comment = '# WIDGET_RETRY_LIMIT';
+    for (const prefix of [
+      'mode: throttling\nnote: |-\n  [\nvalue: value#kept,"text ',
+      'note: >\n  {\nvalue: value#kept,"text ',
+      'note: |\n  "open\nvalue: x '
+    ]) {
+      await expect(maskComments(`${prefix}${comment}\n`, 'yaml')).resolves.toBe(
+        `${prefix}${' '.repeat(comment.length)}\n`
+      );
+    }
+    const crlf = 'note: |-\r\n  [\r\nvalue: value#kept,"text ';
+    await expect(maskComments(`${crlf}${comment}\r\n`, 'yaml')).resolves.toBe(
+      `${crlf}${' '.repeat(comment.length)}\r\n`
+    );
+
+    const nested = 'steps:\n  - run: |\n      echo hi\n    env: "x # WIDGET_RETRY_LIMIT"\n';
+    await expect(maskComments(nested, 'yaml')).resolves.toBe(nested);
+    await expect(maskComments(`note: | ${comment}\n  text\n`, 'yaml')).resolves.toBe(
+      `note: | ${' '.repeat(comment.length)}\n  text\n`
+    );
+  });
+
+  it.each([
     'items: &defaults ["value # WIDGET_RETRY_LIMIT"]\n',
     'items: !!seq ["value # WIDGET_RETRY_LIMIT"]\n',
     '- &a ["value # WIDGET_RETRY_LIMIT"]\n',

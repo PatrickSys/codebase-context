@@ -263,6 +263,26 @@ export function App() { return <C.AuthContext.Provider value={1}><div /></C.Auth
     });
   });
 
+  it('ignores a Provider tag whose root is a local shadow of the import', async () => {
+    const analyzer = new ReactAnalyzer();
+    const code = `
+import * as C from './contexts';
+export function App() {
+  const C = { AuthContext: { Provider: () => <div /> } };
+  return <C.AuthContext.Provider value={1}><div /></C.AuthContext.Provider>;
+}
+`;
+
+    const result = await analyzer.analyze('feature.tsx', code);
+    const patterns = result.metadata.detectedPatterns ?? [];
+    expect
+      .soft(patterns)
+      .not.toContainEqual({ category: 'stateManagement', name: 'React Context' });
+    expect
+      .soft(patterns)
+      .not.toContainEqual({ category: 'dependencyInjection', name: 'React Context' });
+  });
+
   it.each([' as Context<number>', ' satisfies Context<number>', '!'])(
     'detects providers from createContext expressions wrapped with %s',
     async (wrapper) => {

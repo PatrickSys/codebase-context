@@ -126,6 +126,25 @@ describe('detectPythonConventions', () => {
     }
   );
 
+  it('resolves FastAPI DI calls against the enclosing scope', () => {
+    const fastApiImport = 'from fastapi import Depends';
+    const helper = [
+      'def helper():',
+      '    from myapp.params import Depends',
+      '    return Depends(get_db)'
+    ].join('\n');
+    const route = 'def route(db=Depends(get_db)):\n    return db';
+    const conditionalImport = 'if True:\n    from myapp.params import Depends';
+
+    expect.soft(detectPythonConventions(`${fastApiImport}\n\n${helper}`)).toEqual([]);
+    expect
+      .soft(detectPythonConventions(`${fastApiImport}\n${conditionalImport}\n\n${route}`))
+      .toEqual([]);
+    expect(detectPythonConventions(`${fastApiImport}\n\n${route}\n\n${helper}`)).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+  });
+
   it('detects FastAPI Depends imported inside a router factory', () => {
     const code = [
       'from myapp.params import Depends',

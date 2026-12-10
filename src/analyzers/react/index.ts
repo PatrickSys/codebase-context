@@ -355,6 +355,7 @@ function summarizeReactProgram(
   const builtinHooksUsed = new Set<string>();
   const customHooks = new Set<string>();
   const contextBindings = collectContextBindings(program);
+  const contextProviders: ContextProviderCandidate[] = [];
   let usesContext = false;
   let injectsContext = false;
   let usesMemoization = false;
@@ -411,15 +412,15 @@ function summarizeReactProgram(
       if (tagName?.endsWith('.Provider')) {
         const contextName = tagName.slice(0, -'.Provider'.length);
         const firstDot = contextName.indexOf('.');
+        const root = firstDot === -1 ? contextName : contextName.slice(0, firstDot);
         if (
           contextBindings.createdAny.has(contextName) ||
           contextBindings.imported.has(contextName) ||
           (firstDot !== -1 &&
             contextName.endsWith('Context') &&
-            contextBindings.importedNamespaces.has(contextName.slice(0, firstDot)))
+            contextBindings.importedNamespaces.has(root))
         ) {
-          usesContext = true;
-          injectsContext = true;
+          contextProviders.push({ element: node, root });
         }
       } else if (tagName?.endsWith('.Consumer')) {
         usesContext = true;
@@ -435,8 +436,7 @@ function summarizeReactProgram(
         )
       ) {
         // React 19 renders a context directly as its own provider.
-        usesContext = true;
-        injectsContext = true;
+        contextProviders.push({ element: node, root: tagName });
       }
     }
 
@@ -480,6 +480,15 @@ function summarizeReactProgram(
     }
   });
 
+  if (
+    !injectsContext &&
+    contextProviders.length > 0 &&
+    hasUnshadowedContextProvider(program, contextProviders)
+  ) {
+    usesContext = true;
+    injectsContext = true;
+  }
+
   return {
     components: dedupeComponents(components),
     builtinHooksUsed: Array.from(builtinHooksUsed).sort(),
@@ -492,6 +501,128 @@ function summarizeReactProgram(
     usesOptimistic,
     usesFormStatus
   };
+}
+
+interface ContextProviderCandidate {
+  element: TSESTree.JSXElement;
+  root: string;
+}
+
+function hasUnshadowedContextProvider(
+  program: TSESTree.Program,
+  candidates: ContextProviderCandidate[]
+): boolean {
+  const parents = new Map<TSESTree.Node, TSESTree.Node>();
+  const bindings = new Map<TSESTree.Node, Set<string>>();
+  const addBinding = (scope: TSESTree.Node | undefined, pattern: TSESTree.Node | null) => {
+    if (!scope || !pattern) return;
+    let names = bindings.get(scope);
+    if (!names) {
+      names = new Set();
+      bindings.set(scope, names);
+    }
+    addContextBindingNames(pattern, names);
+  };
+
+  // Collect declarations before resolving tags so a later declaration can shadow a root.
+  walkAst(program, (node, parent) => {
+    if (parent) parents.set(node, parent);
+    switch (node.type) {
+      case 'VariableDeclaration': {
+        const scope = contextDeclarationScope(node, parents, node.kind === 'var');
+        for (const { id } of node.declarations) addBinding(scope, id);
+        break;
+      }
+      case 'FunctionDeclaration':
+      case 'ClassDeclaration':
+        addBinding(contextDeclarationScope(node, parents), node.id);
+        break;
+      case 'ClassExpression':
+        addBinding(node, node.id);
+        break;
+      case 'CatchClause':
+        addBinding(node, node.param);
+        break;
+    }
+    if (
+      node.type === 'FunctionDeclaration' ||
+      node.type === 'FunctionExpression' ||
+      node.type === 'ArrowFunctionExpression'
+    ) {
+      for (const parameter of node.params) addBinding(node, parameter);
+      if (node.type === 'FunctionExpression') addBinding(node, node.id);
+    }
+  });
+
+  return candidates.some(({ element, root }) => {
+    let child: TSESTree.Node = element;
+    for (let scope = parents.get(child); scope; scope = parents.get(scope)) {
+      if (
+        bindings.get(scope)?.has(root) &&
+        (scope.type !== 'SwitchStatement' || child.type === 'SwitchCase')
+      ) {
+        return false;
+      }
+      child = scope;
+    }
+    return true;
+  });
+}
+
+function contextDeclarationScope(
+  declaration: TSESTree.Node,
+  parents: ReadonlyMap<TSESTree.Node, TSESTree.Node>,
+  isVar = false
+): TSESTree.Node | undefined {
+  for (let scope = parents.get(declaration); scope; scope = parents.get(scope)) {
+    if (scope.type === 'StaticBlock' || scope.type === 'TSModuleBlock') return scope;
+    if (isVar) {
+      if (
+        scope.type === 'FunctionDeclaration' ||
+        scope.type === 'FunctionExpression' ||
+        scope.type === 'ArrowFunctionExpression'
+      ) {
+        // Function-body vars do not shadow JSX in that function's parameter defaults.
+        return scope.body;
+      }
+    } else if (
+      scope.type === 'BlockStatement' ||
+      scope.type === 'ForStatement' ||
+      scope.type === 'ForInStatement' ||
+      scope.type === 'ForOfStatement' ||
+      scope.type === 'SwitchStatement'
+    ) {
+      return scope;
+    }
+  }
+  return undefined;
+}
+
+function addContextBindingNames(pattern: TSESTree.Node, names: Set<string>): void {
+  switch (pattern.type) {
+    case 'Identifier':
+      names.add(pattern.name);
+      break;
+    case 'AssignmentPattern':
+      addContextBindingNames(pattern.left, names);
+      break;
+    case 'RestElement':
+      addContextBindingNames(pattern.argument, names);
+      break;
+    case 'ArrayPattern':
+      for (const element of pattern.elements) {
+        if (element) addContextBindingNames(element, names);
+      }
+      break;
+    case 'ObjectPattern':
+      for (const property of pattern.properties) {
+        addContextBindingNames(property.type === 'Property' ? property.value : property, names);
+      }
+      break;
+    case 'TSParameterProperty':
+      addContextBindingNames(pattern.parameter, names);
+      break;
+  }
 }
 
 /**

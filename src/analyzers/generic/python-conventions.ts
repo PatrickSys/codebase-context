@@ -28,105 +28,144 @@ interface PythonConvention {
 
 const FASTAPI_DI_MODULES = new Set(['params', 'security', 'param_functions', 'dependencies']);
 const FASTAPI_DI_PRIMITIVES = new Set(['Depends', 'Security']);
-// `from <module> import <specifiers>` (a parenthesized list may span lines) or
-// `import <modules>`, in source order.
+// Match an import at the start of a logical line, including parenthesized specifiers.
 const PYTHON_IMPORT =
-  /^[ \t]*(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/gm;
+  /^(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/;
+const PYTHON_SCOPE_HEADER = /^(?:async[ \t]+)?(def|class)[ \t]+\w+/;
+const PYTHON_DI_CALL = /(?<!\.\s*)\b(\w+)(?:\s*\.\s*(?:\w+\s*\.\s*)*(Depends|Security))?\s*\(/g;
 
 /** What a local name was last imported as: a FastAPI DI callable, a FastAPI module, or other. */
 type FastApiBinding = 'callable' | 'module' | 'other';
+
+interface FastApiScope {
+  indent: number;
+  isClass: boolean;
+  parent: FastApiScope | null;
+  names: Map<string, FastApiBinding>;
+  starImport: boolean;
+}
 
 function isFastApiModule(moduleName: string): boolean {
   return moduleName === 'fastapi' || moduleName.startsWith('fastapi.');
 }
 
-/**
- * Top-level imports can replace earlier bindings. Indented imports can bind a new
- * name or replace an earlier binding with a FastAPI callable or module.
- * Returns whether `from fastapi import *` appears too.
- */
-function parseFastApiBindings(code: string): {
-  names: Map<string, FastApiBinding>;
-  starImport: boolean;
-} {
-  const names = new Map<string, FastApiBinding>();
-  let starImport = false;
-  // Join explicit line continuations so `from fastapi import \` + `Depends` parses.
-  const joined = code.replace(/\\[ \t]*\r?\n/g, ' ');
+/** Records the names an import statement binds in `scope`; false for other statements. */
+function parseFastApiBindings(statement: string, scope: FastApiScope): boolean {
+  const match = PYTHON_IMPORT.exec(statement);
+  if (!match) return false;
 
-  for (const match of joined.matchAll(PYTHON_IMPORT)) {
-    const indented = /^[ \t]/.test(match[0]);
-    const fromModule = match[1];
-    if (fromModule !== undefined) {
-      // Inside the framework's own package the primitive is imported relatively
-      // (`from .params import Depends`), which is still a real binding.
-      const fromPackage = fromModule.startsWith('.');
-      const trusted = fromPackage || isFastApiModule(fromModule);
-      for (const rawSpecifier of match[2].replace(/[()]/g, '').split(',')) {
-        const specifier = rawSpecifier.trim();
-        if (specifier === '*') {
-          if (isFastApiModule(fromModule)) starImport = true;
-          continue;
-        }
-        const parsed = /^(\w+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(specifier);
-        if (!parsed) continue;
-        const local = parsed[2] ?? parsed[1];
-        let kind: FastApiBinding = 'other';
-        if (trusted) {
-          if (FASTAPI_DI_PRIMITIVES.has(parsed[1])) kind = 'callable';
-          else if (fromPackage || FASTAPI_DI_MODULES.has(parsed[1])) kind = 'module';
-        }
-        if (indented && kind === 'other' && names.has(local)) continue;
-        names.set(local, kind);
+  const fromModule = match[1];
+  if (fromModule !== undefined) {
+    // Inside the framework's own package the primitive may be imported relatively.
+    const fromPackage = fromModule.startsWith('.');
+    const trusted = fromPackage || isFastApiModule(fromModule);
+    for (const rawSpecifier of match[2].replace(/[()]/g, '').split(',')) {
+      const specifier = rawSpecifier.trim();
+      if (specifier === '*') {
+        if (isFastApiModule(fromModule)) scope.starImport = true;
+        continue;
       }
-      continue;
+      const parsed = /^(\w+)(?:\s+as\s+(\w+))?$/.exec(specifier);
+      if (!parsed) continue;
+      const local = parsed[2] ?? parsed[1];
+      let kind: FastApiBinding = 'other';
+      if (trusted) {
+        if (FASTAPI_DI_PRIMITIVES.has(parsed[1])) kind = 'callable';
+        else if (fromPackage || FASTAPI_DI_MODULES.has(parsed[1])) kind = 'module';
+      }
+      scope.names.set(local, kind);
     }
-
+  } else {
     for (const rawSpecifier of match[3].split(',')) {
       const parsed = /^([\w.]+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(rawSpecifier.trim());
       if (!parsed) continue;
       const local = parsed[2] ?? parsed[1].split('.')[0];
       const kind = isFastApiModule(parsed[1]) ? 'module' : 'other';
-      if (indented && kind === 'other' && names.has(local)) continue;
-      names.set(local, kind);
+      scope.names.set(local, kind);
     }
   }
+  return true;
+}
 
-  return { names, starImport };
+function* pythonLogicalLines(code: string): Iterable<{ indent: number; statement: string }> {
+  let indent = 0;
+  let statement = '';
+  let depth = 0;
+  for (const line of code.replace(/\\[ \t]*\r?\n/g, ' ').split(/\r?\n/)) {
+    const content = line.trim();
+    if (!content) continue;
+    if (!statement) {
+      indent = 0;
+      for (const character of line.match(/^[ \t]*/)?.[0] ?? '') {
+        indent += character === '\t' ? 8 - (indent % 8) : 1;
+      }
+    }
+    statement += content;
+    for (const bracket of content.match(/[()[\]{}]/g) ?? []) {
+      depth += '([{'.includes(bracket) ? 1 : -1;
+    }
+    if (depth > 0) {
+      statement += '\n';
+      continue;
+    }
+    yield { indent, statement };
+    statement = '';
+    depth = 0;
+  }
+}
+
+function resolveFastApiBinding(scope: FastApiScope, name: string): FastApiBinding | undefined {
+  for (let current: FastApiScope | null = scope; current; current = current.parent) {
+    const explicit = current.names.get(name);
+    if (explicit) return explicit;
+    if (current.starImport && FASTAPI_DI_PRIMITIVES.has(name)) return 'callable';
+  }
+  return undefined;
 }
 
 /**
- * A bare `Depends(`/`Security(` counts only when that name is bound to FastAPI's
- * primitive here; `fastapi.Depends(`, `fa.Depends(` and `params.Depends(` count
- * through a FastAPI module binding. A member call such as `client.Inject(` never
- * uses the imported name. Later top-level imports can replace any binding, and
- * indented imports can replace a binding only with a FastAPI callable or module.
+ * A `Depends(`/`Security(` call, bare or through a FastAPI module (`fastapi.Depends(`),
+ * counts only when its name resolves to FastAPI in the call site's scope: the function
+ * body, then enclosing function bodies, then the module. Imports inside module-level
+ * `if`/`try` blocks are module bindings, the last import of a name in a scope wins, and
+ * a class body is not visible from its methods.
  */
 function usesFastApiDependencyInjection(code: string): boolean {
-  const { names, starImport } = parseFastApiBindings(code);
-  const bound = (kind: FastApiBinding): string[] =>
-    [...names].filter(([, binding]) => binding === kind).map(([name]) => name);
+  const scopes: FastApiScope[] = [
+    { indent: -1, isClass: false, parent: null, names: new Map(), starImport: false }
+  ];
+  const statements: Array<{ scope: FastApiScope; code: string }> = [];
 
-  const modules = bound('module');
-  if (
-    modules.length > 0 &&
-    new RegExp(
-      `(?<!\\.\\s*)\\b(?:${modules.join('|')})\\s*\\.\\s*(?:\\w+\\s*\\.\\s*)*(?:Depends|Security)\\s*\\(`
-    ).test(code)
-  ) {
-    return true;
-  }
+  for (const { indent, statement } of pythonLogicalLines(code)) {
+    let scope = scopes[scopes.length - 1];
+    while (indent <= scope.indent) {
+      scopes.pop();
+      scope = scopes[scopes.length - 1];
+    }
+    if (parseFastApiBindings(statement, scope)) continue;
 
-  const callables = new Set(bound('callable'));
-  if (starImport) {
-    for (const primitive of FASTAPI_DI_PRIMITIVES) {
-      if (!names.has(primitive)) callables.add(primitive);
+    // Defaults and annotations belong to the enclosing scope, like decorators.
+    const header = PYTHON_SCOPE_HEADER.exec(statement);
+    statements.push({ scope, code: header ? statement.slice(header[0].length) : statement });
+    if (header) {
+      scopes.push({
+        indent,
+        isClass: header[1] === 'class',
+        // A class's bindings are visible in its body but not in its child scopes.
+        parent: scope.isClass ? scope.parent : scope,
+        names: new Map(),
+        starImport: false
+      });
     }
   }
-  return (
-    callables.size > 0 &&
-    new RegExp(`(?<!\\.\\s*)\\b(?:${[...callables].join('|')})\\s*\\(`).test(code)
-  );
+
+  return statements.some(({ scope, code: statement }) => {
+    for (const [, name, attribute] of statement.matchAll(PYTHON_DI_CALL)) {
+      const expected = attribute ? 'module' : 'callable';
+      if (resolveFastApiBinding(scope, name) === expected) return true;
+    }
+    return false;
+  });
 }
 
 const CONVENTIONS: readonly PythonConvention[] = [

@@ -660,6 +660,8 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
   let escaped = false;
   let yamlFlowDepth = 0;
   let yamlQuoteEnd: number | undefined;
+  let yamlBlockScalarIndent: number | undefined;
+  let inYamlBlockScalarBody = false;
   // A kept plain-scalar hash blocks new nodes until a line break or flow separator.
   let inPlainHashLine = false;
 
@@ -683,6 +685,14 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
 
     if (char === '\n' || char === '\r') inPlainHashLine = false;
 
+    if (
+      yamlBlockScalarIndent !== undefined &&
+      (source[index - 1] === '\n' || source[index - 1] === '\r')
+    ) {
+      inYamlBlockScalarBody = isYamlBlockScalarBodyLine(source, index, yamlBlockScalarIndent);
+      if (!inYamlBlockScalarBody) yamlBlockScalarIndent = undefined;
+    }
+
     if (yamlFlowDepth > 0) {
       if (char === ']' || char === '}') {
         yamlFlowDepth -= 1;
@@ -702,9 +712,14 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
     }
 
     const inYamlFlow = yamlFlowDepth > 0;
+    const canOpenNode = !inPlainHashLine && !inYamlBlockScalarBody;
+    if (canOpenNode && isYaml && !inYamlFlow && (char === '|' || char === '>')) {
+      yamlBlockScalarIndent = getYamlBlockScalarIndent(source, index);
+    }
+
     if (
       isYaml &&
-      !inPlainHashLine &&
+      canOpenNode &&
       (char === '[' || char === '{') &&
       startsYamlNode(source, index, inYamlFlow, yamlQuoteEnd)
     ) {
@@ -712,10 +727,7 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
       continue;
     }
 
-    if (
-      !inPlainHashLine &&
-      opensString(source, index, delimiters.quotes, inYamlFlow, yamlQuoteEnd)
-    ) {
+    if (canOpenNode && opensString(source, index, delimiters.quotes, inYamlFlow, yamlQuoteEnd)) {
       quote = char;
       continue;
     }
@@ -775,12 +787,21 @@ function startsYamlNode(
   inFlow: boolean,
   quoteEnd: number | undefined
 ): boolean {
+  return yamlNodeBoundary(source, index, inFlow, quoteEnd) !== undefined;
+}
+
+function yamlNodeBoundary(
+  source: string,
+  index: number,
+  inFlow: boolean,
+  quoteEnd: number | undefined
+): number | undefined {
   while (true) {
     let previous = index - 1;
     while (source[previous] === ' ' || source[previous] === '\t') previous -= 1;
     const indicator = source[previous];
-    if (indicator === undefined || indicator === '\n' || indicator === '\r') return true;
-    if (previous === 0 && indicator === '\uFEFF') return true;
+    if (indicator === undefined || indicator === '\n' || indicator === '\r') return previous;
+    if (previous === 0 && indicator === '\uFEFF') return previous;
 
     if (previous < index - 1) {
       let propertyStart = previous + 1;
@@ -795,17 +816,54 @@ function startsYamlNode(
     }
 
     if (indicator === ':') {
-      if (previous < index - 1) return true;
-      if (!inFlow) return false;
+      if (previous < index - 1) return previous;
+      if (!inFlow) return undefined;
       let keyEnd = previous - 1;
       while (source[keyEnd] === ' ' || source[keyEnd] === '\t') keyEnd -= 1;
-      return keyEnd === quoteEnd;
+      return keyEnd === quoteEnd ? previous : undefined;
     }
-    if (inFlow && '[{,'.includes(indicator)) return true;
-    if (indicator !== '-' && indicator !== '?') return false;
+    if (inFlow && '[{,'.includes(indicator)) return previous;
+    if (indicator !== '-' && indicator !== '?') return undefined;
     const before = source[previous - 1];
-    return before === undefined || /\s/.test(before);
+    return before === undefined || /\s/.test(before) ? previous : undefined;
   }
+}
+
+const YAML_BLOCK_SCALAR_HEADER = /(?:[1-9][+-]?|[+-][1-9]?)?(?=[ \t]+#|[ \t]*(?:[\r\n]|$))/y;
+const YAML_DOCUMENT_MARKER = /(?:---|\.\.\.)(?=[ \t\r\n]|$)/y;
+
+function getYamlBlockScalarIndent(source: string, index: number): number | undefined {
+  YAML_BLOCK_SCALAR_HEADER.lastIndex = index + 1;
+  if (!YAML_BLOCK_SCALAR_HEADER.test(source)) return undefined;
+
+  const boundary = yamlNodeBoundary(source, index, false, undefined);
+  if (boundary === undefined) return undefined;
+
+  let lineStart = index;
+  while (lineStart > 0 && source[lineStart - 1] !== '\n' && source[lineStart - 1] !== '\r') {
+    lineStart -= 1;
+  }
+  if (lineStart === 0 && source[0] === '\uFEFF') lineStart += 1;
+
+  const indicator = source[boundary];
+  if (indicator === '-' || indicator === '?') return boundary - lineStart;
+
+  // In a compact mapping, the key starts after the enclosing block indicators.
+  const prefix = source.slice(lineStart, indicator === ':' ? boundary : index);
+  const column = /^[ \t]*(?:[-?:][ \t]+)*/.exec(prefix)?.[0].length ?? 0;
+  return indicator === ':' ? column : column - 1;
+}
+
+function isYamlBlockScalarBodyLine(source: string, lineStart: number, indent: number): boolean {
+  let content = lineStart;
+  while (source[content] === ' ') content += 1;
+  if (content === lineStart) {
+    YAML_DOCUMENT_MARKER.lastIndex = lineStart;
+    if (YAML_DOCUMENT_MARKER.test(source)) return false;
+  }
+  if (content - lineStart > indent) return true;
+  while (source[content] === '\t' || source[content] === ' ') content += 1;
+  return source[content] === undefined || source[content] === '\n' || source[content] === '\r';
 }
 
 const LEXICAL_IDENTIFIER_CONTINUE = /(?:\p{ID_Continue}|[$]|\u200c|\u200d)/u;

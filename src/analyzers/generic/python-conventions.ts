@@ -41,8 +41,8 @@ function isFastApiModule(moduleName: string): boolean {
 }
 
 /**
- * Local names bound by the file's imports, the last import of a name winning, so
- * `from myapp.security import Security` after a FastAPI import replaces it.
+ * Top-level imports can replace earlier bindings. Indented imports can bind a new
+ * name or replace an earlier binding with a FastAPI callable or module.
  * Returns whether `from fastapi import *` appears too.
  */
 function parseFastApiBindings(code: string): {
@@ -55,6 +55,7 @@ function parseFastApiBindings(code: string): {
   const joined = code.replace(/\\[ \t]*\r?\n/g, ' ');
 
   for (const match of joined.matchAll(PYTHON_IMPORT)) {
+    const indented = /^[ \t]/.test(match[0]);
     const fromModule = match[1];
     if (fromModule !== undefined) {
       // Inside the framework's own package the primitive is imported relatively
@@ -70,10 +71,13 @@ function parseFastApiBindings(code: string): {
         const parsed = /^(\w+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(specifier);
         if (!parsed) continue;
         const local = parsed[2] ?? parsed[1];
-        if (!trusted) names.set(local, 'other');
-        else if (FASTAPI_DI_PRIMITIVES.has(parsed[1])) names.set(local, 'callable');
-        else if (fromPackage || FASTAPI_DI_MODULES.has(parsed[1])) names.set(local, 'module');
-        else names.set(local, 'other');
+        let kind: FastApiBinding = 'other';
+        if (trusted) {
+          if (FASTAPI_DI_PRIMITIVES.has(parsed[1])) kind = 'callable';
+          else if (fromPackage || FASTAPI_DI_MODULES.has(parsed[1])) kind = 'module';
+        }
+        if (indented && kind === 'other' && names.has(local)) continue;
+        names.set(local, kind);
       }
       continue;
     }
@@ -82,7 +86,9 @@ function parseFastApiBindings(code: string): {
       const parsed = /^([\w.]+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(rawSpecifier.trim());
       if (!parsed) continue;
       const local = parsed[2] ?? parsed[1].split('.')[0];
-      names.set(local, isFastApiModule(parsed[1]) ? 'module' : 'other');
+      const kind = isFastApiModule(parsed[1]) ? 'module' : 'other';
+      if (indented && kind === 'other' && names.has(local)) continue;
+      names.set(local, kind);
     }
   }
 
@@ -93,7 +99,8 @@ function parseFastApiBindings(code: string): {
  * A bare `Depends(`/`Security(` counts only when that name is bound to FastAPI's
  * primitive here; `fastapi.Depends(`, `fa.Depends(` and `params.Depends(` count
  * through a FastAPI module binding. A member call such as `client.Inject(` never
- * uses the imported name, and a name re-bound by a later import no longer counts.
+ * uses the imported name. Later top-level imports can replace any binding, and
+ * indented imports can replace a binding only with a FastAPI callable or module.
  */
 function usesFastApiDependencyInjection(code: string): boolean {
   const { names, starImport } = parseFastApiBindings(code);

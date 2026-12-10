@@ -249,6 +249,38 @@ export function AuthGate() {
     }
   });
 
+  it.each(['* as C', 'C'])('detects context providers through import %s', async (binding) => {
+    const analyzer = new ReactAnalyzer();
+    const code = `
+import ${binding} from './contexts';
+export function App() { return <C.AuthContext.Provider value={1}><div /></C.AuthContext.Provider>; }
+`;
+
+    const result = await analyzer.analyze('feature.tsx', code);
+    expect(result.metadata.detectedPatterns).toContainEqual({
+      category: 'dependencyInjection',
+      name: 'React Context'
+    });
+  });
+
+  it.each([' as Context<number>', ' satisfies Context<number>', '!'])(
+    'detects providers from createContext expressions wrapped with %s',
+    async (wrapper) => {
+      const analyzer = new ReactAnalyzer();
+      const code = `
+import { createContext, type Context } from 'react';
+const Auth = createContext(0)${wrapper};
+export function App() { return <Auth.Provider value={1}><div /></Auth.Provider>; }
+`;
+
+      const result = await analyzer.analyze('feature.tsx', code);
+      expect(result.metadata.detectedPatterns).toContainEqual({
+        category: 'dependencyInjection',
+        name: 'React Context'
+      });
+    }
+  );
+
   it('detects React 19 direct context rendering as injection', async () => {
     const analyzer = new ReactAnalyzer();
     const filePath = path.join(process.cwd(), 'src', 'components', 'ThemeSwitcher.tsx');

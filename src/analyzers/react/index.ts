@@ -410,9 +410,13 @@ function summarizeReactProgram(
       }
       if (tagName?.endsWith('.Provider')) {
         const contextName = tagName.slice(0, -'.Provider'.length);
+        const firstDot = contextName.indexOf('.');
         if (
           contextBindings.createdAny.has(contextName) ||
-          contextBindings.imported.has(contextName)
+          contextBindings.imported.has(contextName) ||
+          (firstDot !== -1 &&
+            contextName.endsWith('Context') &&
+            contextBindings.importedNamespaces.has(contextName.slice(0, firstDot)))
         ) {
           usesContext = true;
           injectsContext = true;
@@ -498,15 +502,19 @@ function summarizeReactProgram(
  *   (for example use-context-selector), which also returns a context with a Provider.
  * - `imported`: imported names ending in `Context`, since contexts usually live in
  *   another file.
+ * - `importedNamespaces`: non-React default and namespace imports that can expose
+ *   `Context`-suffixed members.
  */
 function collectContextBindings(program: TSESTree.Program): {
   created: Set<string>;
   createdAny: Set<string>;
   imported: Set<string>;
+  importedNamespaces: Set<string>;
 } {
   const created = new Set<string>();
   const createdAny = new Set<string>();
   const imported = new Set<string>();
+  const importedNamespaces = new Set<string>();
   const reactFactories = new Set<string>();
   const reactNamespaces = new Set<string>(['React']);
 
@@ -523,12 +531,22 @@ function collectContextBindings(program: TSESTree.Program): {
         }
       } else {
         if (fromReact) reactNamespaces.add(localName);
+        else importedNamespaces.add(localName);
         if (localName.endsWith('Context')) imported.add(localName);
       }
     }
   }
 
-  const contextFactory = (node: TSESTree.Node | null | undefined): 'react' | 'other' | null => {
+  const contextFactory = (initializer: TSESTree.Expression | null): 'react' | 'other' | null => {
+    let node = initializer;
+    while (
+      node?.type === 'TSAsExpression' ||
+      node?.type === 'TSSatisfiesExpression' ||
+      node?.type === 'TSNonNullExpression' ||
+      node?.type === 'TSTypeAssertion'
+    ) {
+      node = node.expression;
+    }
     if (!node || node.type !== 'CallExpression') return null;
     const callee = node.callee;
     if (callee.type === 'Identifier') {
@@ -559,7 +577,7 @@ function collectContextBindings(program: TSESTree.Program): {
     }
   }
 
-  return { created, createdAny, imported };
+  return { created, createdAny, imported, importedNamespaces };
 }
 
 function addReactUseBindings(bindings: Set<string>, specifiers: TSESTree.ImportClause[]): void {

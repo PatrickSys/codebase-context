@@ -85,8 +85,14 @@ function codebaseContextCommand(projectRoot) {
   if (existsSync(distIndex)) {
     return { command: process.execPath, args: [distIndex], shell: false };
   }
-  // npm is npm.cmd on Windows, which Node cannot spawn without a shell.
-  return packageManagerInvocation(process.platform, 'npm', ['exec', '--', 'codebase-context']);
+  // npm is npm.cmd on Windows and needs a shell, but the callers append task queries that
+  // the shell would re-split. Require the build there instead of running a mangled query.
+  if (process.platform === 'win32') {
+    throw new Error(
+      `${distIndex} is missing. Run \`pnpm run build\` (or drop --skip-build) before the codebase-context lane.`
+    );
+  }
+  return { command: 'npm', args: ['exec', '--', 'codebase-context'], shell: false };
 }
 
 export function ensureRepoCheckout(repo, projectRoot) {

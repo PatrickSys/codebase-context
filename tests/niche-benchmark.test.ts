@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -168,8 +169,8 @@ describe('niche benchmark process invocation', () => {
     // pnpm/npm/npx are .cmd shims on Windows, and Node >= 18.20.2 refuses to
     // spawn them without a shell (EINVAL; older versions report ENOENT).
     expect(packageManagerInvocation('win32', 'pnpm', ['run', 'build'])).toEqual({
-      command: 'pnpm',
-      args: ['run', 'build'],
+      command: 'pnpm run build',
+      args: [],
       shell: true
     });
     expect(packageManagerInvocation('linux', 'pnpm', ['run', 'build'])).toEqual({
@@ -177,5 +178,25 @@ describe('niche benchmark process invocation', () => {
       args: ['run', 'build'],
       shell: false
     });
+  });
+
+  it('never passes an argument the Windows shell would re-split or interpret', () => {
+    for (const unsafe of ['two words', 'a&b', 'x|y', '"quoted"', '%PATH%']) {
+      expect(() => packageManagerInvocation('win32', 'npx', ['--yes', unsafe])).toThrow(
+        /through the Windows shell/
+      );
+    }
+    expect(packageManagerInvocation('linux', 'npx', ['two words']).args).toEqual(['two words']);
+  });
+
+  it('actually runs the package manager on this platform', () => {
+    const invocation = packageManagerInvocation(process.platform, 'pnpm', ['--version']);
+    const result = spawnSync(invocation.command, invocation.args, {
+      encoding: 'utf8',
+      shell: invocation.shell
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
   });
 });

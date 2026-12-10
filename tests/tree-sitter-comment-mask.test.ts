@@ -51,6 +51,13 @@ describe('YAML comment masking', () => {
     expect(masked!.split('\n')[1]).toBe('url: http://x/#anchor');
   });
 
+  it('masks a full-line comment after a leading byte-order mark', async () => {
+    const masked = await maskComments('\uFEFF# mentions WIDGET_RETRY_LIMIT\nkey: 1\n', 'yaml');
+    expect(masked).not.toContain('WIDGET_RETRY_LIMIT');
+    expect(masked!.length).toBe('\uFEFF# mentions WIDGET_RETRY_LIMIT\nkey: 1\n'.length);
+    expect(masked).toContain('key: 1');
+  });
+
   it('keeps a hash inside a quoted YAML value', async () => {
     const masked = await maskComments("limits:\n  - '# WIDGET_RETRY_LIMIT'\n", 'yaml');
     expect(masked).toContain("'# WIDGET_RETRY_LIMIT'");

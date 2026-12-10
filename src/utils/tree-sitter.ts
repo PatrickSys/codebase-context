@@ -694,6 +694,8 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
 }
 
 function isLineStartOrAfterSpace(source: string, index: number): boolean {
+  // A leading byte-order mark is not content, so the first real character still starts a line.
+  if (index === (source.charCodeAt(0) === 0xfeff ? 1 : 0)) return true;
   const before = source[index - 1];
   return (
     before === undefined || before === ' ' || before === '\t' || before === '\n' || before === '\r'

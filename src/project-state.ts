@@ -10,6 +10,7 @@ import {
 } from './constants/codebase-context.js';
 import { createAutoRefreshController } from './core/auto-refresh.js';
 import type { AutoRefreshController } from './core/auto-refresh.js';
+import type { ProjectConfig } from './server/config.js';
 import type { ToolPaths, IndexState } from './tools/types.js';
 
 export interface ProjectRuntimeOverrides {
@@ -17,8 +18,8 @@ export interface ProjectRuntimeOverrides {
   skipEmbedding?: boolean;
   /** Extra glob exclusion patterns merged with the default index-time exclusions. */
   extraExcludePatterns?: string[];
-  /** Maximum chunks retained in semantic and keyword indexes for this project. */
-  maxChunks?: number;
+  /** Parsing limits loaded for this project. */
+  parsing?: ProjectConfig['parsing'];
   /** Analyzer name to prefer for this project without mutating global registry order. */
   preferredAnalyzer?: string;
   /** Additional source extensions treated as code for this project only. */

@@ -182,6 +182,39 @@ describe('loadServerConfig', () => {
     });
   });
 
+  it.each([1, 2 * 1024 * 1024, 8 * 1024 * 1024])(
+    'preserves a per-project maxFileSize of %i bytes alongside maxChunks',
+    async (maxFileSize) => {
+      const parsing = { maxChunks: 25000, maxFileSize };
+      const config = JSON.stringify({ projects: [{ root: 'large-repo', parsing }] });
+
+      await withTempConfig(config, async (filePath) => {
+        process.env.CODEBASE_CONTEXT_CONFIG_PATH = filePath;
+        const result = await loadServerConfig();
+        expect(result?.projects?.[0].parsing).toEqual(parsing);
+      });
+    }
+  );
+
+  it.each([0, -1, 1.5, '2097152', 8 * 1024 * 1024 + 1, null, {}, true])(
+    'rejects an invalid per-project maxFileSize of %j and keeps maxChunks',
+    async (maxFileSize) => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const config = JSON.stringify({
+        projects: [{ root: 'large-repo', parsing: { maxChunks: 25000, maxFileSize } }]
+      });
+
+      await withTempConfig(config, async (filePath) => {
+        process.env.CODEBASE_CONTEXT_CONFIG_PATH = filePath;
+        const result = await loadServerConfig();
+        expect(result?.projects?.[0].parsing).toEqual({ maxChunks: 25000 });
+        expect(errorSpy).toHaveBeenCalledWith(
+          '[config] Ignoring invalid project parsing.maxFileSize. Expected an integer from 1 to 8388608 bytes.'
+        );
+      });
+    }
+  );
+
   it('preserves explicit per-project embedding mode, including false opt-in', async () => {
     const config = JSON.stringify({
       projects: [

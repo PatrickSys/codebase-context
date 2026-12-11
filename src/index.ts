@@ -1347,9 +1347,7 @@ async function performIndexingOnce(
               exclude: [...EXCLUDED_GLOB_PATTERNS, ...project.runtimeOverrides.extraExcludePatterns]
             }
           : {}),
-        ...(project.runtimeOverrides.maxChunks
-          ? { parsing: { maxChunks: project.runtimeOverrides.maxChunks } }
-          : {}),
+        ...(project.runtimeOverrides.parsing ? { parsing: project.runtimeOverrides.parsing } : {}),
         ...((project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding) !== undefined
           ? { skipEmbedding: project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding }
           : {})
@@ -1758,8 +1756,8 @@ function buildProjectRuntimeOverrides(projectConfig: ProjectConfig): ProjectRunt
     runtimeOverrides.extraExcludePatterns = [...projectConfig.excludePatterns];
   }
 
-  if (projectConfig.parsing?.maxChunks) {
-    runtimeOverrides.maxChunks = projectConfig.parsing.maxChunks;
+  if (projectConfig.parsing) {
+    runtimeOverrides.parsing = projectConfig.parsing;
   }
 
   if (projectConfig.analyzerHints?.analyzer) {

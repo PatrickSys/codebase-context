@@ -428,13 +428,8 @@ function summarizeReactProgram(
         injectsContext = true;
       } else if (
         tagName &&
-        contextBindings.created.has(tagName) &&
-        node.openingElement.attributes.some(
-          (attribute) =>
-            attribute.type === 'JSXAttribute' &&
-            attribute.name.type === 'JSXIdentifier' &&
-            attribute.name.name === 'value'
-        )
+        contextBindings.directProviders.has(tagName) &&
+        hasJsxValueProp(node.openingElement)
       ) {
         // React 19 renders a context directly as its own provider.
         contextProviders.push({ element: node, root: tagName });
@@ -664,16 +659,16 @@ function namespaceHasValue(node: TSESTree.Node): boolean {
 
 /**
  * Names that hold a context in this file.
- * - `created`: top-level names bound to React's `createContext`, through its import
- *   (aliases included) or a React default/namespace import (`React.createContext`).
- * - `createdAny`: `created` plus names from any factory spelled `createContext`
+ * - `directProviders`: locally created React contexts and confirmed default context imports
+ *   with a `Context` suffix that are rendered directly.
+ * - `createdAny`: local names from React's factory or any factory spelled `createContext`
  *   (for example use-context-selector), which also returns a context with a Provider.
  * - `imported`: names recognized by their import or a default-exported context.
  * - `importedNamespaces`: non-React default and namespace imports that can expose
  *   `Context`-suffixed members.
  */
 interface ContextBindings {
-  created: Set<string>;
+  directProviders: Set<string>;
   createdAny: Set<string>;
   imported: Set<string>;
   importedNamespaces: Set<string>;
@@ -712,11 +707,20 @@ function getContextFactory(program: TSESTree.Program) {
   };
 }
 
+function hasJsxValueProp(node: TSESTree.JSXOpeningElement): boolean {
+  return node.attributes.some(
+    (attribute) =>
+      attribute.type === 'JSXAttribute' &&
+      attribute.name.type === 'JSXIdentifier' &&
+      attribute.name.name === 'value'
+  );
+}
+
 async function collectContextBindings(
   program: TSESTree.Program,
   filePath: string
 ): Promise<ContextBindings> {
-  const created = new Set<string>();
+  const directProviders = new Set<string>();
   const createdAny = new Set<string>();
   const imported = new Set<string>();
   const importedNamespaces = new Set<string>();
@@ -735,14 +739,16 @@ async function collectContextBindings(
         }
       } else {
         if (!fromReact) importedNamespaces.add(localName);
-        if (localName.endsWith('Context')) imported.add(localName);
-        else if (
-          !fromReact &&
-          statement.importKind !== 'type' &&
-          specifier.type === 'ImportDefaultSpecifier'
-        ) {
-          defaultImports.set(localName, statement.source.value);
+        if (!fromReact && specifier.type === 'ImportDefaultSpecifier') {
+          if (statement.importKind === 'type') continue;
+          const source = statement.source.value;
+          const relative = RELATIVE_MODULE_SPECIFIER.test(source);
+          if (relative || !localName.endsWith('Context')) {
+            defaultImports.set(localName, source);
+            continue;
+          }
         }
+        if (localName.endsWith('Context')) imported.add(localName);
       }
     }
   }
@@ -753,12 +759,13 @@ async function collectContextBindings(
       const factory = contextFactory(declarator.init);
       if (!factory) continue;
       createdAny.add(declarator.id.name);
-      if (factory === 'react') created.add(declarator.id.name);
+      if (factory === 'react') directProviders.add(declarator.id.name);
     }
   }
 
   if (defaultImports.size > 0) {
-    const providers = new Map<string, string>();
+    const providerNames = new Set<string>();
+    const directNames = new Set<string>();
     walkAst(program, (node) => {
       if (node.type !== 'JSXOpeningElement') return;
       const tag = node.name;
@@ -767,21 +774,34 @@ async function collectContextBindings(
         tag.object.type === 'JSXIdentifier' &&
         tag.property.name === 'Provider'
       ) {
-        const source = defaultImports.get(tag.object.name);
-        if (source !== undefined) providers.set(tag.object.name, source);
+        providerNames.add(tag.object.name);
+      } else if (
+        tag.type === 'JSXIdentifier' &&
+        tag.name.endsWith('Context') &&
+        hasJsxValueProp(node)
+      ) {
+        directNames.add(tag.name);
       }
     });
-    for (const [name, source] of providers) {
+    for (const [name, source] of defaultImports) {
+      const provider = providerNames.has(name);
+      const relative = RELATIVE_MODULE_SPECIFIER.test(source);
+      const direct = relative && directNames.has(name);
+      if (!provider && !direct) continue;
+      const evidence = relative ? await inspectDefaultContext(filePath, source) : 'unknown';
+      if (direct && evidence === 'context') directProviders.add(name);
       if (
-        /context(?:\.[^.]+)?$/i.test(path.posix.basename(source)) ||
-        (/^\.\.?(?:\/|$)/.test(source) && (await importsDefaultContext(filePath, source)))
+        provider &&
+        (evidence === 'context' ||
+          (evidence !== 'non-context' && name.endsWith('Context')) ||
+          (evidence === 'unknown' && /context(?:\.[^.]+)?$/i.test(path.posix.basename(source))))
       ) {
         imported.add(name);
       }
     }
   }
 
-  return { created, createdAny, imported, importedNamespaces };
+  return { directProviders, createdAny, imported, importedNamespaces };
 }
 
 function unwrapContextExpression(node: TSESTree.Node | null): TSESTree.Node | null {
@@ -804,18 +824,34 @@ function* topLevelVariables(program: TSESTree.Program): Iterable<TSESTree.Variab
   }
 }
 
-function hasDefaultContextExport(program: TSESTree.Program): boolean {
+type DefaultContextEvidence = 'context' | 'non-context' | 'unknown' | 'missing';
+
+function getDefaultContextExport(program: TSESTree.Program): DefaultContextEvidence {
   const contextFactory = getContextFactory(program);
-  const isContextCall = (node: TSESTree.Node | null): boolean =>
-    node?.type === 'CallExpression' &&
-    !(node.callee.type === 'MemberExpression' && node.callee.computed) &&
-    contextFactory(node) !== null;
+  const isContextCall = (node: TSESTree.Node | null): boolean => {
+    const value = unwrapContextExpression(node);
+    return (
+      value?.type === 'CallExpression' &&
+      !(value.callee.type === 'MemberExpression' && value.callee.computed) &&
+      contextFactory(value) !== null
+    );
+  };
   const defaultNames = new Set<string>();
+  let plainDefault = false;
   for (const statement of program.body) {
     if (statement.type === 'ExportDefaultDeclaration') {
       const value = unwrapContextExpression(statement.declaration);
-      if (isContextCall(value)) return true;
+      if (isContextCall(value)) return 'context';
       if (value?.type === 'Identifier') defaultNames.add(value.name);
+      plainDefault =
+        value?.type === 'ObjectExpression' ||
+        value?.type === 'FunctionDeclaration' ||
+        value?.type === 'FunctionExpression' ||
+        value?.type === 'ArrowFunctionExpression' ||
+        value?.type === 'ClassDeclaration' ||
+        value?.type === 'ClassExpression' ||
+        (value?.type === 'Literal' && !('regex' in value)) ||
+        (value?.type === 'TemplateLiteral' && value.expressions.length === 0);
     } else if (
       statement.type === 'ExportNamedDeclaration' &&
       statement.exportKind !== 'type' &&
@@ -831,23 +867,35 @@ function hasDefaultContextExport(program: TSESTree.Program): boolean {
       }
     }
   }
-  if (defaultNames.size === 0) return false;
-  for (const declaration of topLevelVariables(program)) {
-    if (
-      declaration.kind === 'const' &&
-      declaration.declarations.some(
-        ({ id, init }) =>
-          id.type === 'Identifier' &&
-          defaultNames.has(id.name) &&
-          isContextCall(unwrapContextExpression(init))
-      )
-    ) {
-      return true;
+  if (defaultNames.size > 0) {
+    for (const declaration of topLevelVariables(program)) {
+      if (
+        declaration.kind === 'const' &&
+        declaration.declarations.some(
+          ({ id, init }) =>
+            id.type === 'Identifier' && defaultNames.has(id.name) && isContextCall(init)
+        )
+      ) {
+        return 'context';
+      }
     }
   }
-  return false;
+  if (!plainDefault) return 'unknown';
+
+  // A factory reference anywhere in the module makes a plain-looking default inconclusive.
+  let couldCreateContext = false;
+  walkAst(program, (node) => {
+    if (
+      (node.type === 'Identifier' && node.name === 'createContext') ||
+      (node.type === 'Literal' && node.value === 'createContext')
+    ) {
+      couldCreateContext = true;
+    }
+  });
+  return couldCreateContext ? 'unknown' : 'non-context';
 }
 
+const RELATIVE_MODULE_SPECIFIER = /^\.\.?(?:\/|$)/;
 const CONTEXT_MODULE_EXTENSIONS = ['.tsx', '.ts', '.jsx', '.js', '.mts', '.cts', '.mjs', '.cjs'];
 const TYPESCRIPT_COUNTERPARTS: Readonly<Record<string, readonly string[]>> = {
   '.js': ['.ts', '.tsx'],
@@ -856,7 +904,10 @@ const TYPESCRIPT_COUNTERPARTS: Readonly<Record<string, readonly string[]>> = {
   '.cjs': ['.cts']
 };
 
-async function importsDefaultContext(filePath: string, source: string): Promise<boolean> {
+async function inspectDefaultContext(
+  filePath: string,
+  source: string
+): Promise<DefaultContextEvidence> {
   const base = path.resolve(path.dirname(filePath), source);
   const extension = path.extname(base);
   const candidates = [
@@ -872,10 +923,10 @@ async function importsDefaultContext(filePath: string, source: string): Promise<
       if (!(await fs.stat(candidate)).isFile()) continue;
     } catch (error) {
       if (isFileNotFoundError(error)) continue;
-      return false;
+      return 'unknown';
     }
     try {
-      return hasDefaultContextExport(
+      return getDefaultContextExport(
         parse(await fs.readFile(candidate, 'utf8'), {
           filePath: candidate,
           jsx: true,
@@ -883,10 +934,10 @@ async function importsDefaultContext(filePath: string, source: string): Promise<
         })
       );
     } catch {
-      return false;
+      return 'unknown';
     }
   }
-  return false;
+  return 'missing';
 }
 
 function addReactUseBindings(bindings: Set<string>, specifiers: TSESTree.ImportClause[]): void {

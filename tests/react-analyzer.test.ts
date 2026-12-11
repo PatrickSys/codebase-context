@@ -2,12 +2,256 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'path';
-import { describe, expect, it } from 'vitest';
-import { ReactAnalyzer } from '../src/analyzers/react/index';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { ReactAnalyzer as CurrentReactAnalyzer } from '../src/analyzers/react/index';
+import { compareAnalyzers, loadMasterAnalyzer } from './analyzer-baseline.js';
 
 const REACT_CONTEXT_DI = { category: 'dependencyInjection', name: 'React Context' };
 
+let masterAnalyzer: CurrentReactAnalyzer | undefined;
+
+if (compareAnalyzers) {
+  beforeAll(async () => {
+    const baseline = await loadMasterAnalyzer<{ ReactAnalyzer: typeof CurrentReactAnalyzer }>(
+      'src/analyzers/react/index.ts'
+    );
+    masterAnalyzer = new baseline.ReactAnalyzer();
+  });
+}
+
+class ReactAnalyzer extends CurrentReactAnalyzer {
+  override canAnalyze(filePath: string, code?: string) {
+    const result = super.canAnalyze(filePath, code);
+    if (masterAnalyzer) expect.soft(result, code).toBe(masterAnalyzer.canAnalyze(filePath, code));
+    return result;
+  }
+
+  override async detectCodebaseMetadata(rootPath: string) {
+    const result = await super.detectCodebaseMetadata(rootPath);
+    if (masterAnalyzer) {
+      expect
+        .soft(result.framework)
+        .toEqual((await masterAnalyzer.detectCodebaseMetadata(rootPath)).framework);
+    }
+    return result;
+  }
+
+  override async analyze(
+    filePath: string,
+    code: string,
+    improvement?: 'definite non-context' | 'confirmed direct context'
+  ) {
+    const result = await super.analyze(filePath, code);
+    if (masterAnalyzer) {
+      const categories = (analysis: typeof result) =>
+        analysis.metadata.detectedPatterns
+          ?.filter(({ name }) => name === 'React Context')
+          .map(({ category }) => category) ?? [];
+      const master = categories(await masterAnalyzer.analyze(filePath, code));
+      const actual = categories(result);
+      const contextCategories = ['stateManagement', 'dependencyInjection'];
+      if (improvement === 'definite non-context') {
+        expect.soft(master, code).toEqual(contextCategories);
+        expect.soft(actual, code).toEqual([]);
+      } else if (improvement === 'confirmed direct context') {
+        // The pinned master does not detect this form despite the Round 5 review's expectation.
+        expect.soft(master, code).toEqual([]);
+        expect.soft(actual, code).toEqual(contextCategories);
+      } else {
+        expect.soft(actual, code).toEqual(master);
+      }
+    }
+    return result;
+  }
+}
+
 describe('ReactAnalyzer', () => {
+  it('detects direct JSX for a relative default context with a Context name', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'react-context-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      const filePath = path.join(dir, 'feature.tsx');
+      const modulePath = path.join(dir, 'auth.ts');
+      const code =
+        "import AuthContext from './auth'; export const App = () => <AuthContext value={1} />;";
+      const missing = await analyzer.analyze(filePath, code);
+      expect(missing.metadata.detectedPatterns).not.toContainEqual(REACT_CONTEXT_DI);
+      await writeFile(modulePath, 'export default { Provider: () => null };');
+      const plain = await analyzer.analyze(filePath, code);
+      expect(plain.metadata.detectedPatterns).not.toContainEqual(REACT_CONTEXT_DI);
+      await writeFile(
+        modulePath,
+        "import { createContext } from 'react'; export default createContext(0);"
+      );
+      const { metadata } = await analyzer.analyze(filePath, code, 'confirmed direct context');
+      expect(metadata.detectedPatterns).toContainEqual(REACT_CONTEXT_DI);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('uses local export evidence for relative default context imports', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'react-context-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      const filePath = path.join(dir, 'feature.tsx');
+      const contextPath = path.join(dir, 'AuthContext.ts');
+      const code =
+        "import Auth from './AuthContext'; export const App = () => <Auth.Provider value={1} />;";
+      const cases = [
+        ['missing module', null, false],
+        ['plain object', 'export default { Provider: () => null };', false],
+        [
+          'typed plain object',
+          'export default { Provider: (_props: { value: number }) => null };',
+          false
+        ],
+        ['function', 'export default function Provider() { return null; }', false],
+        ['class', 'export default class Provider {}', false],
+        ['primitive', 'export default 1;', false],
+        ['unparsable module', 'export default (', true],
+        ['unknown default expression', 'export default getContext();', true],
+        [
+          'factory referenced elsewhere',
+          "import { createContext as makeContext } from 'react'; export default { Provider: () => makeContext(0) };",
+          true
+        ],
+        [
+          'context factory',
+          "import { createContext } from 'react'; export default createContext(0);",
+          true
+        ]
+      ] as const;
+      for (const [label, moduleCode, expected] of cases) {
+        if (moduleCode) await writeFile(contextPath, moduleCode);
+        const { metadata } = await analyzer.analyze(
+          filePath,
+          code,
+          expected ? undefined : 'definite non-context'
+        );
+        expect
+          .soft(
+            metadata.detectedPatterns?.some(
+              ({ category, name }) => category === 'dependencyInjection' && name === 'React Context'
+            ),
+            label
+          )
+          .toBe(expected);
+        expect
+          .soft(
+            metadata.detectedPatterns?.some(
+              ({ category, name }) => category === 'stateManagement' && name === 'React Context'
+            ),
+            label
+          )
+          .toBe(expected);
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('compares the remaining judge inputs with master', async () => {
+    const auth = "import { createContext } from 'react'; export default createContext(0);";
+    const cases = [
+      {
+        code: "import AuthContext from './AuthContext'; export const App = () => <AuthContext.Provider value={1} />;",
+        files: {},
+        expected: true
+      },
+      {
+        code: "import AuthContext from './AuthContext'; export const App = () => <AuthContext.Provider value={1} />;",
+        files: { 'AuthContext.ts': 'export default { Provider: () => null };' },
+        expected: false,
+        improvement: 'definite non-context'
+      },
+      {
+        code: "import Auth from './AuthContext'; export const App = () => <Auth.Provider value={1} />;",
+        files: {
+          'AuthContext.ts': 'const plain = { Provider: () => null }; export default plain;'
+        },
+        expected: true
+      },
+      {
+        code: "import Auth from './auth'; export const App = () => <Auth value={1} />;",
+        files: { 'auth.ts': auth },
+        expected: false
+      },
+      {
+        code: "import Auth from './state'; export const App = () => <Auth.Provider value={1} />;",
+        files: { 'state.ts': "export { default } from './auth';", 'auth.ts': auth },
+        expected: false
+      },
+      {
+        code: "import { createContext as makeContext } from 'preact'; export default makeContext(0);",
+        files: {},
+        expected: false
+      }
+    ] as const;
+    const analyzer = new ReactAnalyzer();
+    for (const fixture of cases) {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'react-context-'));
+      try {
+        for (const [file, content] of Object.entries(fixture.files)) {
+          await writeFile(path.join(dir, file), content);
+        }
+        const result = await analyzer.analyze(
+          path.join(dir, 'feature.tsx'),
+          fixture.code,
+          'improvement' in fixture ? fixture.improvement : undefined
+        );
+        const patterns = result.metadata.detectedPatterns ?? [];
+        (fixture.expected ? expect.soft(patterns) : expect.soft(patterns).not).toContainEqual(
+          REACT_CONTEXT_DI
+        );
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  const contextModules = [
+    ['default re-export', "export { default } from './auth';", 'export default createContext(0);'],
+    [
+      'import then export',
+      "import Ctx from './auth'; export default Ctx;",
+      'export default createContext(0);'
+    ],
+    [
+      'named re-export as default',
+      "export { AuthContext as default } from './auth';",
+      'export const AuthContext = createContext(0);'
+    ],
+    ['package default re-export', "export { default } from '@pkg/auth-context';", null]
+  ] as const;
+
+  it.each(
+    contextModules.flatMap(([label, moduleCode, authCode]) => [
+      { label, moduleCode, authCode, binding: 'AuthContext', moduleName: 'state' },
+      { label, moduleCode, authCode, binding: 'Auth', moduleName: 'AuthContext' }
+    ])
+  )(
+    'detects $binding through $label in $moduleName',
+    async ({ binding, moduleName, moduleCode, authCode }) => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'react-context-'));
+      try {
+        await writeFile(path.join(dir, `${moduleName}.ts`), moduleCode);
+        if (authCode) {
+          await writeFile(
+            path.join(dir, 'auth.ts'),
+            `import { createContext } from 'react'; ${authCode}`
+          );
+        }
+        const code = `import ${binding} from './${moduleName}'; export const App = () => <${binding}.Provider value={1} />;`;
+        const { metadata } = await new ReactAnalyzer().analyze(path.join(dir, 'feature.tsx'), code);
+
+        expect(metadata.detectedPatterns).toContainEqual(REACT_CONTEXT_DI);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
   it.each([
     [
       'local namespace',
@@ -40,10 +284,10 @@ export namespace ${outer} {
   });
 
   it.each([
-    ['context basename', './AuthContext', null, null, true],
-    ['hyphenated basename', './auth-context', null, null, true],
-    ['dotted basename', './auth.context', null, null, true],
-    ['underscored basename with extension', './auth_context.tsx', null, null, true],
+    ['context package basename', '@app/AuthContext', null, null, true],
+    ['hyphenated package basename', '@app/auth-context', null, null, true],
+    ['dotted package basename', '@app/auth.context', null, null, true],
+    ['underscored package basename with extension', '@app/auth_context.tsx', null, null, true],
     ['direct default export', './auth', 'auth.ts', 'export default createContext(0);', true],
     [
       'direct default export from a renamed React factory',

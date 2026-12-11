@@ -34,6 +34,7 @@ const ReferenceManifestSchema = z
     files: z.record(z.string(), z.string().regex(/^[a-f0-9]{16}$/i))
   })
   .strict();
+const IndexingManifestSchema = ReferenceManifestSchema.partial({ header: true });
 
 export interface ManifestDiff {
   added: string[]; // new files (not in old manifest)
@@ -91,6 +92,22 @@ export async function readReferenceManifest(
   rootPath: string,
   meta: IndexMeta
 ): Promise<FileManifest> {
+  return readBuildManifest(rootPath, meta, false);
+}
+
+/** Indexing can compare legacy hashes for a no-op even if the build header is absent. */
+export async function readIndexingManifest(
+  rootPath: string,
+  meta: IndexMeta
+): Promise<FileManifest> {
+  return readBuildManifest(rootPath, meta, true);
+}
+
+async function readBuildManifest(
+  rootPath: string,
+  meta: IndexMeta,
+  allowHeaderless: boolean
+): Promise<FileManifest> {
   if (!meta.artifacts.manifest?.path) {
     throw fullReindexError('Reference manifest path is missing or invalid.');
   }
@@ -134,7 +151,9 @@ export async function readReferenceManifest(
     );
   }
 
-  const parsed = ReferenceManifestSchema.safeParse(json);
+  const parsed = (allowHeaderless ? IndexingManifestSchema : ReferenceManifestSchema).safeParse(
+    json
+  );
   if (!parsed.success) {
     const details = parsed.error.issues.some((issue) => issue.path[0] === 'header')
       ? 'The source manifest is legacy or has an invalid build header.'
@@ -142,18 +161,20 @@ export async function readReferenceManifest(
     throw fullReindexError('Reference manifest is invalid.', details);
   }
 
-  try {
-    validateArtifactBuildIdentity(
-      parsed.data.header,
-      meta,
-      'Reference manifest',
-      MANIFEST_FILENAME
-    );
-  } catch (error) {
-    throw fullReindexError(
-      'Reference manifest build identity does not match index metadata.',
-      error instanceof Error ? error.message : String(error)
-    );
+  if (parsed.data.header) {
+    try {
+      validateArtifactBuildIdentity(
+        parsed.data.header,
+        meta,
+        'Reference manifest',
+        MANIFEST_FILENAME
+      );
+    } catch (error) {
+      throw fullReindexError(
+        'Reference manifest build identity does not match index metadata.',
+        error instanceof Error ? error.message : String(error)
+      );
+    }
   }
 
   for (const relativePath of Object.keys(parsed.data.files)) {

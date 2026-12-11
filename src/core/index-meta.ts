@@ -82,6 +82,13 @@ export const IndexMetaSchema = z.object({
   buildId: z.string().min(1),
   generatedAt: z.string().datetime(),
   toolVersion: z.string().min(1),
+  indexingInputs: z
+    .object({
+      maxChunks: z.number(),
+      maxFileSize: z.number(),
+      patternSnippetVersion: z.number().int().positive()
+    })
+    .optional(),
   artifacts: z
     .object({
       keywordIndex: z.object({

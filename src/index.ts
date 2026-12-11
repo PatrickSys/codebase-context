@@ -1,5 +1,9 @@
 #!/usr/bin/env node
-import { withAvailableIndexSnapshot, resolveIndexArtifact } from './core/index-generation.js';
+import {
+  currentIndexSnapshot,
+  resolveIndexArtifact,
+  withAvailableIndexSnapshot
+} from './core/index-generation.js';
 
 /**
  * MCP Server for Codebase Context
@@ -13,7 +17,11 @@ import { fileURLToPath } from 'url';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { ProjectConfig } from './server/config.js';
 import type { Resource } from '@modelcontextprotocol/sdk/types.js';
-import { CodebaseIndexer, formatIndexingCompleteLine } from './core/indexer.js';
+import {
+  CodebaseIndexer,
+  formatIndexingCompleteLine,
+  type IndexerOptions
+} from './core/indexer.js';
 
 import { analyzerRegistry } from './core/analyzer-registry.js';
 import { AngularAnalyzer } from './analyzers/angular/index.js';
@@ -43,7 +51,7 @@ import {
   generateCodebaseIntelligence,
   generateFullCodebaseIntelligence
 } from './resources/codebase-intelligence.js';
-import { EXCLUDED_GLOB_PATTERNS } from './constants/codebase-context.js';
+import { EXCLUDED_GLOB_PATTERNS, KEYWORD_INDEX_FILENAME } from './constants/codebase-context.js';
 import {
   discoverProjectsWithinRoot,
   findNearestProjectBoundary,
@@ -1088,10 +1096,29 @@ export function registerHandlers(target: Server): void {
         }
 
         const project = projectResolution.project;
+        const consumesIndex = (INDEX_CONSUMING_TOOL_NAMES as readonly string[]).includes(name);
+        if (consumesIndex && project.startupReconciliationPending) {
+          const failed = project.indexState.status === 'error';
+          return {
+            ...(failed ? { isError: true } : {}),
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({
+                  status: failed ? 'error' : 'indexing',
+                  message: failed
+                    ? `Indexer error: ${project.indexState.error}`
+                    : 'Checking the stored index against current sources. Check indexing status, then retry.',
+                  project: buildProjectDescriptor(project.rootPath)
+                })
+              }
+            ]
+          };
+        }
         return await withAvailableIndexSnapshot(project.rootPath, async () => {
           // Gate INDEX_CONSUMING tools on a valid, healthy index
           let indexSignal: IndexSignal | undefined;
-          if ((INDEX_CONSUMING_TOOL_NAMES as readonly string[]).includes(name)) {
+          if (consumesIndex) {
             if (
               project.indexState.status === 'indexing' &&
               !(await hasCommittedIndex(project.rootPath))
@@ -1328,10 +1355,33 @@ async function extractGitMemories(rootPath: string, memoryPath: string): Promise
   return added;
 }
 
+function createProjectIndexer(
+  project: ProjectState,
+  options: Pick<IndexerOptions, 'incrementalOnly' | 'onProgress'> = {}
+): CodebaseIndexer {
+  const { runtimeOverrides } = project;
+  const skipEmbedding = runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding;
+  return new CodebaseIndexer({
+    rootPath: project.rootPath,
+    config: {
+      ...(runtimeOverrides.extraExcludePatterns?.length
+        ? { exclude: [...EXCLUDED_GLOB_PATTERNS, ...runtimeOverrides.extraExcludePatterns] }
+        : {}),
+      ...(runtimeOverrides.parsing ? { parsing: runtimeOverrides.parsing } : {}),
+      ...(skipEmbedding !== undefined ? { skipEmbedding } : {})
+    },
+    projectOptions: {
+      preferredAnalyzer: runtimeOverrides.preferredAnalyzer,
+      extraFileExtensions: runtimeOverrides.extraSourceExtensions
+    },
+    ...options
+  });
+}
+
 async function performIndexingOnce(
   project: ProjectState,
   incrementalOnly?: boolean
-): Promise<void> {
+): Promise<'ready' | 'error'> {
   project.indexState.status = 'indexing';
   delete project.indexState.error;
   const mode = incrementalOnly ? 'incremental' : 'full';
@@ -1339,28 +1389,7 @@ async function performIndexingOnce(
 
   try {
     let lastLoggedProgress = { phase: '', percentage: -1 };
-    const indexer = new CodebaseIndexer({
-      rootPath: project.rootPath,
-      config: {
-        ...(project.runtimeOverrides.extraExcludePatterns?.length
-          ? {
-              exclude: [...EXCLUDED_GLOB_PATTERNS, ...project.runtimeOverrides.extraExcludePatterns]
-            }
-          : {}),
-        ...(project.runtimeOverrides.parsing ? { parsing: project.runtimeOverrides.parsing } : {}),
-        ...((project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding) !== undefined
-          ? { skipEmbedding: project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding }
-          : {})
-      },
-      ...(project.runtimeOverrides.preferredAnalyzer ||
-      project.runtimeOverrides.extraSourceExtensions?.length
-        ? {
-            projectOptions: {
-              preferredAnalyzer: project.runtimeOverrides.preferredAnalyzer,
-              extraFileExtensions: project.runtimeOverrides.extraSourceExtensions
-            }
-          }
-        : {}),
+    const indexer = createProjectIndexer(project, {
       incrementalOnly,
       onProgress: (progress) => {
         // Only log when phase or percentage actually changes (prevents duplicate logs)
@@ -1378,11 +1407,14 @@ async function performIndexingOnce(
     project.indexState.indexer = indexer;
     const stats = await indexer.index();
 
-    project.indexState.status = 'ready';
     project.indexState.lastIndexed = new Date();
     project.indexState.stats = stats;
 
     console.error(formatIndexingCompleteLine(stats));
+
+    // The startup pass only reconciles source data. Keep it gated through queued refreshes.
+    if (project.startupReconciliationPending) return 'ready';
+    project.indexState.status = 'ready';
 
     // Auto-extract memories from git history (non-blocking, best-effort)
     try {
@@ -1395,10 +1427,12 @@ async function performIndexingOnce(
     } catch {
       // Git memory extraction is optional — never fail indexing over it
     }
+    return 'ready';
   } catch (error) {
     project.indexState.status = 'error';
     project.indexState.error = error instanceof Error ? error.message : String(error);
     console.error('Indexing failed:', project.indexState.error);
+    return 'error';
   }
 }
 
@@ -1411,7 +1445,7 @@ async function performIndexing(
   if (skipEmbedding !== undefined) project.runtimeOverrides.skipEmbedding = skipEmbedding;
   let nextMode = incrementalOnly;
   for (;;) {
-    await performIndexingOnce(project, nextMode);
+    const result = await performIndexingOnce(project, nextMode);
 
     if (project.indexState.status === 'error' && skipEmbedding !== undefined) {
       if (previousSkipEmbedding === undefined) {
@@ -1422,9 +1456,15 @@ async function performIndexing(
     }
 
     const shouldRunQueuedRefresh = project.autoRefresh.consumeQueuedRefresh(
-      project.indexState.status
+      project.startupReconciliationPending ? result : project.indexState.status
     );
-    if (!shouldRunQueuedRefresh) return;
+    if (!shouldRunQueuedRefresh) {
+      if (project.startupReconciliationPending && result === 'ready') {
+        delete project.startupReconciliationPending;
+        project.indexState.status = 'ready';
+      }
+      return;
+    }
 
     if (process.env.CODEBASE_CONTEXT_DEBUG) {
       console.error('[file-watcher] Running queued auto-refresh');
@@ -1633,20 +1673,31 @@ async function ensureProjectInitialized(project: ProjectState): Promise<void> {
       // Non-fatal
     }
 
-    // Check if indexing is needed
-    const needsIndex = await shouldReindex(project.paths);
-    if (needsIndex) {
-      if (process.env.CODEBASE_CONTEXT_DEBUG) {
-        console.error(`[DEBUG] Starting indexing: ${project.rootPath}`);
-      }
+    if (await shouldReindex(project.paths)) {
       void performIndexing(project);
-    } else {
-      if (process.env.CODEBASE_CONTEXT_DEBUG) {
-        console.error(`[DEBUG] Index found. Ready: ${project.rootPath}`);
-      }
-      project.indexState.status = 'ready';
-      project.indexState.lastIndexed = new Date();
+      return;
     }
+
+    const hasInputChanges = await withAvailableIndexSnapshot(project.rootPath, async () => {
+      const meta = currentIndexSnapshot(project.rootPath)?.meta;
+      // Flat legacy indexes keep the existing tool-level validation and recovery path.
+      if (!meta || meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME) return false;
+      return createProjectIndexer(project).hasStoredInputChanges(meta);
+    }).catch((error: unknown) => {
+      if (process.env.CODEBASE_CONTEXT_DEBUG) {
+        console.error('[Index] Startup input comparison unavailable:', error);
+      }
+      return false;
+    });
+
+    if (hasInputChanges) {
+      project.startupReconciliationPending = true;
+      void performIndexing(project, true);
+      return;
+    }
+
+    project.indexState.status = 'ready';
+    project.indexState.lastIndexed = new Date();
   })().finally(() => {
     project.initPromise = undefined;
   });

@@ -469,6 +469,61 @@ describe('detectPythonConventions', () => {
         'if suite with an inline FastAPI import',
         `if use_fastapi: ${FASTAPI_IMPORT}; ${DI_CALL}`,
         true
+      ],
+      [
+        'route default before a sibling else inline import',
+        `${FASTAPI_IMPORT}\nif use_fastapi:\n    def route(db=Depends(get_db)): return db\nelse: ${LOCAL_IMPORT}`,
+        true
+      ],
+      [
+        'call before a later inline shadowing import',
+        `${FASTAPI_IMPORT}\n${DI_CALL}\nif flag: ${LOCAL_IMPORT}`,
+        true
+      ],
+      [
+        'call before an inline shadowing import in the same suite',
+        `${FASTAPI_IMPORT}\nif flag: ${DI_CALL}; ${LOCAL_IMPORT}`,
+        true
+      ],
+      [
+        'call before any FastAPI binding',
+        `import fastapi\n${DI_CALL}\nif flag: ${FASTAPI_IMPORT}`,
+        false
+      ],
+      [
+        'call in an else arm after a shadowing inline import in the if arm',
+        `${FASTAPI_IMPORT}\nif flag: ${LOCAL_IMPORT}\nelse: ${DI_CALL}`,
+        true
+      ],
+      [
+        'deferred function call with a later module import',
+        `def helper(): return Depends(get_db)\n${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'deferred function call with a later inline if import',
+        `def route():\n    return Depends(get_db)\nif use_fastapi: ${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'deferred lambda call with a later inline if import',
+        `fn = lambda: Depends(get_db)\nif use_fastapi: ${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'deferred function call with a later inline try import',
+        `def route():\n    return Depends(get_db)\ntry: ${FASTAPI_IMPORT}\nexcept ImportError: pass`,
+        true
+      ],
+      [
+        'deferred nested function call with a later enclosing inline import',
+        `def outer():\n    def inner():\n        return Depends(get_db)\n    if use_fastapi: ${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'deferred function call with a later inline shadowing import',
+        `${FASTAPI_IMPORT}\ndef route():\n    return Depends(get_db)\nif use_fastapi: ${LOCAL_IMPORT}`,
+        false
       ]
     ])
   )(

@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { INDEX_FORMAT_VERSION, KEYWORD_INDEX_FILENAME } from '../src/constants/codebase-context.js';
 import { IndexMetaSchema, validateKeywordIndexArtifact } from '../src/core/index-meta.js';
 import { resolveIndexArtifact } from '../src/core/index-generation.js';
+import type { PatternResponse } from '../src/tools/types.js';
 
 const root = resolve(import.meta.dirname, '..');
 const entrypoint = resolve(root, 'src', 'index.ts');
@@ -38,7 +39,7 @@ describe('CLI entrypoint runtime', () => {
     }
   }, 120_000);
 
-  function runCli(args: string[], projectRoot = root) {
+  function runCli(args: string[], projectRoot = root, configPath?: string) {
     return spawnSync(
       process.execPath,
       ['--import', import.meta.resolve('tsx'), entrypoint, ...args],
@@ -46,13 +47,68 @@ describe('CLI entrypoint runtime', () => {
         cwd: projectRoot,
         env: {
           ...process.env,
-          CODEBASE_ROOT: projectRoot
+          CODEBASE_ROOT: projectRoot,
+          ...(configPath ? { CODEBASE_CONTEXT_CONFIG_PATH: configPath } : {})
         },
         encoding: 'utf8',
+        // A pattern snippet can include the long comment from the oversized fixture.
+        maxBuffer: 4 * 1024 * 1024,
         timeout: 120_000
       }
     );
   }
+
+  it.each([
+    { label: 'indexes with a configured 2 MiB limit', maxFileSize: 2 * 1024 * 1024 },
+    { label: 'skips with the default 1 MiB limit', maxFileSize: undefined }
+  ])(
+    'reindex $label for the oversized FastAPI example',
+    async ({ maxFileSize }) => {
+      const tempDir = await mkdtemp(join(tmpdir(), 'cbc-cli-large-python-'));
+      const projectRoot = join(tempDir, 'project');
+      const configPath = join(tempDir, 'config.json');
+      const source = [
+        'from fastapi import Depends',
+        `# ${'a'.repeat(1024 * 1024)}`,
+        'def route(db=Depends(get_db)):',
+        '    return db'
+      ].join('\n');
+
+      try {
+        expect(Buffer.byteLength(source, 'utf8')).toBe(1_048_651);
+        await mkdir(projectRoot);
+        await writeFile(join(projectRoot, 'routes.py'), source);
+        await writeFile(join(projectRoot, 'keep.py'), 'keep = 1\n');
+        const parsing = maxFileSize === undefined ? undefined : { maxFileSize };
+        await writeFile(configPath, JSON.stringify({ projects: [{ root: projectRoot, parsing }] }));
+
+        const indexed = runCli(['reindex', '--no-embeddings', '--json'], projectRoot, configPath);
+        expect(indexed.status, indexed.stderr).toBe(0);
+
+        const patterns = runCli(
+          ['patterns', '--category', 'di', '--json'],
+          projectRoot,
+          configPath
+        );
+        expect(patterns.error).toBeUndefined();
+        expect(patterns.status, patterns.stderr).toBe(0);
+        const output = JSON.parse(patterns.stdout) as PatternResponse & { status: string };
+        expect(output.status).toBe('success');
+        if (maxFileSize === undefined) {
+          expect(indexed.stderr).toContain('Skipping large file:');
+          expect(output.patterns).toEqual({});
+          expect(output.results).toBeUndefined();
+        } else {
+          expect(output.results).toEqual([
+            { file: 'routes.py', category: 'dependencyInjection', pattern: 'FastAPI Depends()' }
+          ]);
+        }
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    },
+    120_000
+  );
 
   it('follows a search result into verified relationships in JSON and text', async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-cli-search-hop-'));

@@ -8,6 +8,7 @@ export interface ProjectConfig {
   excludePatterns?: string[];
   parsing?: {
     maxChunks?: number;
+    maxFileSize?: number;
   };
   analyzerHints?: {
     extensions?: string[];
@@ -19,6 +20,8 @@ export interface ServerConfig {
   projects?: ProjectConfig[];
   server?: { port?: number; host?: string };
 }
+
+const MAX_PROJECT_FILE_SIZE = 8 * 1024 * 1024;
 
 function expandTilde(filePath: string): string {
   if (filePath === '~' || filePath.startsWith('~/') || filePath.startsWith('~\\')) {
@@ -104,11 +107,27 @@ export async function loadServerConfig(): Promise<ServerConfig | null> {
           !Array.isArray(project.parsing)
         ) {
           const parsing = project.parsing as Record<string, unknown>;
-          const maxChunks = parsing.maxChunks;
+          const parsedParsing: NonNullable<ProjectConfig['parsing']> = {};
+          const { maxChunks, maxFileSize } = parsing;
           if (typeof maxChunks === 'number' && Number.isInteger(maxChunks) && maxChunks > 0) {
-            parsedProject.parsing = { maxChunks };
+            parsedParsing.maxChunks = maxChunks;
           } else if (maxChunks !== undefined) {
             console.error(`[config] Ignoring invalid project parsing.maxChunks: ${maxChunks}`);
+          }
+          if (
+            typeof maxFileSize === 'number' &&
+            Number.isInteger(maxFileSize) &&
+            maxFileSize > 0 &&
+            maxFileSize <= MAX_PROJECT_FILE_SIZE
+          ) {
+            parsedParsing.maxFileSize = maxFileSize;
+          } else if (maxFileSize !== undefined) {
+            console.error(
+              `[config] Ignoring invalid project parsing.maxFileSize. Expected an integer from 1 to ${MAX_PROJECT_FILE_SIZE} bytes.`
+            );
+          }
+          if (parsedParsing.maxChunks !== undefined || parsedParsing.maxFileSize !== undefined) {
+            parsedProject.parsing = parsedParsing;
           }
         }
 

@@ -355,6 +355,18 @@ describe('detectPythonConventions', () => {
     ).toEqual([{ category: 'routing', name: 'FastAPI APIRouter' }]);
   });
 
+  it('detects a FastAPI route default with a 1 MiB comment', async () => {
+    const expected = [{ category: 'dependencyInjection', name: 'FastAPI Depends()' }];
+    expect(await detectPythonConventions([FASTAPI_IMPORT, ROUTE_DEFAULT].join('\n'))).toEqual(
+      expected
+    );
+
+    const source = [FASTAPI_IMPORT, `# ${'a'.repeat(1024 * 1024)}`, ROUTE_DEFAULT].join('\n');
+    expect(Buffer.byteLength(source, 'utf8')).toBe(1_048_651);
+    const result = await new GenericAnalyzer().analyze('/repo/routes.py', source);
+    expect(result.metadata.detectedPatterns).toEqual(expected);
+  });
+
   it('marks a module that declares the primitive itself as its definition', async () => {
     const source = [
       'from fastapi import params',

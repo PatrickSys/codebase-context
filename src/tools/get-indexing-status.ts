@@ -1,6 +1,5 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
@@ -156,8 +155,6 @@ function selectStatusSnapshot(
   };
 }
 
-const loadedStatusModulePath = fileURLToPath(import.meta.url);
-
 export const definition: Tool = {
   name: 'get_indexing_status',
   description:
@@ -188,7 +185,6 @@ export async function handle(
           {
             status: ctx.indexState.status,
             rootPath: ctx.rootPath,
-            loadedStatusModulePath,
             lastIndexed: snapshot?.lastIndexed,
             stats: snapshot?.stats,
             progress: progress

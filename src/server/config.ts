@@ -112,7 +112,9 @@ export async function loadServerConfig(): Promise<ServerConfig | null> {
           if (typeof maxChunks === 'number' && Number.isInteger(maxChunks) && maxChunks > 0) {
             parsedParsing.maxChunks = maxChunks;
           } else if (maxChunks !== undefined) {
-            console.error(`[config] Ignoring invalid project parsing.maxChunks: ${maxChunks}`);
+            console.error(
+              `[config] Ignoring invalid project parsing.maxChunks. Expected a positive integer, got ${typeof maxChunks}.`
+            );
           }
           if (
             typeof maxFileSize === 'number' &&

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { INDEX_FORMAT_VERSION, KEYWORD_INDEX_FILENAME } from '../src/constants/codebase-context.js';
@@ -235,7 +237,69 @@ describe('CLI entrypoint runtime', () => {
     expect(typeof parsed.status).toBe('string');
     expect(parsed.rootPath).toBe(root);
     expect(parsed.hint).toContain('refresh_index');
+    expect(parsed).not.toHaveProperty('loadedStatusModulePath');
   }, 120_000);
+
+  it.each(['CLI', 'stdio'])(
+    'warns and starts with malformed parsing.maxChunks over %s',
+    async (route) => {
+      const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-malformed-max-chunks-'));
+      const configPath = join(projectRoot, 'config.json');
+      try {
+        await writeFile(
+          configPath,
+          JSON.stringify({
+            projects: [
+              { root: projectRoot, skipEmbedding: true, parsing: { maxChunks: { toString: null } } }
+            ]
+          })
+        );
+        const warning = /Ignoring invalid project parsing\.maxChunks.*got object/;
+        if (route === 'CLI') {
+          const cli = runCli(['status', '--json'], projectRoot, configPath);
+          expect(cli.status, cli.stderr).toBe(0);
+          expect(cli.stderr).toMatch(warning);
+          expect(JSON.parse(cli.stdout)).toMatchObject({ rootPath: projectRoot });
+          return;
+        }
+
+        const transport = new StdioClientTransport({
+          command: process.execPath,
+          args: ['--import', import.meta.resolve('tsx'), entrypoint, projectRoot],
+          cwd: projectRoot,
+          env: {
+            ...process.env,
+            CODEBASE_ROOT: projectRoot,
+            CODEBASE_CONTEXT_CONFIG_PATH: configPath
+          },
+          stderr: 'pipe'
+        });
+        const client = new Client({ name: 'malformed-config-test', version: '1.0.0' });
+        let stderr = '';
+        transport.stderr?.on('data', (data: Buffer) => {
+          stderr += data.toString();
+        });
+        try {
+          await client.connect(transport).catch((error: unknown) => {
+            throw new Error(`Stdio initialization failed: ${stderr}`, { cause: error });
+          });
+          const toolResult = await client.callTool({ name: 'get_indexing_status' });
+          const content = z
+            .object({ content: z.array(z.object({ text: z.string() })) })
+            .parse(toolResult).content;
+          const status = JSON.parse(content[0].text);
+          expect(status).toMatchObject({ rootPath: projectRoot });
+          expect(status).not.toHaveProperty('loadedStatusModulePath');
+          expect(stderr).toMatch(warning);
+        } finally {
+          await client.close();
+        }
+      } finally {
+        await rm(projectRoot, { recursive: true, force: true });
+      }
+    },
+    120_000
+  );
 
   it('ranks indexed convention files by pattern and filters to the requested category', async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), 'cbc-cli-pattern-examples-'));

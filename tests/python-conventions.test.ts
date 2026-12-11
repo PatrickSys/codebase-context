@@ -367,6 +367,39 @@ describe('detectPythonConventions', () => {
     expect(result.metadata.detectedPatterns).toEqual(expected);
   });
 
+  it('detects FastAPI promptly after a long masked string in an oversized file', async () => {
+    const source = [
+      FASTAPI_IMPORT,
+      `# ${'a'.repeat(1024 * 1024)}`,
+      `blob = render("${'x'.repeat(200_000)}")`,
+      ROUTE_DEFAULT
+    ].join('\n');
+    const analyzer = new GenericAnalyzer();
+    const started = performance.now();
+    const result = await analyzer.analyze('/repo/routes.py', source);
+    const elapsed = performance.now() - started;
+
+    expect(result.metadata.detectedPatterns).toEqual([
+      { category: 'dependencyInjection', name: 'FastAPI Depends()' }
+    ]);
+    expect(elapsed).toBeLessThan(2_000);
+  });
+
+  it('resolves spaced attribute calls in the oversized-file fallback', async () => {
+    const source = [
+      `# ${'a'.repeat(1024 * 1024)}`,
+      FASTAPI_IMPORT,
+      'import fastapi as api',
+      'db = factory(). Depends(get_db)',
+      'other = api.params.other()'
+    ].join('\n');
+
+    expect(await detectPythonConventions(source)).toEqual([]);
+    expect(await detectPythonConventions(`${source}\ndb = api . params . Depends(get_db)`)).toEqual(
+      [{ category: 'dependencyInjection', name: 'FastAPI Depends()' }]
+    );
+  });
+
   it('marks a module that declares the primitive itself as its definition', async () => {
     const source = [
       'from fastapi import params',

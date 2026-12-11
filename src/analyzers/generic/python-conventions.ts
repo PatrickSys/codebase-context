@@ -481,7 +481,8 @@ function hasAliasedFastApiCall(code: string): boolean {
 const PYTHON_IMPORT =
   /^(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/;
 const PYTHON_SCOPE_HEADER = /^(?:async[ \t]+)?(def|class)[ \t]+\w+/;
-const PYTHON_DI_CALL = /(?<!\.\s*)\b(\w+)(?:\s*\.\s*(?:\w+\s*\.\s*)*(Depends|Security))?\s*\(/g;
+// Consume dotted names and their trailing whitespace even when there is no call.
+const PYTHON_CALL_CANDIDATE = /(?:(\.)\s*)?\b(\w+)(?:\s*\.\s*(\w+))*\s*(\()?/g;
 
 interface FastApiImportScope {
   indent: number;
@@ -581,7 +582,8 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
   }
 
   return statements.some(({ scope, code: statement }) => {
-    for (const [, name, attribute] of statement.matchAll(PYTHON_DI_CALL)) {
+    for (const [, leadingDot, name, attribute, call] of statement.matchAll(PYTHON_CALL_CANDIDATE)) {
+      if (!call || leadingDot || (attribute && !FASTAPI_DI_PRIMITIVES.has(attribute))) continue;
       if (resolveTextImport(scope, name) === (attribute ? 'module' : 'callable')) return true;
     }
     return false;

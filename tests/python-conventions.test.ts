@@ -469,6 +469,36 @@ describe('detectPythonConventions', () => {
         'if suite with an inline FastAPI import',
         `if use_fastapi: ${FASTAPI_IMPORT}; ${DI_CALL}`,
         true
+      ],
+      [
+        'route default before a sibling else inline import',
+        `${FASTAPI_IMPORT}\nif use_fastapi:\n    def route(db=Depends(get_db)): return db\nelse: ${LOCAL_IMPORT}`,
+        true
+      ],
+      [
+        'call before a later inline shadowing import',
+        `${FASTAPI_IMPORT}\n${DI_CALL}\nif flag: ${LOCAL_IMPORT}`,
+        true
+      ],
+      [
+        'call before an inline shadowing import in the same suite',
+        `${FASTAPI_IMPORT}\nif flag: ${DI_CALL}; ${LOCAL_IMPORT}`,
+        true
+      ],
+      [
+        'call before any FastAPI binding',
+        `import fastapi\n${DI_CALL}\nif flag: ${FASTAPI_IMPORT}`,
+        false
+      ],
+      [
+        'call in an else arm after a shadowing inline import in the if arm',
+        `${FASTAPI_IMPORT}\nif flag: ${LOCAL_IMPORT}\nelse: ${DI_CALL}`,
+        true
+      ],
+      [
+        'deferred function call with a later module import',
+        `def helper(): return Depends(get_db)\n${FASTAPI_IMPORT}`,
+        true
       ]
     ])
   )(

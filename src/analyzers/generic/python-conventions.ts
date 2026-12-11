@@ -154,6 +154,14 @@ function bindingScope(
   }
 }
 
+function bindingIsVisible(bindingBranches: Branches, callBranches: Branches): boolean {
+  for (const [group, arm] of bindingBranches) {
+    const currentArm = callBranches.get(group);
+    if (currentArm !== undefined && currentArm !== arm) return false;
+  }
+  return true;
+}
+
 function latestBinding(
   byName: FastApiBindings | undefined,
   call: FastApiSite,
@@ -164,11 +172,7 @@ function latestBinding(
   for (let i = bindings.length - 1; i >= 0; i--) {
     const binding = bindings[i];
     if (binding.order >= before || (writer && binding.scope !== writer)) continue;
-    const visible = [...binding.branches].every(([group, arm]) => {
-      const currentArm = call.branches.get(group);
-      return currentArm === undefined || currentArm === arm;
-    });
-    if (visible) return binding;
+    if (bindingIsVisible(binding.branches, call.branches)) return binding;
   }
   return undefined;
 }
@@ -482,31 +486,52 @@ const PYTHON_IMPORT =
   /^(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/;
 const PYTHON_SCOPE_HEADER = /^(?:async[ \t]+)?(def|class)[ \t]+[\p{XID_Start}_]\p{XID_Continue}*/u;
 const PYTHON_BLOCK_HEADER =
-  /^(?:(?:async[ \t]+)?(?:with|for)|if|elif|else|try|except|finally|while)(?!\p{XID_Continue})/u;
+  /^((?:async[ \t]+)?(?:with|for)|if|elif|else|try|except|finally|while)(?!\p{XID_Continue})/u;
 const PYTHON_DELIMITER =
   /(?<!\p{XID_Continue})(?:lambda|for)(?!\p{XID_Continue})|[()[\]{},;]|:(?!=)/gu;
 // Consume dotted names and their trailing whitespace even when there is no call.
 const PYTHON_CALL_CANDIDATE = /(?:(\.)\s*)?\b(\w+)(?:\s*\.\s*(\w+))*\s*(\()?/g;
 
-interface FastApiImportScope {
-  indent: number;
-  isClass: boolean;
-  parent: FastApiImportScope | null;
-  names: Map<string, FastApiBinding>;
-  starImport: boolean;
+interface FastApiTextBinding {
+  kind: FastApiBinding;
+  order: number;
+  branches: Branches;
 }
 
-function recordTextImports(statement: string, scope: FastApiImportScope): boolean {
-  const match = PYTHON_IMPORT.exec(statement);
-  if (!match) return false;
+type FastApiTextBindings = Map<string, FastApiTextBinding[]>;
 
+interface FastApiImportScope {
+  indent: number;
+  kind: 'module' | 'class' | 'function';
+  parent: FastApiImportScope | null;
+  locals: Set<string>;
+  imports: FastApiTextBindings;
+  standaloneImports: FastApiTextBindings;
+}
+
+function createTextScope(
+  indent: number,
+  kind: FastApiImportScope['kind'],
+  parent: FastApiImportScope | null,
+  locals = new Set<string>()
+): FastApiImportScope {
+  return { indent, kind, parent, locals, imports: new Map(), standaloneImports: new Map() };
+}
+
+function parseTextImports(statement: string): Map<string, FastApiBinding> | undefined {
+  const match = PYTHON_IMPORT.exec(statement);
+  if (!match) return undefined;
+
+  const bindings = new Map<string, FastApiBinding>();
   const [, fromModule, fromSpecifiers, importSpecifiers] = match;
   const specifiers =
     fromModule === undefined ? importSpecifiers : fromSpecifiers.replace(/[()]/g, '');
   for (const rawSpecifier of specifiers.split(',')) {
     const specifier = rawSpecifier.trim();
     if (specifier === '*') {
-      if (fromModule !== undefined && isFastApiModule(fromModule)) scope.starImport = true;
+      if (fromModule !== undefined && isFastApiModule(fromModule)) {
+        for (const name of FASTAPI_DI_PRIMITIVES) bindings.set(name, 'callable');
+      }
       continue;
     }
     const parsed =
@@ -516,9 +541,9 @@ function recordTextImports(statement: string, scope: FastApiImportScope): boolea
     if (!parsed) continue;
     const [, imported, alias] = parsed;
     const localName = alias ?? imported.split('.')[0];
-    scope.names.set(localName, fastApiImportBinding(imported, fromModule));
+    bindings.set(localName, fastApiImportBinding(imported, fromModule));
   }
-  return true;
+  return bindings;
 }
 
 function* pythonLogicalLines(code: string): Iterable<{ indent: number; statement: string }> {
@@ -550,24 +575,24 @@ function* pythonLogicalLines(code: string): Iterable<{ indent: number; statement
 
 type PythonDelimiter =
   | { kind: 'punctuation'; index: number; token: string; depth: number }
-  | { kind: 'lambda-body'; index: number; names: Map<string, FastApiBinding> }
+  | { kind: 'lambda-body'; index: number; names: Set<string> }
   | { kind: 'lambda-end'; index: number };
 
-function bindTextParameter(code: string, start: number, names: Map<string, FastApiBinding>): void {
+function bindTextParameter(code: string, start: number, names: Set<string>): void {
   const name = /^\s*(?:\*{1,2}\s*)?([\p{XID_Start}_]\p{XID_Continue}*)/u.exec(
     code.slice(start)
   )?.[1];
-  if (name) names.set(name, 'other');
+  if (name) names.add(name);
 }
 
 // Strings and comments are already masked. Track lambda colons and parameter commas
 // separately from the delimiters of the surrounding function, block, or expression.
 function* pythonDelimiters(code: string): Iterable<PythonDelimiter> {
-  const lambdas: Array<{ depth: number; inBody: boolean; names: Map<string, FastApiBinding> }> = [];
+  const lambdas: Array<{ depth: number; inBody: boolean; names: Set<string> }> = [];
   let depth = 0;
   for (const { 0: token, index } of code.matchAll(PYTHON_DELIMITER)) {
     if (token === 'lambda') {
-      const names = new Map<string, FastApiBinding>();
+      const names = new Set<string>();
       bindTextParameter(code, index + token.length, names);
       lambdas.push({ depth, inBody: false, names });
       continue;
@@ -600,7 +625,7 @@ function* pythonDelimiters(code: string): Iterable<PythonDelimiter> {
   }
 }
 
-function pythonHeaderColon(statement: string, parameters?: Map<string, FastApiBinding>): number {
+function pythonHeaderColon(statement: string, parameters?: Set<string>): number {
   let inParameters = false;
   for (const delimiter of pythonDelimiters(statement)) {
     if (delimiter.kind !== 'punctuation') continue;
@@ -632,56 +657,112 @@ function* pythonSimpleStatements(suite: string): Iterable<string> {
   yield suite.slice(start).trimStart();
 }
 
-function resolveTextImport(scope: FastApiImportScope, name: string): FastApiBinding | undefined {
-  for (let current: FastApiImportScope | null = scope; current; current = current.parent) {
-    const explicit = current.names.get(name);
-    if (explicit) return explicit;
-    if (current.starImport && FASTAPI_DI_PRIMITIVES.has(name)) return 'callable';
+function addTextBinding(
+  imports: FastApiTextBindings,
+  name: string,
+  binding: FastApiTextBinding
+): void {
+  const writes = imports.get(name);
+  if (writes) writes.push(binding);
+  else imports.set(name, [binding]);
+}
+
+function latestTextBinding(
+  writes: FastApiTextBinding[] | undefined,
+  branches: Branches
+): FastApiTextBinding | undefined {
+  if (!writes) return undefined;
+  for (let i = writes.length - 1; i >= 0; i--) {
+    if (bindingIsVisible(writes[i].branches, branches)) return writes[i];
   }
   return undefined;
 }
 
-function hasFastApiTextCall(code: string, scope: FastApiImportScope): boolean {
+function resolveTextImport(
+  scope: FastApiImportScope,
+  name: string,
+  branches: Branches
+): FastApiBinding | undefined {
+  let deferred = false;
+  for (let current: FastApiImportScope | null = scope; current; current = current.parent) {
+    const prior = latestTextBinding(current.imports.get(name), branches);
+    if (deferred) {
+      // Function bodies can see later standalone imports through their enclosing scope.
+      const standalone = latestTextBinding(current.standaloneImports.get(name), branches);
+      if (standalone && (!prior || standalone.order > prior.order)) return standalone.kind;
+    }
+    if (prior) return prior.kind;
+    if (current.kind === 'function') {
+      if (current.locals.has(name)) return undefined;
+      deferred = true;
+    }
+  }
+  return undefined;
+}
+
+function hasFastApiTextCall(code: string, scope: FastApiImportScope, branches: Branches): boolean {
   for (const [, leadingDot, name, attribute, call] of code.matchAll(PYTHON_CALL_CANDIDATE)) {
     if (!call || leadingDot || (attribute && !FASTAPI_DI_PRIMITIVES.has(attribute))) continue;
-    if (resolveTextImport(scope, name) === (attribute ? 'module' : 'callable')) return true;
+    if (resolveTextImport(scope, name, branches) === (attribute ? 'module' : 'callable'))
+      return true;
   }
   return false;
 }
 
-function hasFastApiTextCallInExpression(statement: string, scope: FastApiImportScope): boolean {
-  if (!statement.includes('lambda')) return hasFastApiTextCall(statement, scope);
+function hasFastApiTextCallInExpression(
+  statement: string,
+  scope: FastApiImportScope,
+  branches: Branches
+): boolean {
+  if (!statement.includes('lambda')) return hasFastApiTextCall(statement, scope, branches);
   const scopes = [scope];
   let start = 0;
   for (const delimiter of pythonDelimiters(statement)) {
     if (delimiter.kind === 'punctuation') continue;
     const current = scopes[scopes.length - 1];
-    if (hasFastApiTextCall(statement.slice(start, delimiter.index), current)) return true;
+    if (hasFastApiTextCall(statement.slice(start, delimiter.index), current, branches)) return true;
     start = delimiter.index;
     if (delimiter.kind === 'lambda-body') {
-      scopes.push({
-        indent: current.indent,
-        isClass: false,
-        parent: current.isClass ? current.parent : current,
-        names: delimiter.names,
-        starImport: false
-      });
+      const parent = current.kind === 'class' ? current.parent : current;
+      scopes.push(createTextScope(current.indent, 'function', parent, delimiter.names));
       start++;
     } else {
       scopes.pop();
     }
   }
-  return hasFastApiTextCall(statement.slice(start), scopes[scopes.length - 1]);
+  return hasFastApiTextCall(statement.slice(start), scopes[scopes.length - 1], branches);
 }
 
 // Keep the import-based detector for files outside the Tree-sitter byte budget.
 function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
-  const scopes: FastApiImportScope[] = [
-    { indent: -1, isClass: false, parent: null, names: new Map(), starImport: false }
-  ];
-  const statements: Array<{ scope: FastApiImportScope; code: string }> = [];
-  const recordStatement = (code: string, scope: FastApiImportScope): void => {
-    if (code && !recordTextImports(code, scope)) statements.push({ scope, code });
+  const scopes = [createTextScope(-1, 'module', null)];
+  const branchFrames: Array<{ indent: number; group: number; branches: Branches }> = [];
+  const noBranches: Branches = new Map();
+  const statements: Array<
+    { scope: FastApiImportScope; branches: Branches } & (
+      | { code: string }
+      | { imports: Map<string, FastApiBinding> }
+    )
+  > = [];
+  const recordStatement = (
+    code: string,
+    scope: FastApiImportScope,
+    branches: Branches,
+    inline = false
+  ): void => {
+    if (!code) return;
+    const imports = parseTextImports(code);
+    if (!imports) {
+      statements.push({ scope, branches, code });
+      return;
+    }
+    for (const [name, kind] of imports) {
+      scope.locals.add(name);
+      if (!inline) {
+        addTextBinding(scope.standaloneImports, name, { kind, order: statements.length, branches });
+      }
+    }
+    statements.push({ scope, branches, imports });
   };
   for (const { indent, statement } of pythonLogicalLines(code)) {
     let scope = scopes[scopes.length - 1];
@@ -689,32 +770,59 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
       scopes.pop();
       scope = scopes[scopes.length - 1];
     }
+    let previousBranch: (typeof branchFrames)[number] | undefined;
+    while (branchFrames.length && indent <= branchFrames[branchFrames.length - 1].indent) {
+      previousBranch = branchFrames.pop();
+    }
+    const branches = branchFrames.at(-1)?.branches ?? noBranches;
     const header = PYTHON_SCOPE_HEADER.exec(statement);
-    if (!header && !PYTHON_BLOCK_HEADER.test(statement)) {
-      recordStatement(statement, scope);
+    const block = PYTHON_BLOCK_HEADER.exec(statement)?.[1];
+    if (!header && !block) {
+      recordStatement(statement, scope, branches);
       continue;
     }
 
+    let bodyBranches = branches;
+    const arm = statements.length;
+    if (block === 'if' || block === 'try') {
+      // The try body is also visible from its handlers and else clause.
+      if (block === 'if') bodyBranches = new Map(branches).set(arm, arm);
+      branchFrames.push({ indent, group: arm, branches: bodyBranches });
+    } else if (
+      previousBranch?.indent === indent &&
+      (block === 'elif' || block === 'else' || block === 'except')
+    ) {
+      bodyBranches = new Map(branches).set(previousBranch.group, arm);
+      branchFrames.push({ indent, group: previousBranch.group, branches: bodyBranches });
+    }
+
     const bodyScope = header
-      ? {
+      ? createTextScope(
           indent,
-          isClass: header[1] === 'class',
-          parent: scope.isClass ? scope.parent : scope,
-          names: new Map<string, FastApiBinding>(),
-          starImport: false
-        }
+          header[1] === 'class' ? 'class' : 'function',
+          scope.kind === 'class' ? scope.parent : scope
+        )
       : scope;
     // Defaults and annotations belong to the enclosing scope, like decorators.
     const tail = header ? statement.slice(header[0].length) : statement;
-    const colon = pythonHeaderColon(tail, header?.[1] === 'def' ? bodyScope.names : undefined);
-    statements.push({ scope, code: tail.slice(0, colon) });
+    const colon = pythonHeaderColon(tail, header?.[1] === 'def' ? bodyScope.locals : undefined);
+    const headerBranches = block === 'elif' || block === 'except' ? bodyBranches : branches;
+    statements.push({ scope, branches: headerBranches, code: tail.slice(0, colon) });
     if (header) scopes.push(bodyScope);
     for (const bodyStatement of pythonSimpleStatements(tail.slice(colon + 1))) {
-      recordStatement(bodyStatement, bodyScope);
+      recordStatement(bodyStatement, bodyScope, bodyBranches, true);
     }
   }
 
-  return statements.some(({ scope, code }) => hasFastApiTextCallInExpression(code, scope));
+  // Replay imports in source order so an inline import cannot affect earlier expressions.
+  return statements.some((statement, order) => {
+    const { scope, branches } = statement;
+    if ('code' in statement) return hasFastApiTextCallInExpression(statement.code, scope, branches);
+    for (const [name, kind] of statement.imports) {
+      addTextBinding(scope.imports, name, { kind, order, branches });
+    }
+    return false;
+  });
 }
 
 async function detectFastApiDependencyInjection(

@@ -453,6 +453,32 @@ describe('detectPythonConventions', () => {
     }
   );
 
+  it.each(
+    withPythonLineEndings([
+      [
+        'if suite with an unrelated import',
+        `${FASTAPI_IMPORT}\nif cond: import os; ${DI_CALL}`,
+        true
+      ],
+      [
+        'function suite with an unrelated import',
+        `${FASTAPI_IMPORT}\ndef helper(): import os; return Depends(get_db)`,
+        true
+      ],
+      [
+        'if suite with an inline FastAPI import',
+        `if use_fastapi: ${FASTAPI_IMPORT}; ${DI_CALL}`,
+        true
+      ]
+    ])
+  )(
+    'keeps FastAPI detection across the parse limit for $label ($ending)',
+    async ({ code, expected, ending }) => {
+      const newline = ending === 'CRLF' ? '\r\n' : '\n';
+      await expectFastApiParseLimitParity(code, expected, newline);
+    }
+  );
+
   it('detects FastAPI promptly after a long masked string in an oversized file', async () => {
     const source = [
       FASTAPI_IMPORT,

@@ -619,6 +619,19 @@ function pythonHeaderColon(statement: string, parameters?: Map<string, FastApiBi
   return statement.length;
 }
 
+function* pythonSimpleStatements(suite: string): Iterable<string> {
+  let start = 0;
+  if (suite.includes(';')) {
+    for (const delimiter of pythonDelimiters(suite)) {
+      if (delimiter.kind === 'punctuation' && delimiter.token === ';' && delimiter.depth === 0) {
+        yield suite.slice(start, delimiter.index).trimStart();
+        start = delimiter.index + 1;
+      }
+    }
+  }
+  yield suite.slice(start).trimStart();
+}
+
 function resolveTextImport(scope: FastApiImportScope, name: string): FastApiBinding | undefined {
   for (let current: FastApiImportScope | null = scope; current; current = current.parent) {
     const explicit = current.names.get(name);
@@ -667,17 +680,18 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
     { indent: -1, isClass: false, parent: null, names: new Map(), starImport: false }
   ];
   const statements: Array<{ scope: FastApiImportScope; code: string }> = [];
+  const recordStatement = (code: string, scope: FastApiImportScope): void => {
+    if (code && !recordTextImports(code, scope)) statements.push({ scope, code });
+  };
   for (const { indent, statement } of pythonLogicalLines(code)) {
     let scope = scopes[scopes.length - 1];
     while (indent <= scope.indent) {
       scopes.pop();
       scope = scopes[scopes.length - 1];
     }
-    if (recordTextImports(statement, scope)) continue;
-
     const header = PYTHON_SCOPE_HEADER.exec(statement);
     if (!header && !PYTHON_BLOCK_HEADER.test(statement)) {
-      statements.push({ scope, code: statement });
+      recordStatement(statement, scope);
       continue;
     }
 
@@ -695,9 +709,8 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
     const colon = pythonHeaderColon(tail, header?.[1] === 'def' ? bodyScope.names : undefined);
     statements.push({ scope, code: tail.slice(0, colon) });
     if (header) scopes.push(bodyScope);
-    const suite = tail.slice(colon + 1).trimStart();
-    if (suite && !recordTextImports(suite, bodyScope)) {
-      statements.push({ scope: bodyScope, code: suite });
+    for (const bodyStatement of pythonSimpleStatements(tail.slice(colon + 1))) {
+      recordStatement(bodyStatement, bodyScope);
     }
   }
 

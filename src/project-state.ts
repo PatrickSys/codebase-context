@@ -32,10 +32,14 @@ export interface ProjectState {
   indexState: IndexState;
   autoRefresh: AutoRefreshController;
   initPromise?: Promise<void>;
-  /** A published index cannot be served until the first startup refresh succeeds. */
-  startupReconciliationPending?: boolean;
   stopWatcher?: () => Promise<void>;
+  watcherReady?: Promise<void>;
   watcherClosePromise?: Promise<void>;
+  freshnessCheck?: Promise<unknown>;
+  /** Last publication examined or produced, including a failed reconciliation. */
+  observedBuildId?: string;
+  /** Source inputs verified for this publication after this watcher became live. */
+  verifiedIndex?: { buildId: string; watcher: () => Promise<void> };
   runtimeOverrides: ProjectRuntimeOverrides;
 }
 
@@ -122,16 +126,17 @@ export function stopProjectWatcher(project: ProjectState): Promise<void> {
   const stop = project.stopWatcher;
   if (!stop) return Promise.resolve();
 
+  delete project.stopWatcher;
+  delete project.watcherReady;
+  delete project.verifiedIndex;
   let closing: Promise<void>;
   try {
     closing = Promise.resolve(stop());
   } catch (error) {
     console.error(`[file-watcher] Failed to close watcher for ${project.rootPath}:`, error);
-    delete project.stopWatcher;
     return Promise.resolve();
   }
 
-  delete project.stopWatcher;
   project.watcherClosePromise = closing
     .catch((error: unknown) => {
       console.error(`[file-watcher] Failed to close watcher for ${project.rootPath}:`, error);

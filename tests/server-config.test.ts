@@ -267,7 +267,7 @@ describe('loadServerConfig', () => {
 
       expect(result?.projects?.[0].parsing).toBeUndefined();
       expect(errorSpy).toHaveBeenCalledWith(
-        '[config] Ignoring invalid project parsing.maxChunks: 0'
+        '[config] Ignoring invalid project parsing.maxChunks. Expected a positive integer, got number.'
       );
     });
   });

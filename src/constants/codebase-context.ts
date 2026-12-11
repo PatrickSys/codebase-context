@@ -19,6 +19,8 @@ export const INDEX_META_VERSION = 1 as const;
 export const INDEX_META_FILENAME = 'index-meta.json' as const;
 
 export const MEMORY_FILENAME = 'memory.json' as const;
+export const MEMORY_LOCK_SUFFIX = '.lock' as const;
+export const MEMORY_LOCK_DIR_SUFFIX = '.locks' as const;
 export const INTELLIGENCE_FILENAME = 'intelligence.json' as const;
 export const HEALTH_FILENAME = 'health.json' as const;
 export const KEYWORD_INDEX_FILENAME = 'index.json' as const;

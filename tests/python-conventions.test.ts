@@ -152,6 +152,58 @@ describe('detectPythonConventions', () => {
   it.each(
     withPythonLineEndings([
       [
+        'an uncalled global writer',
+        `${FASTAPI_IMPORT}\ndef configure():\n    global Depends\n    ${LOCAL_IMPORT}\n\n${ROUTE_DEFAULT}`,
+        true
+      ],
+      [
+        'an uncalled nonlocal writer',
+        `def outer():\n    ${FASTAPI_IMPORT}\n    def load():\n        nonlocal Depends\n        ${LOCAL_IMPORT}\n    def route(db=Depends(get_db)):\n        return db\n    return route`,
+        true
+      ],
+      [
+        'a writer called after a default',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\n\n${ROUTE_DEFAULT}\nload()`,
+        true
+      ],
+      [
+        'a writer called from an uncalled function',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\ndef main():\n    load()\n${ROUTE_DEFAULT}`,
+        true
+      ],
+      [
+        'a writer called in a sibling branch',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\nif flag:\n    load()\nelse:\n    dependency = Depends(get_db)`,
+        true
+      ],
+      [
+        'a writer called through another function',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\ndef main():\n    load()\nmain()\n${ROUTE_DEFAULT}`,
+        false
+      ],
+      [
+        'mutually recursive writers',
+        `${FASTAPI_IMPORT}\ndef a():\n    b()\ndef b():\n    global Depends\n    ${LOCAL_IMPORT}\n    a()\na()\n${DI_CALL}`,
+        false
+      ],
+      [
+        'a function body reading the final state',
+        `${FASTAPI_IMPORT}\n@app.on_event("startup")\ndef configure():\n    global Depends\n    ${LOCAL_IMPORT}\ndef route():\n    return Depends(get_db)`,
+        false
+      ]
+    ])
+  )(
+    'applies function writes only where the function runs for $label ($ending)',
+    async ({ code, expected }) => {
+      expect(
+        (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+      ).toBe(expected);
+    }
+  );
+
+  it.each(
+    withPythonLineEndings([
+      [
         'local import',
         `${FASTAPI_IMPORT}\n\ndef helper():\n    ${LOCAL_IMPORT}\n    return Depends(get_db)`,
         false

@@ -186,15 +186,16 @@ async function getParserForLanguage(language: string): Promise<Parser> {
   return cachedParser;
 }
 
+export function exceedsTreeSitterParseLimit(content: string): boolean {
+  return Buffer.byteLength(content, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES;
+}
+
 export async function withTreeSitterTree<T>(
   content: string,
   language: string,
   visit: (root: Node) => T
 ): Promise<T | null> {
-  if (
-    !supportsTreeSitter(language) ||
-    Buffer.byteLength(content, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES
-  ) {
+  if (!supportsTreeSitter(language) || exceedsTreeSitterParseLimit(content)) {
     return null;
   }
 
@@ -471,7 +472,7 @@ export async function extractTreeSitterSymbols(
     return null;
   }
 
-  if (Buffer.byteLength(content, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES) {
+  if (exceedsTreeSitterParseLimit(content)) {
     return null;
   }
 
@@ -617,7 +618,7 @@ export async function maskComments(source: string, language: string): Promise<st
   const grammar = language === 'javascriptreact' ? 'javascript' : language;
   if (supportsTreeSitter(grammar)) {
     if (!/\/\/|\/\*|<!--|#/.test(source)) return source;
-    if (Buffer.byteLength(source, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES) return null;
+    if (exceedsTreeSitterParseLimit(source)) return null;
     return maskParsedComments(source, grammar);
   }
 
@@ -1173,7 +1174,7 @@ export async function findIdentifierOccurrences(
     return null;
   }
 
-  if (Buffer.byteLength(content, 'utf8') > MAX_TREE_SITTER_PARSE_BYTES) {
+  if (exceedsTreeSitterParseLimit(content)) {
     return null;
   }
 

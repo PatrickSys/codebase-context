@@ -1,5 +1,5 @@
 import type { Node } from 'web-tree-sitter';
-import { withTreeSitterTree } from '../../utils/tree-sitter.js';
+import { exceedsTreeSitterParseLimit, withTreeSitterTree } from '../../utils/tree-sitter.js';
 
 /**
  * Team-convention signals for Python files.
@@ -25,7 +25,7 @@ interface PythonConvention {
   framework: RegExp;
   use: RegExp;
   /** Stricter use test for conventions where the spelling must be import-bound. */
-  isUsed?: (root: Node) => boolean;
+  isUsed?: (content: string, maskedCode: string) => Promise<boolean>;
   definition?: RegExp;
 }
 
@@ -71,6 +71,16 @@ function isFastApiModule(moduleName: string): boolean {
   return moduleName === 'fastapi' || moduleName.startsWith('fastapi.');
 }
 
+function fastApiImportBinding(imported: string, fromModule?: string): FastApiBinding {
+  if (fromModule === undefined) return isFastApiModule(imported) ? 'module' : 'other';
+
+  // Inside the framework's own package the primitive may be imported relatively.
+  const fromPackage = fromModule.startsWith('.');
+  if (!fromPackage && !isFastApiModule(fromModule)) return 'other';
+  if (FASTAPI_DI_PRIMITIVES.has(imported)) return 'callable';
+  return fromPackage || FASTAPI_DI_MODULES.has(imported) ? 'module' : 'other';
+}
+
 function namedChildren(node: Node | null): Node[] {
   return node?.namedChildren.filter((child) => child !== null) ?? [];
 }
@@ -88,18 +98,7 @@ function recordImport(node: Node, bind: (name: string, kind: FastApiBinding) => 
     if (!specifier || specifier.hasError) continue;
     const imported = (specifier.childForFieldName('name') ?? specifier).text;
     const alias = specifier.childForFieldName('alias')?.text;
-    let kind: FastApiBinding = 'other';
-    if (fromModule === undefined) {
-      if (isFastApiModule(imported)) kind = 'module';
-    } else {
-      // Inside the framework's own package the primitive may be imported relatively.
-      const fromPackage = fromModule.startsWith('.');
-      if (fromPackage || isFastApiModule(fromModule)) {
-        if (FASTAPI_DI_PRIMITIVES.has(imported)) kind = 'callable';
-        else if (fromPackage || FASTAPI_DI_MODULES.has(imported)) kind = 'module';
-      }
-    }
-    bind(alias ?? imported.split('.')[0], kind);
+    bind(alias ?? imported.split('.')[0], fastApiImportBinding(imported, fromModule));
   }
 }
 
@@ -479,13 +478,136 @@ function hasAliasedFastApiCall(code: string): boolean {
   return false;
 }
 
+const PYTHON_IMPORT =
+  /^(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/;
+const PYTHON_SCOPE_HEADER = /^(?:async[ \t]+)?(def|class)[ \t]+\w+/;
+// Consume dotted names and their trailing whitespace even when there is no call.
+const PYTHON_CALL_CANDIDATE = /(?:(\.)\s*)?\b(\w+)(?:\s*\.\s*(\w+))*\s*(\()?/g;
+
+interface FastApiImportScope {
+  indent: number;
+  isClass: boolean;
+  parent: FastApiImportScope | null;
+  names: Map<string, FastApiBinding>;
+  starImport: boolean;
+}
+
+function recordTextImports(statement: string, scope: FastApiImportScope): boolean {
+  const match = PYTHON_IMPORT.exec(statement);
+  if (!match) return false;
+
+  const [, fromModule, fromSpecifiers, importSpecifiers] = match;
+  const specifiers =
+    fromModule === undefined ? importSpecifiers : fromSpecifiers.replace(/[()]/g, '');
+  for (const rawSpecifier of specifiers.split(',')) {
+    const specifier = rawSpecifier.trim();
+    if (specifier === '*') {
+      if (fromModule !== undefined && isFastApiModule(fromModule)) scope.starImport = true;
+      continue;
+    }
+    const parsed =
+      fromModule === undefined
+        ? /^([\w.]+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(specifier)
+        : /^(\w+)(?:\s+as\s+(\w+))?$/.exec(specifier);
+    if (!parsed) continue;
+    const [, imported, alias] = parsed;
+    const localName = alias ?? imported.split('.')[0];
+    scope.names.set(localName, fastApiImportBinding(imported, fromModule));
+  }
+  return true;
+}
+
+function* pythonLogicalLines(code: string): Iterable<{ indent: number; statement: string }> {
+  let indent = 0;
+  let statement = '';
+  let depth = 0;
+  for (const line of code.replace(/\\[ \t]*\r?\n/g, ' ').split(/\r?\n/)) {
+    const content = line.trim();
+    if (!content) continue;
+    if (!statement) {
+      indent = 0;
+      for (const character of line.match(/^[ \t]*/)?.[0] ?? '') {
+        indent += character === '\t' ? 8 - (indent % 8) : 1;
+      }
+    }
+    statement += content;
+    for (const bracket of content.match(/[()[\]{}]/g) ?? []) {
+      depth += '([{'.includes(bracket) ? 1 : -1;
+    }
+    if (depth > 0) {
+      statement += '\n';
+      continue;
+    }
+    yield { indent, statement };
+    statement = '';
+    depth = 0;
+  }
+}
+
+function resolveTextImport(scope: FastApiImportScope, name: string): FastApiBinding | undefined {
+  for (let current: FastApiImportScope | null = scope; current; current = current.parent) {
+    const explicit = current.names.get(name);
+    if (explicit) return explicit;
+    if (current.starImport && FASTAPI_DI_PRIMITIVES.has(name)) return 'callable';
+  }
+  return undefined;
+}
+
+// Keep the import-based detector for files outside the Tree-sitter byte budget.
+function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
+  const scopes: FastApiImportScope[] = [
+    { indent: -1, isClass: false, parent: null, names: new Map(), starImport: false }
+  ];
+  const statements: Array<{ scope: FastApiImportScope; code: string }> = [];
+  for (const { indent, statement } of pythonLogicalLines(code)) {
+    let scope = scopes[scopes.length - 1];
+    while (indent <= scope.indent) {
+      scopes.pop();
+      scope = scopes[scopes.length - 1];
+    }
+    if (recordTextImports(statement, scope)) continue;
+
+    // Defaults and annotations belong to the enclosing scope, like decorators.
+    const header = PYTHON_SCOPE_HEADER.exec(statement);
+    statements.push({ scope, code: header ? statement.slice(header[0].length) : statement });
+    if (header) {
+      scopes.push({
+        indent,
+        isClass: header[1] === 'class',
+        parent: scope.isClass ? scope.parent : scope,
+        names: new Map(),
+        starImport: false
+      });
+    }
+  }
+
+  return statements.some(({ scope, code: statement }) => {
+    for (const [, leadingDot, name, attribute, call] of statement.matchAll(PYTHON_CALL_CANDIDATE)) {
+      if (!call || leadingDot || (attribute && !FASTAPI_DI_PRIMITIVES.has(attribute))) continue;
+      if (resolveTextImport(scope, name) === (attribute ? 'module' : 'callable')) return true;
+    }
+    return false;
+  });
+}
+
+async function detectFastApiDependencyInjection(
+  content: string,
+  maskedCode: string
+): Promise<boolean> {
+  const detected = await withTreeSitterTree(content, 'python', usesFastApiDependencyInjection);
+  return (
+    detected ??
+    (exceedsTreeSitterParseLimit(content) && usesFastApiDependencyInjectionWithoutTree(maskedCode))
+  );
+}
+
 const CONVENTIONS: readonly PythonConvention[] = [
   {
     category: 'dependencyInjection',
     name: 'FastAPI Depends()',
     framework: /\bfastapi\b/,
     use: /\b(?:Depends|Security)\s*\(/,
-    isUsed: usesFastApiDependencyInjection,
+    isUsed: detectFastApiDependencyInjection,
     definition: /^[ \t]*(?:def|class)[ \t]+(?:Depends|Security)\b/m
   },
   {
@@ -545,10 +667,7 @@ export async function detectPythonConventions(content: string): Promise<PythonCo
       const candidate =
         convention.use.test(code) || (convention.isUsed && hasAliasedFastApiCall(code));
       if (!candidate) continue;
-      // Without a syntax tree we cannot claim a FastAPI DI use.
-      if (convention.isUsed && !(await withTreeSitterTree(content, 'python', convention.isUsed))) {
-        continue;
-      }
+      if (convention.isUsed && !(await convention.isUsed(content, code))) continue;
     }
     detected.push({
       category: convention.category,

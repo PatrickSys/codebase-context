@@ -1,9 +1,11 @@
 import { resolveIndexArtifact } from '../src/core/index-generation.js';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
 import { CodebaseIndexer } from '../src/core/indexer.js';
+import { handleCliCommand } from '../src/cli.js';
+import { readIndexMeta } from '../src/core/index-meta.js';
 import { readManifest } from '../src/core/manifest.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
@@ -65,6 +67,57 @@ describe('Incremental Indexing', () => {
     expect(stats.incremental!.unchanged).toBeGreaterThan(0);
     // Duration should be very fast since nothing happened
     expect(stats.duration).toBeLessThan(5000);
+  });
+
+  it.each([
+    { setting: 'maxChunks', before: { maxChunks: 1 }, after: { maxChunks: 2 }, searchable: 1 },
+    {
+      setting: 'maxFileSize',
+      before: { maxFileSize: 64 },
+      after: { maxFileSize: 128 },
+      searchable: 2
+    }
+  ])('rebuilds the two-file CLI index when parsing.$setting changes', async (fixture) => {
+    await fs.writeFile(path.join(tempDir, 'first.ts'), 'export const uniqueApples = 1;');
+    await fs.writeFile(path.join(tempDir, 'second.ts'), 'export const uniqueCherries = 2;');
+    const configDir = path.join(tempDir, '.profile');
+    const configPath = path.join(configDir, 'config.json');
+    await fs.mkdir(configDir);
+    const configure = (parsing: { maxChunks?: number; maxFileSize?: number }) =>
+      fs.writeFile(configPath, JSON.stringify({ projects: [{ root: tempDir, parsing }] }));
+    vi.stubEnv('CODEBASE_ROOT', tempDir);
+    vi.stubEnv('CODEBASE_CONTEXT_CONFIG_PATH', configPath);
+    const stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    try {
+      await configure(fixture.before);
+      await handleCliCommand(['reindex', '--json']);
+      const before = await readIndexMeta(tempDir);
+      const chunks = async () => {
+        const indexPath = await resolveIndexArtifact(tempDir, KEYWORD_INDEX_FILENAME);
+        return (JSON.parse(await fs.readFile(indexPath, 'utf8')) as { chunks: unknown[] }).chunks;
+      };
+      expect(await chunks()).toHaveLength(fixture.searchable);
+
+      await configure(fixture.after);
+      await handleCliCommand(['reindex', '--incremental', '--json']);
+      expect(JSON.parse(stdout.mock.lastCall?.[0])).toMatchObject({ status: 'ready' });
+      expect((await readIndexMeta(tempDir)).buildId).not.toBe(before.buildId);
+      expect(await chunks()).toHaveLength(2);
+      for (const [query, file] of [
+        ['uniqueApples', 'first.ts'],
+        ['uniqueCherries', 'second.ts']
+      ]) {
+        await handleCliCommand(['search', '--query', query, '--json']);
+        const result = JSON.parse(stdout.mock.lastCall?.[0]) as { results: { file: string }[] };
+        expect(result.results.map((match) => path.basename(match.file).split(':')[0])).toContain(
+          file
+        );
+      }
+    } finally {
+      stdout.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('should preserve indexedFiles and totalChunks in short-circuit (nothing changed)', async () => {

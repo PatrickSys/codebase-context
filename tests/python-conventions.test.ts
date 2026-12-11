@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,10 +8,15 @@ import {
   pythonConventionSnippetPattern
 } from '../src/analyzers/generic/python-conventions.js';
 import { CodebaseIndexer } from '../src/core/indexer.js';
+import { resolveIndexArtifact } from '../src/core/index-generation.js';
+import {
+  CODEBASE_CONTEXT_DIRNAME,
+  INDEX_META_FILENAME
+} from '../src/constants/codebase-context.js';
 import { resolveProjectPaths } from '../src/project-state.js';
 import { handle as getTeamPatterns } from '../src/tools/get-team-patterns.js';
 import type { PatternResponse, ToolContext } from '../src/tools/types.js';
-import type { PatternsData } from '../src/types/index.js';
+import type { IntelligenceData, PatternsData } from '../src/types/index.js';
 import { rmWithRetries } from './test-helpers.js';
 
 const ROUTER_MODULE = [
@@ -904,46 +909,67 @@ it('returns ranked Python exemplars from get_team_patterns after indexing', asyn
   }
 });
 
-it('bounds the indexed pattern snippet around a match in an 8 MiB line', async () => {
-  const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-python-long-snippet-'));
-  const maxFileSize = 8 * 1024 * 1024;
-  const prefix = `if ready: ${FASTAPI_IMPORT}; before = "`;
-  const middle = `"; ${DI_CALL}; after = "`;
-  const suffix = '"';
-  const source = [
-    prefix,
-    'a'.repeat(maxFileSize / 2),
-    middle,
-    'b'.repeat(maxFileSize / 2 - prefix.length - middle.length - suffix.length),
-    suffix
-  ].join('');
+it.each(['fresh index', 'pre-#235 stored snippet'])(
+  'bounds the indexed pattern snippet around a match in an 8 MiB line (%s)',
+  async (fixture) => {
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-python-long-snippet-'));
+    const maxFileSize = 8 * 1024 * 1024;
+    const prefix = `if ready: ${FASTAPI_IMPORT}; before = "`;
+    const middle = `"; ${DI_CALL}; after = "`;
+    const suffix = '"';
+    const source = [
+      prefix,
+      'a'.repeat(maxFileSize / 2),
+      middle,
+      'b'.repeat(maxFileSize / 2 - prefix.length - middle.length - suffix.length),
+      suffix
+    ].join('');
 
-  try {
-    expect(Buffer.byteLength(source, 'utf8')).toBe(maxFileSize);
-    await writeFile(path.join(rootPath, 'routes.py'), source);
-    await new CodebaseIndexer({
-      rootPath,
-      config: { skipEmbedding: true, parsing: { maxFileSize } }
-    }).index();
-    const ctx: ToolContext = {
-      rootPath,
-      paths: await resolveProjectPaths(rootPath),
-      indexState: { status: 'ready' },
-      performIndexing: () => undefined
-    };
+    try {
+      expect(Buffer.byteLength(source, 'utf8')).toBe(maxFileSize);
+      await writeFile(path.join(rootPath, 'routes.py'), source);
+      const options = {
+        rootPath,
+        config: { skipEmbedding: true, parsing: { maxFileSize } }
+      };
+      await new CodebaseIndexer(options).index();
+      if (fixture === 'pre-#235 stored snippet') {
+        const intelPath = await resolveIndexArtifact(rootPath, 'intelligence.json');
+        const intel = JSON.parse(await readFile(intelPath, 'utf8')) as IntelligenceData;
+        const example = intel.patterns?.dependencyInjection?.primary?.canonicalExample;
+        if (!example) throw new Error('Expected the indexed FastAPI example');
+        example.snippet = source;
+        await writeFile(intelPath, JSON.stringify(intel));
+        for (const metaPath of [
+          path.join(rootPath, CODEBASE_CONTEXT_DIRNAME, INDEX_META_FILENAME),
+          path.join(path.dirname(intelPath), INDEX_META_FILENAME)
+        ]) {
+          const meta = JSON.parse(await readFile(metaPath, 'utf8')) as Record<string, unknown>;
+          delete meta.indexingInputs;
+          await writeFile(metaPath, JSON.stringify(meta));
+        }
+        await new CodebaseIndexer({ ...options, incrementalOnly: true }).index();
+      }
+      const ctx: ToolContext = {
+        rootPath,
+        paths: await resolveProjectPaths(rootPath),
+        indexState: { status: 'ready' },
+        performIndexing: () => undefined
+      };
 
-    const response = (await getTeamPatterns({ category: 'di' }, ctx)).content![0].text;
-    const { patterns, results } = JSON.parse(response) as Pick<PatternResponse, 'results'> & {
-      patterns?: PatternsData;
-    };
-    const snippet = patterns?.dependencyInjection?.primary?.canonicalExample?.snippet;
-    expect(results).toEqual([
-      { file: 'routes.py', category: 'dependencyInjection', pattern: 'FastAPI Depends()' }
-    ]);
-    expect(snippet?.length).toBeLessThanOrEqual(400);
-    expect(snippet).toMatch(/^….*db = Depends\(get_db\).*…$/);
-    expect(Buffer.byteLength(response, 'utf8')).toBeLessThan(2048);
-  } finally {
-    await rmWithRetries(rootPath);
+      const response = (await getTeamPatterns({ category: 'di' }, ctx)).content![0].text;
+      const { patterns, results } = JSON.parse(response) as Pick<PatternResponse, 'results'> & {
+        patterns?: PatternsData;
+      };
+      const snippet = patterns?.dependencyInjection?.primary?.canonicalExample?.snippet;
+      expect(results).toEqual([
+        { file: 'routes.py', category: 'dependencyInjection', pattern: 'FastAPI Depends()' }
+      ]);
+      expect(snippet?.length).toBeLessThanOrEqual(400);
+      expect(snippet).toMatch(/^….*db = Depends\(get_db\).*…$/);
+      expect(Buffer.byteLength(response, 'utf8')).toBeLessThan(2048);
+    } finally {
+      await rmWithRetries(rootPath);
+    }
   }
-});
+);

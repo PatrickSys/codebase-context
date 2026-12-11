@@ -33,9 +33,12 @@ afterEach(async () => {
   if (root) await fs.rm(root, { recursive: true, force: true });
   root = '';
 });
-async function fixture() {
+async function fixture(
+  file = 'route.ts',
+  source = 'export function route() { return "original"; }'
+) {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-late-recovery-'));
-  await fs.writeFile(path.join(root, 'route.ts'), 'export function route() { return "original"; }');
+  await fs.writeFile(path.join(root, file), source);
   await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
 }
 async function corruptLocation() {
@@ -49,6 +52,7 @@ const NativePayloadSchema = z
     status: z.string(),
     index: IndexSignalSchema.optional(),
     project: z.object({ indexStatus: z.string() }).passthrough(),
+    results: z.array(z.object({ file: z.string() }).passthrough()).optional(),
     error: z.string().optional(),
     message: z.string().optional()
   })
@@ -65,8 +69,8 @@ function decode(response: unknown): z.infer<typeof NativePayloadSchema> {
 }
 
 async function server() {
-  const home = path.join(root, 'profile');
-  await fs.mkdir(home);
+  const home = path.join(root, '.profile');
+  await fs.mkdir(home, { recursive: true });
   const config = path.join(home, 'server.json');
   await fs.writeFile(config, '{}');
   const transport = new StdioClientTransport({
@@ -81,6 +85,7 @@ async function server() {
     env: {
       ...process.env,
       CODEBASE_CONTEXT_CONFIG_PATH: config,
+      CODEBASE_CONTEXT_DEBOUNCE_MS: '60000',
       HOME: home,
       USERPROFILE: home,
       HF_HOME: path.join(home, 'models')
@@ -165,6 +170,66 @@ async function holdWriter() {
   });
   return child;
 }
+
+it('indexes addedWhileClosed.ts before a restarted SDK session reports ready', async () => {
+  await fixture('before.ts', 'export function before() { return 1; }');
+  const first = await server();
+  await status(first.client, 'ready');
+  await first.client.close();
+
+  await fs.writeFile(
+    path.join(root, 'addedWhileClosed.ts'),
+    'export function renewalReconciliationJob() { return 2; }'
+  );
+
+  const restarted = await server();
+  await status(restarted.client, 'ready');
+  const result = decode(
+    await restarted.client.callTool({
+      name: 'search_codebase',
+      arguments: { query: 'renewalReconciliationJob' }
+    })
+  );
+  expect(result.index).toMatchObject({ status: 'ready', confidence: 'high', action: 'served' });
+  expect(result.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ file: expect.stringMatching(/(?:^|[/\\])addedWhileClosed\.ts:/) })
+    ])
+  );
+}, 30000);
+
+it('withholds localOnly.ts when .gitignore changes while the SDK session is closed', async () => {
+  const source = 'export function deliberatelyLocalNote() { return 2; }';
+  await fixture('localOnly.ts', source);
+  const query = (client: Client) =>
+    client.callTool({
+      name: 'search_codebase',
+      arguments: { query: 'deliberatelyLocalNote', mode: 'full', includeSnippets: true }
+    });
+  const first = await server();
+  await status(first.client, 'ready');
+  expect(JSON.stringify(await query(first.client))).toContain(source);
+  await first.client.close();
+
+  const held = await holdWriter();
+  await fs.writeFile(path.join(root, '.gitignore'), '/localOnly.ts\n');
+  const restarted = await server();
+  const during = await query(restarted.client);
+  const context = await restarted.client.readResource({ uri: 'codebase://context' });
+  const exited = new Promise<void>((resolve) => held.once('exit', () => resolve()));
+  held.kill('SIGKILL');
+  await exited;
+  await status(restarted.client, 'ready');
+  const after = await query(restarted.client);
+
+  expect(JSON.stringify(after)).not.toContain(source);
+  expect(decode(after).results).toEqual([]);
+  expect(decode(during)).toMatchObject({ status: 'indexing' });
+  expect(JSON.stringify(during)).not.toContain(source);
+  expect(JSON.stringify(context)).toContain('Checking the stored index against current sources.');
+  expect(JSON.stringify(context)).not.toContain('localOnly.ts');
+}, 30000);
+
 it('uses actual late-corruption state through the SDK and does not duplicate an already-running rebuild', async () => {
   await fixture();
   const s = await server();
@@ -267,16 +332,17 @@ it('reports failed capacity recovery through the real SDK without changing the o
   expect(await fs.readFile(pointer)).toEqual(before);
   expect(await fs.readFile(marker)).toEqual(markerBytes);
 }, 30000);
-it('keeps healthy artifact status and stale-source abstention distinct through a cold SDK session', async () => {
+it('reuses an unchanged index at startup and abstains when a source changes after readiness', async () => {
   await fixture();
-  await fs.writeFile(
-    path.join(root, 'route.ts'),
-    'export function renamed() { return "changed before startup"; }'
-  );
   const pointer = path.join(root, '.codebase-context', 'index-meta.json');
   const before = await fs.readFile(pointer);
   const s = await server();
   await status(s.client, 'ready');
+  expect(await fs.readFile(pointer)).toEqual(before);
+  await fs.writeFile(
+    path.join(root, 'route.ts'),
+    'export function renamed() { return "changed after startup"; }'
+  );
   const result = decode(
     await s.client.callTool(
       { name: 'search_codebase', arguments: { query: 'route', limit: 5 } },

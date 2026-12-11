@@ -32,6 +32,8 @@ export interface ProjectState {
   indexState: IndexState;
   autoRefresh: AutoRefreshController;
   initPromise?: Promise<void>;
+  /** A published index cannot be served until the first startup refresh succeeds. */
+  startupReconciliationPending?: boolean;
   stopWatcher?: () => Promise<void>;
   watcherClosePromise?: Promise<void>;
   runtimeOverrides: ProjectRuntimeOverrides;

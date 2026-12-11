@@ -103,6 +103,11 @@ export async function buildCodebaseMap(
   project: ProjectState,
   options: BuildCodebaseMapOptions = {}
 ): Promise<CodebaseMapSummary> {
+  if (project.startupReconciliationPending) {
+    throw new Error(
+      project.indexState.error ?? 'Checking the stored index against current sources.'
+    );
+  }
   return withAvailableIndexSnapshot(project.rootPath, async () =>
     buildPinnedCodebaseMap(
       { ...project, paths: await resolveProjectPaths(project.rootPath) },

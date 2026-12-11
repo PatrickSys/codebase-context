@@ -39,7 +39,7 @@ export interface ProjectState {
   /** Last publication examined or produced, including a failed reconciliation. */
   observedBuildId?: string;
   /** Source inputs verified for this publication after this watcher became live. */
-  verifiedIndex?: { buildId: string; watcher: () => Promise<void> };
+  verifiedIndex?: { buildId: string; watcher: () => Promise<void>; changeRevision: number };
   runtimeOverrides: ProjectRuntimeOverrides;
 }
 

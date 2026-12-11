@@ -1449,6 +1449,7 @@ async function performIndexing(
   if (skipEmbedding !== undefined) project.runtimeOverrides.skipEmbedding = skipEmbedding;
   let nextMode = incrementalOnly;
   for (;;) {
+    const changeRevision = project.autoRefresh.changeRevision;
     const result = await performIndexingOnce(project, nextMode);
 
     if (project.indexState.status === 'error' && skipEmbedding !== undefined) {
@@ -1459,7 +1460,8 @@ async function performIndexing(
       }
     }
 
-    if (!project.autoRefresh.consumeQueuedRefresh(result)) {
+    if (result === 'error' || changeRevision === project.autoRefresh.changeRevision) {
+      if (result === 'ready') project.autoRefresh.reset();
       project.indexState.status = result;
       if (result === 'ready' && !reconcileSources) {
         // Git memory extraction is optional and does not affect the index status.
@@ -1710,41 +1712,43 @@ async function verifyPublishedIndex(
   const replacing =
     project.observedBuildId !== undefined && project.observedBuildId !== meta.buildId;
   const legacy = meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME;
-  let hasInputChanges = false;
-  let incremental = true;
+  let changeRevision: number;
+  let hasInputChanges: boolean;
+  let incremental: boolean;
   let failure: string | undefined;
 
-  try {
-    if (recovering || replacing) {
-      await validateIndexArtifacts(project.rootPath, meta);
-      if (meta.artifacts.vectorDb.embeddingEnabled !== false) {
-        assertEmbeddingRuntimeAvailable();
-        assertStorageRuntimeAvailable();
+  do {
+    changeRevision = project.autoRefresh.changeRevision;
+    hasInputChanges = false;
+    incremental = true;
+    failure = undefined;
+    try {
+      if (recovering || replacing) {
+        await validateIndexArtifacts(project.rootPath, meta);
+        if (meta.artifacts.vectorDb.embeddingEnabled !== false) {
+          assertEmbeddingRuntimeAvailable();
+          assertStorageRuntimeAvailable();
+        }
+      }
+
+      // Flat indexes retain their existing reader validation. They cannot establish
+      // freshness for a replacement in a session that already saw a publication.
+      if (legacy && (recovering || replacing)) {
+        failure = 'The replacement index has no generation to verify.';
+      } else if (!legacy) {
+        hasInputChanges = await createProjectIndexer(project).hasStoredInputChanges(meta);
+      }
+    } catch (error) {
+      if (!recovering && !replacing && error instanceof IndexCorruptedError) {
+        hasInputChanges = true;
+        incremental = false;
+      } else {
+        failure = error instanceof Error ? error.message : String(error);
       }
     }
+    requireLiveWatcher(project, watcher);
+  } while (changeRevision !== project.autoRefresh.changeRevision);
 
-    // Flat indexes retain their existing reader validation. They cannot establish
-    // freshness for a replacement in a session that already saw a publication.
-    if (legacy && (recovering || replacing)) {
-      failure = 'The replacement index has no generation to verify.';
-    } else if (!legacy) {
-      const indexer = createProjectIndexer(project);
-      let changedDuringCheck: boolean;
-      do {
-        hasInputChanges = await indexer.hasStoredInputChanges(meta);
-        changedDuringCheck = project.autoRefresh.consumeQueuedRefresh('ready');
-      } while (!hasInputChanges && changedDuringCheck && project.stopWatcher === watcher);
-    }
-  } catch (error) {
-    if (!recovering && !replacing && error instanceof IndexCorruptedError) {
-      hasInputChanges = true;
-      incremental = false;
-    } else {
-      failure = error instanceof Error ? error.message : String(error);
-    }
-  }
-
-  requireLiveWatcher(project, watcher);
   project.observedBuildId = meta.buildId;
   if (failure || (hasInputChanges && recovering)) {
     const reason = failure ?? 'The replacement index does not match the current project inputs.';
@@ -1763,7 +1767,8 @@ async function verifyPublishedIndex(
     return checkingIndex;
   }
 
-  project.verifiedIndex = { buildId: meta.buildId, watcher };
+  project.autoRefresh.reset();
+  project.verifiedIndex = { buildId: meta.buildId, watcher, changeRevision };
   if (state.status !== 'indexing' && (recovering || replacing)) {
     delete state.error;
     delete state.indexer;
@@ -1791,7 +1796,13 @@ async function reconcileProjectIndex(
   }
 
   const proof = project.verifiedIndex;
-  if (proof?.buildId === meta.buildId && proof.watcher === watcher) return;
+  if (
+    proof?.buildId === meta.buildId &&
+    proof.watcher === watcher &&
+    proof.changeRevision === project.autoRefresh.changeRevision
+  ) {
+    return;
+  }
   if (project.observedBuildId === meta.buildId) {
     if (state.status === 'indexing') return checkingIndex;
     if (state.status === 'error') {
@@ -1845,22 +1856,21 @@ async function ensureProjectWatcher(
     onError: () => {
       if (project.stopWatcher === stopWatcher) void stopProjectWatcher(project);
     },
+    onChangeDetected: () => {
+      if (project.stopWatcher === stopWatcher) project.autoRefresh.onFileChange(true);
+    },
     onChanged: () => {
       if (project.stopWatcher !== stopWatcher) return;
       const { status } = project.indexState;
-      if (status === 'error' && !project.verifiedIndex) return;
-      delete project.verifiedIndex;
-      const shouldRunNow = project.autoRefresh.onFileChange(
-        status === 'indexing' || status === 'idle' || project.freshnessCheck !== undefined
-      );
-      if (!shouldRunNow) {
-        if (process.env.CODEBASE_CONTEXT_DEBUG) {
-          console.error(
-            `[file-watcher] Index initialization or refresh in progress - queueing auto-refresh: ${project.rootPath}`
-          );
-        }
+      const canRefresh = status === 'ready' || (status === 'error' && project.verifiedIndex);
+      if (
+        !canRefresh ||
+        project.freshnessCheck ||
+        !project.autoRefresh.consumeQueuedRefresh('ready')
+      ) {
         return;
       }
+      delete project.verifiedIndex;
       if (process.env.CODEBASE_CONTEXT_DEBUG) {
         console.error(
           `[file-watcher] Changes detected - incremental reindex starting: ${project.rootPath}`

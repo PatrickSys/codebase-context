@@ -12,6 +12,8 @@ export interface FileWatcherOptions {
   /** Called once chokidar finishes initial scan and starts emitting change events */
   onReady?: () => void;
   onError?: () => void;
+  /** Called for every tracked change as soon as chokidar reports it */
+  onChangeDetected?: () => void;
   /** Called once the debounce window expires after the last detected change */
   onChanged: () => void;
 }
@@ -31,7 +33,15 @@ function isTrackedSourcePath(filePath: string, trackedExtensions: Set<string>): 
  * Returns a stop() function that cancels pending work and resolves when the watcher closes.
  */
 export function startFileWatcher(opts: FileWatcherOptions): () => Promise<void> {
-  const { rootPath, debounceMs = 2000, extraExtensions, onReady, onError, onChanged } = opts;
+  const {
+    rootPath,
+    debounceMs = 2000,
+    extraExtensions,
+    onReady,
+    onError,
+    onChangeDetected,
+    onChanged
+  } = opts;
   const trackedExtensions = new Set(
     getSupportedExtensions(extraExtensions).map((extension) => extension.toLowerCase())
   );
@@ -42,6 +52,7 @@ export function startFileWatcher(opts: FileWatcherOptions): () => Promise<void> 
   const trigger = (filePath: string) => {
     if (stopped) return;
     if (!isTrackedSourcePath(filePath, trackedExtensions)) return;
+    onChangeDetected?.();
     if (debounceTimer !== undefined) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;

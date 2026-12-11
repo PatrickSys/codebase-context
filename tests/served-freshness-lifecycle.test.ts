@@ -33,6 +33,38 @@ const withoutLanceDb = `data:text/javascript,${encodeURIComponent(`
   };
 `)}`;
 
+function editDuringHashing(root: string, armFile: string, waitForDebounce: boolean) {
+  // Pause the first source read after the inventory is selected. Chokidar's
+  // `all` event follows the specific change event that starts the debounce.
+  return `data:text/javascript,${encodeURIComponent(`
+    import { existsSync, promises as fs } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    import chokidar from ${JSON.stringify(import.meta.resolve('chokidar'))};
+
+    const source = ${JSON.stringify(path.join(root, 'catalog.ts'))};
+    const ignoreFile = ${JSON.stringify(path.join(root, '.gitignore'))};
+    const armFile = ${JSON.stringify(armFile)};
+    let reportChange;
+    const changed = new Promise((resolve) => { reportChange = resolve; });
+    const watch = chokidar.watch;
+    chokidar.watch = (...args) => watch(...args).on('all', (event, file) => {
+      if (event === 'change' && file === ignoreFile) reportChange();
+    });
+
+    const readFile = fs.readFile;
+    fs.readFile = async (file, ...args) => {
+      if (file === source && args[0] === 'utf-8' && existsSync(armFile)) {
+        await fs.unlink(armFile);
+        await fs.appendFile(ignoreFile, '/routes.py\\n');
+        await changed;
+        if (${waitForDebounce}) await delay(Number(process.env.CODEBASE_CONTEXT_DEBOUNCE_MS));
+        console.error('Observed .gitignore edit during source hashing');
+      }
+      return readFile(file, ...args);
+    };
+  `)}`;
+}
+
 let fixture = '';
 let client: Client | undefined;
 let transport: StdioClientTransport | undefined;
@@ -61,11 +93,16 @@ function run(root: string, args: string[], env: NodeJS.ProcessEnv) {
   execFileSync(process.execPath, ['--import', tsx, ...args], { cwd: root, env, timeout: 20000 });
 }
 
-async function connect(projects: string[], env: Record<string, string>, hideLanceDb: boolean) {
-  const extraImports = hideLanceDb ? ['--import', withoutLanceDb] : [];
+async function connect(projects: string[], env: Record<string, string>, imports: string[]) {
   transport = new StdioClientTransport({
     command: process.execPath,
-    args: [...extraImports, '--import', tsx, entrypoint, projects[0]],
+    args: [
+      ...imports.flatMap((preload) => ['--import', preload]),
+      '--import',
+      tsx,
+      entrypoint,
+      projects[0]
+    ],
     cwd: projects[0],
     env,
     stderr: 'pipe'
@@ -101,12 +138,14 @@ it.each([
   { name: 'first of six projects edited after watcher eviction', setup: 'evicted' },
   { name: 'missing LanceDB repaired by external keyword-only reindex', setup: 'external' },
   { name: 'an external repair is stale by the time the client reads it', setup: 'stale-repair' },
+  { name: 'sources edited during verification of an external repair', setup: 'repair-race' },
+  { name: 'sources edited during normal startup verification', setup: 'startup-race' },
   { name: 'unchanged project reuses its publication', setup: 'unchanged' }
 ])(
   'serves a fresh generation for $name',
   async ({ setup }) => {
     fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-served-freshness-'));
-    const root = await createProject('app-1');
+    const root = await fs.realpath(await createProject('app-1'));
     const projects = [root];
     if (setup === 'evicted') {
       for (let i = 2; i <= 6; i++) projects.push(await createProject(`app-${i}`));
@@ -115,17 +154,21 @@ it.each([
     await fs.writeFile(config, JSON.stringify({ projects: projects.map((root) => ({ root })) }));
     const home = path.join(fixture, 'home');
     await fs.mkdir(home);
+    const repairRace = setup === 'repair-race';
+    const verificationRace = repairRace || setup === 'startup-race';
+    const armFile = path.join(fixture, 'edit-during-verification');
+    if (verificationRace) await fs.writeFile(path.join(root, '.gitignore'), '');
     const env = {
       ...process.env,
       CODEBASE_CONTEXT_CONFIG_PATH: config,
-      CODEBASE_CONTEXT_DEBOUNCE_MS: '60000',
+      CODEBASE_CONTEXT_DEBOUNCE_MS: repairRace ? '2000' : '60000',
       EMBEDDING_PROVIDER: 'transformers',
       HOME: home,
       USERPROFILE: home,
       HF_HOME: path.join(home, 'models')
     };
     const pointer = path.join(root, '.codebase-context', 'index-meta.json');
-    const external = setup === 'external' || setup === 'stale-repair';
+    const external = setup === 'external' || setup === 'stale-repair' || repairRace;
     const repair = () => run(root, [entrypoint, 'reindex', '--no-embeddings', '--json'], env);
     if (external) {
       run(root, [modeFixture, root, 'semantic'], env);
@@ -137,7 +180,9 @@ it.each([
       await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
     }
 
-    const { connected, stderr } = await connect(projects, env, external);
+    const imports = external ? [withoutLanceDb] : [];
+    if (verificationRace) imports.push(editDuringHashing(root, armFile, repairRace));
+    const { connected, stderr } = await connect(projects, env, imports);
     if (setup === 'handshake') {
       // Let the handshake build finish without making a tool call or starting its watcher.
       await expect.poll(stderr, { timeout: 15000 }).toMatch(/Complete: 2 files,/);
@@ -159,10 +204,35 @@ it.each([
         });
     }
 
+    const patterns = () => call(connected, 'get_team_patterns', { project: root, category: 'di' });
+    const status = () => call(connected, 'get_indexing_status', { project: root });
+    if (verificationRace) {
+      if (repairRace) repair();
+      const verifying = await fs.readFile(pointer);
+      await fs.writeFile(armFile, '');
+      const first = await patterns();
+      expect(stderr()).toContain('Observed .gitignore edit during source hashing');
+      expect.soft(JSON.stringify(first)).not.toContain(snippet);
+      if (repairRace) {
+        expect.soft(first).toMatchObject({ status: 'error' });
+        expect.soft(await status()).toMatchObject({ status: 'error' });
+        expect.soft(JSON.stringify(await patterns())).not.toContain(snippet);
+        expect(await fs.readFile(pointer)).toEqual(verifying);
+        repair();
+      } else {
+        expect.soft(first).toMatchObject({ status: 'indexing' });
+      }
+      await expect.poll(status, { timeout: 15000 }).toMatchObject({ status: 'ready' });
+      const refreshed = await patterns();
+      expect(refreshed).toMatchObject({ status: 'success', index: served });
+      expect(JSON.stringify(refreshed)).not.toMatch(/routes\.py|db = Depends\(get_db\)/);
+      expect(await fs.readFile(pointer)).not.toEqual(verifying);
+      return;
+    }
+
     const unchanged = setup === 'unchanged';
     if (setup === 'stale-repair') repair();
     if (!unchanged) await editTree(root);
-    const patterns = () => call(connected, 'get_team_patterns', { project: root, category: 'di' });
     if (setup === 'stale-repair') {
       const stale = await fs.readFile(pointer);
       const refused = await patterns();

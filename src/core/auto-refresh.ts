@@ -1,27 +1,31 @@
 export interface AutoRefreshController {
+  /** Advances for every tracked file notification, even when refresh is deferred. */
+  readonly changeRevision: number;
   /**
    * Called when a file watcher detects a change.
    * Returns true when an incremental refresh should run immediately.
    */
-  onFileChange: (isIndexing: boolean) => boolean;
+  onFileChange: (deferRefresh: boolean) => boolean;
   /**
-   * Called after an indexing run completes.
-   * Returns true when a queued incremental refresh should run next.
+   * Returns true when a queued incremental refresh can run and consumes the queue.
    */
   consumeQueuedRefresh: (indexStatus: 'ready' | 'error' | 'idle' | 'indexing') => boolean;
-  /** Clears any queued refresh. */
+  /** Marks all recorded changes handled without changing their revision. */
   reset: () => void;
 }
 
 export function createAutoRefreshController(): AutoRefreshController {
-  let queued = false;
+  let changeRevision = 0;
+  let handledRevision = 0;
 
   return {
-    onFileChange: (isIndexing: boolean) => {
-      if (isIndexing) {
-        queued = true;
-        return false;
-      }
+    get changeRevision() {
+      return changeRevision;
+    },
+    onFileChange: (deferRefresh) => {
+      changeRevision++;
+      if (deferRefresh) return false;
+      handledRevision = changeRevision;
       return true;
     },
     consumeQueuedRefresh: (indexStatus) => {
@@ -29,12 +33,12 @@ export function createAutoRefreshController(): AutoRefreshController {
         // Defensive: if called while indexing, do not clear the queue.
         return false;
       }
-      const shouldRun = queued && indexStatus === 'ready';
-      queued = false;
+      const shouldRun = handledRevision !== changeRevision && indexStatus === 'ready';
+      handledRevision = changeRevision;
       return shouldRun;
     },
     reset: () => {
-      queued = false;
+      handledRevision = changeRevision;
     }
   };
 }

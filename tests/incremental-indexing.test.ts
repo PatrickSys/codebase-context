@@ -69,6 +69,30 @@ describe('Incremental Indexing', () => {
     expect(stats.duration).toBeLessThan(5000);
   });
 
+  it('reapplies the chunk limit when the source include order changes', async () => {
+    await fs.writeFile(path.join(tempDir, 'first.ts'), 'export const uniqueApples = 1;');
+    await fs.writeFile(path.join(tempDir, 'second.ts'), 'export const uniqueCherries = 2;');
+    const indexer = (include: string[], incrementalOnly: boolean) =>
+      new CodebaseIndexer({
+        rootPath: tempDir,
+        config: { skipEmbedding: true, parsing: { maxChunks: 1 }, include },
+        incrementalOnly
+      });
+    const searchableFiles = async () => {
+      const indexPath = await resolveIndexArtifact(tempDir, KEYWORD_INDEX_FILENAME);
+      const { chunks } = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
+        chunks: { relativePath: string }[];
+      };
+      return chunks.map((chunk) => chunk.relativePath);
+    };
+
+    const before = await indexer(['first.ts', 'second.ts'], false).index();
+    expect(await searchableFiles()).toEqual(['first.ts']);
+    const after = await indexer(['second.ts', 'first.ts'], true).index();
+    expect(after.buildId).not.toBe(before.buildId);
+    expect(await searchableFiles()).toEqual(['second.ts']);
+  });
+
   it.each([
     { setting: 'maxChunks', before: { maxChunks: 1 }, after: { maxChunks: 2 }, searchable: 1 },
     {

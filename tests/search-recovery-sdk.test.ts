@@ -8,11 +8,14 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { z } from 'zod';
 import { IndexSignalSchema } from '../src/core/index-signal.js';
 import { afterEach, expect, it } from 'vitest';
-import { CodebaseIndexer } from '../src/core/indexer.js';
+import { CodebaseIndexer, type IndexerOptions } from '../src/core/indexer.js';
 import { resolveIndexArtifact } from '../src/core/index-generation.js';
+import { readIndexMeta, type IndexMeta } from '../src/core/index-meta.js';
 import { readManifest } from '../src/core/manifest.js';
 import { makePaths } from '../src/project-state.js';
+import type { ProjectConfig } from '../src/server/config.js';
 import { handle as searchTool } from '../src/tools/search-codebase.js';
+import type { IntelligenceData } from '../src/types/index.js';
 import type { ToolContext } from '../src/tools/types.js';
 
 let root = '';
@@ -36,11 +39,28 @@ afterEach(async () => {
 });
 async function fixture(
   file = 'route.ts',
-  source = 'export function route() { return "original"; }'
+  source = 'export function route() { return "original"; }',
+  config: IndexerOptions['config'] = {}
 ) {
+  await createProject({ [file]: source });
+  await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true, ...config } }).index();
+}
+async function createProject(files: Record<string, string>) {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-late-recovery-'));
-  await fs.writeFile(path.join(root, file), source);
-  await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
+  for (const [file, source] of Object.entries(files)) {
+    await fs.writeFile(path.join(root, file), source);
+  }
+}
+async function editStoredMeta(edit: (meta: IndexMeta) => void) {
+  const directory = path.dirname(await resolveIndexArtifact(root, 'index.json'));
+  for (const metaPath of [
+    path.join(root, '.codebase-context', 'index-meta.json'),
+    path.join(directory, 'index-meta.json')
+  ]) {
+    const meta = JSON.parse(await fs.readFile(metaPath, 'utf8')) as IndexMeta;
+    edit(meta);
+    await fs.writeFile(metaPath, JSON.stringify(meta));
+  }
 }
 async function corruptLocation() {
   const indexPath = await resolveIndexArtifact(root, 'index.json');
@@ -69,19 +89,24 @@ function decode(response: unknown): z.infer<typeof NativePayloadSchema> {
   return NativePayloadSchema.parse(JSON.parse(item.text));
 }
 
-async function server() {
+async function configure(projectConfig?: Omit<ProjectConfig, 'root'>) {
   const home = path.join(root, '.profile');
   await fs.mkdir(home, { recursive: true });
   const config = path.join(home, 'server.json');
-  await fs.writeFile(config, '{}');
+  await fs.writeFile(
+    config,
+    JSON.stringify(projectConfig ? { projects: [{ root, ...projectConfig }] } : {})
+  );
+  return { home, config };
+}
+
+const entrypoint = fileURLToPath(new URL('../src/index.ts', import.meta.url));
+
+async function server(projectConfig?: Omit<ProjectConfig, 'root'>) {
+  const { home, config } = await configure(projectConfig);
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [
-      '--import',
-      import.meta.resolve('tsx'),
-      fileURLToPath(new URL('../src/index.ts', import.meta.url)),
-      root
-    ],
+    args: ['--import', import.meta.resolve('tsx'), entrypoint, root],
     cwd: root,
     env: {
       ...process.env,
@@ -380,37 +405,233 @@ it('reuses an unchanged index at startup and abstains when a source changes afte
   expect(await fs.readFile(pointer)).toEqual(before);
 }, 30000);
 
-it.each(['stored settings', 'older metadata without settings'])(
-  'serves the first search of an unchanged generation during a held writer (%s)',
-  async (metadata) => {
-    await fixture();
-    const pointer = path.join(root, '.codebase-context', 'index-meta.json');
-    if (metadata === 'older metadata without settings') {
-      const directory = path.dirname(await resolveIndexArtifact(root, 'index.json'));
-      for (const metaPath of [pointer, path.join(directory, 'index-meta.json')]) {
-        const meta = JSON.parse(await fs.readFile(metaPath, 'utf8')) as Record<string, unknown>;
-        delete meta.indexingInputs;
-        await fs.writeFile(metaPath, JSON.stringify(meta));
-      }
-    }
-    const before = await fs.readFile(pointer);
-    const writer = await holdWriter();
+it('serves the first search of a matching generation during a held writer', async () => {
+  await fixture();
+  const pointer = path.join(root, '.codebase-context', 'index-meta.json');
+  const before = await fs.readFile(pointer);
+  const writer = await holdWriter();
 
-    const restarted = await server();
-    const result = decode(
-      await restarted.client.callTool({ name: 'search_codebase', arguments: { query: 'route' } })
-    );
+  const restarted = await server();
+  const result = decode(
+    await restarted.client.callTool({ name: 'search_codebase', arguments: { query: 'route' } })
+  );
 
-    expect(result).toMatchObject({
+  expect(result).toMatchObject({
+    status: 'success',
+    index: { status: 'ready', confidence: 'high', action: 'served' },
+    project: { indexStatus: 'ready' },
+    results: [expect.objectContaining({ file: expect.stringMatching(/(?:^|[/\\])route\.ts:/) })]
+  });
+  expect(writer.exitCode).toBeNull();
+  expect(writer.signalCode).toBeNull();
+  expect(await fs.readFile(pointer)).toEqual(before);
+  expect(restarted.stderr()).not.toMatch(/Indexing \((?:full|incremental)\):/);
+}, 30000);
+
+it('rebuilds once before serving a pre-inputs two-file index after maxChunks increases', async () => {
+  await createProject({
+    'first.ts': 'export const uniqueApples = 1;',
+    'second.ts': 'export const uniqueCherries = 2;'
+  });
+  await new CodebaseIndexer({
+    rootPath: root,
+    config: { skipEmbedding: true, parsing: { maxChunks: 1 } }
+  }).index();
+  const oldBuild = await readIndexMeta(root);
+  const indexFile = await resolveIndexArtifact(root, 'index.json');
+  const { chunks } = JSON.parse(await fs.readFile(indexFile, 'utf8')) as {
+    chunks: { content: string }[];
+  };
+  expect(chunks).toHaveLength(1);
+  const omittedSymbol = chunks[0].content.includes('uniqueApples')
+    ? 'uniqueCherries'
+    : 'uniqueApples';
+  await editStoredMeta((meta) => delete meta.indexingInputs);
+
+  const projectConfig = { parsing: { maxChunks: 2 } };
+  const writer = await holdWriter();
+  const first = await server(projectConfig);
+  const search = async (client: Client, query: string) =>
+    decode(await client.callTool({ name: 'search_codebase', arguments: { query } }));
+  const pending = await search(first.client, omittedSymbol);
+  expect(pending).toMatchObject({
+    status: 'indexing',
+    project: { indexStatus: 'indexing' }
+  });
+  expect(pending.results).toBeUndefined();
+  expect((await readIndexMeta(root)).buildId).toBe(oldBuild.buildId);
+  const exited = new Promise<void>((resolve) => writer.once('exit', () => resolve()));
+  writer.kill('SIGKILL');
+  await exited;
+  await status(first.client, 'ready');
+  const migrated = await readIndexMeta(root);
+  expect(migrated.buildId).not.toBe(oldBuild.buildId);
+  expect(migrated.indexingInputs).toMatchObject({ maxChunks: 2 });
+  await first.client.close();
+
+  const restarted = await server(projectConfig);
+  for (const [query, file] of [
+    ['uniqueApples', /(?:^|[/\\])first\.ts:/],
+    ['uniqueCherries', /(?:^|[/\\])second\.ts:/]
+  ] as const) {
+    expect(await search(restarted.client, query)).toMatchObject({
       status: 'success',
       index: { status: 'ready', confidence: 'high', action: 'served' },
-      project: { indexStatus: 'ready' },
-      results: [expect.objectContaining({ file: expect.stringMatching(/(?:^|[/\\])route\.ts:/) })]
+      results: [expect.objectContaining({ file: expect.stringMatching(file) })]
     });
-    expect(writer.exitCode).toBeNull();
-    expect(writer.signalCode).toBeNull();
-    expect(await fs.readFile(pointer)).toEqual(before);
-    expect(restarted.stderr()).not.toContain('Indexing (incremental):');
+  }
+  expect(await readIndexMeta(root)).toEqual(migrated);
+  expect(restarted.stderr()).not.toMatch(/Indexing \((?:full|incremental)\):/);
+}, 30000);
+
+it('replaces a persisted pre-#235 8 MiB FastAPI example on startup', async () => {
+  const maxFileSize = 8 * 1024 * 1024;
+  const prefix = 'if ready: from fastapi import Depends; before = "';
+  const match = '"; db = Depends(get_db); after = "';
+  const source = `${prefix}${'a'.repeat(maxFileSize / 2)}${match}${'b'.repeat(
+    maxFileSize / 2 - prefix.length - match.length - 1
+  )}"`;
+  await fixture('routes.py', source, { parsing: { maxFileSize } });
+  const intelligence = await resolveIndexArtifact(root, 'intelligence.json');
+  const stored = JSON.parse(await fs.readFile(intelligence, 'utf8')) as IntelligenceData;
+  const example = stored.patterns?.dependencyInjection?.primary?.canonicalExample;
+  if (!example) throw Error('Expected the indexed FastAPI example');
+  example.snippet = source;
+  expect(example.snippet).toHaveLength(8_388_608);
+  await fs.writeFile(intelligence, JSON.stringify(stored));
+  await editStoredMeta((meta) => delete meta.indexingInputs);
+
+  const restarted = await server({ parsing: { maxFileSize } });
+  const patterns = async () =>
+    restarted.client.callTool({ name: 'get_team_patterns', arguments: { category: 'di' } });
+  expect(JSON.stringify(await patterns()).length).toBeLessThan(2048);
+  await status(restarted.client, 'ready');
+  const result = decode(await patterns());
+  const snippet = z
+    .object({
+      dependencyInjection: z.object({
+        primary: z.object({ canonicalExample: z.object({ snippet: z.string() }) })
+      })
+    })
+    .parse(result.patterns).dependencyInjection.primary.canonicalExample.snippet;
+  expect(result.index).toMatchObject({ status: 'ready', action: 'served' });
+  expect(snippet).toHaveLength(400);
+  expect(snippet).toMatch(/^….*db = Depends\(get_db\).*…$/);
+}, 60000);
+
+it.each(['startup', 'explicit incremental reindex'])(
+  'reclassifies an Angular component after a generic analyzer hint through %s',
+  async (mode) => {
+    await createProject({
+      'app.component.ts': [
+        'import { Component } from "@angular/core";',
+        '@Component({ selector: "app-root", template: "<p>Hello</p>" })',
+        'export class AppComponent {}'
+      ].join('\n')
+    });
+    const first = await server();
+    await status(first.client, 'ready');
+    const search = async (client: Client, framework?: string) =>
+      decode(
+        await client.callTool({
+          name: 'search_codebase',
+          arguments: { query: 'AppComponent', ...(framework ? { filters: { framework } } : {}) }
+        })
+      );
+    expect((await search(first.client, 'angular')).results).toHaveLength(1);
+    const angularBuild = (await readIndexMeta(root)).buildId;
+    await first.client.close();
+
+    const projectConfig = { analyzerHints: { analyzer: 'generic' } };
+    if (mode === 'explicit incremental reindex') {
+      const { home, config } = await configure(projectConfig);
+      const output = execFileSync(
+        process.execPath,
+        ['--import', import.meta.resolve('tsx'), entrypoint, 'reindex', '--incremental', '--json'],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            CODEBASE_ROOT: root,
+            CODEBASE_CONTEXT_CONFIG_PATH: config,
+            HOME: home,
+            USERPROFILE: home
+          },
+          encoding: 'utf8',
+          timeout: 20000
+        }
+      );
+      expect(JSON.parse(output)).toMatchObject({ status: 'ready' });
+      expect((await readIndexMeta(root)).buildId).not.toBe(angularBuild);
+    }
+
+    const restarted = await server(projectConfig);
+    await status(restarted.client, 'ready');
+    const updated = await readIndexMeta(root);
+    expect(updated.buildId).not.toBe(angularBuild);
+    expect(updated.indexingInputs?.preferredAnalyzer).toBe('generic');
+    const indexPath = await resolveIndexArtifact(root, 'index.json');
+    const { chunks } = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
+      chunks: { framework: string }[];
+    };
+    expect(new Set(chunks.map((chunk) => chunk.framework))).toEqual(new Set(['generic']));
+    expect((await search(restarted.client, 'angular')).results).toEqual([]);
+    expect((await search(restarted.client)).results).toEqual([
+      expect.objectContaining({
+        file: expect.stringMatching(/(?:^|[/\\])app\.component\.ts:/)
+      })
+    ]);
+  },
+  30000
+);
+
+it.each([
+  {
+    kind: 'directory',
+    replace: async (source: string) => {
+      await fs.unlink(source);
+      await fs.mkdir(source);
+      await fs.writeFile(path.join(source, 'README.md'), 'Archived route');
+    }
+  },
+  ...(process.platform === 'win32'
+    ? []
+    : [
+        {
+          kind: 'symlink',
+          replace: async (source: string) => {
+            await fs.writeFile(path.join(root, '.gitignore'), '/archived/\n');
+            await fs.mkdir(path.join(root, 'archived'));
+            await fs.rename(source, path.join(root, 'archived', 'routes.py'));
+            await fs.symlink('archived/routes.py', source);
+          }
+        },
+        {
+          kind: 'FIFO',
+          replace: async (source: string) => {
+            await fs.unlink(source);
+            execFileSync('mkfifo', [source]);
+          }
+        }
+      ])
+])(
+  'removes FastAPI pattern examples when routes.py becomes a $kind',
+  async ({ replace }) => {
+    await fixture('routes.py', 'from fastapi import Depends\n\ndb = Depends(get_db)\n');
+    const first = await server();
+    const patterns = (client: Client) =>
+      client.callTool({ name: 'get_team_patterns', arguments: { category: 'di' } });
+    await status(first.client, 'ready');
+    expect(JSON.stringify(await patterns(first.client))).toContain('db = Depends(get_db)');
+    const oldBuild = (await readIndexMeta(root)).buildId;
+    await first.client.close();
+
+    await replace(path.join(root, 'routes.py'));
+    const restarted = await server();
+    expect(JSON.stringify(await patterns(restarted.client))).not.toContain('db = Depends(get_db)');
+    await status(restarted.client, 'ready');
+    expect((await readIndexMeta(root)).buildId).not.toBe(oldBuild);
+    expect(JSON.stringify(await patterns(restarted.client))).not.toContain('routes.py');
   },
   30000
 );

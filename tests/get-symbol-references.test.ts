@@ -110,7 +110,7 @@ describe('get_symbol_references MCP tool', () => {
     expect(TOOLS.some((tool) => tool.name === 'get_symbol_references')).toBe(true);
   });
 
-  it('marks a manifest-listed source integrity failure as an MCP error', async () => {
+  it('marks a manifest-listed source integrity failure after startup as an MCP error', async () => {
     if (!tempRoot) throw new Error('tempRoot not initialized');
 
     const { server } = await import('../src/index.js');
@@ -121,12 +121,20 @@ describe('get_symbol_references MCP tool', () => {
       'export const alpha = 1;\nconsole.log(alpha);\n'
     );
     await new CodebaseIndexer({ rootPath: tempRoot }).index();
+    const callTool = getToolCallHandler(server);
+    const ready = await callTool({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'get_indexing_status', arguments: {} }
+    });
+    expect(JSON.parse(ready.content[0].text)).toMatchObject({ status: 'ready' });
     await fs.unlink(sourcePath);
     await fs.mkdir(sourcePath);
 
-    const response = await getToolCallHandler(server)({
+    const response = await callTool({
       jsonrpc: '2.0',
-      id: 1,
+      id: 2,
       method: 'tools/call',
       params: { name: 'get_symbol_references', arguments: { symbol: 'alpha' } }
     });

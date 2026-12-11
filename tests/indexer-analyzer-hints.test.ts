@@ -16,6 +16,7 @@ import {
 type IndexChunk = {
   filePath: string;
   componentType?: string;
+  framework?: string;
 };
 
 async function readIndexedChunks(rootPath: string): Promise<IndexChunk[]> {
@@ -102,6 +103,33 @@ describe('Indexer analyzer hints', () => {
 
     expect(stats.incremental).toBeDefined();
     expect(stats.incremental?.changed).toBe(1);
+  });
+
+  it('reclassifies an already indexed extension when it becomes an analyzer hint', async () => {
+    tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-analyzer-hints-'));
+    await fs.writeFile(path.join(tempDir, 'route.ts'), 'export function route() { return 1; }');
+
+    const options = { rootPath: tempDir, config: { skipEmbedding: true } };
+    const before = await new CodebaseIndexer({
+      ...options,
+      projectOptions: { preferredAnalyzer: 'angular' }
+    }).index();
+    expect(await readIndexedChunks(tempDir)).toMatchObject([{ framework: 'generic' }]);
+
+    const changed = await new CodebaseIndexer({
+      ...options,
+      incrementalOnly: true,
+      projectOptions: { preferredAnalyzer: 'angular', extraFileExtensions: ['TS'] }
+    }).index();
+    expect(changed.buildId).not.toBe(before.buildId);
+    expect(await readIndexedChunks(tempDir)).toMatchObject([{ framework: 'angular' }]);
+
+    const unchanged = await new CodebaseIndexer({
+      ...options,
+      incrementalOnly: true,
+      projectOptions: { preferredAnalyzer: 'angular', extraFileExtensions: [' .ts ', 'ts'] }
+    }).index();
+    expect(unchanged.buildId).toBe(changed.buildId);
   });
 
   it('warns once and falls back to default analyzer selection when the preferred analyzer is missing', async () => {

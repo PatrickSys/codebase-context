@@ -188,6 +188,8 @@ interface PersistedIndexingStats {
   generatedAt: string;
 }
 
+type CurrentIndexingInputs = Required<NonNullable<IndexMeta['indexingInputs']>>;
+
 const MAX_INDEX_FILES = 10000;
 const MAX_PREVIEW_SKIP_SAMPLES = 20;
 
@@ -277,8 +279,15 @@ export class CodebaseIndexer {
     this.config = this.mergeConfig(options.config);
     this.explicitSkipEmbedding = options.config?.skipEmbedding;
     this.projectOptions = {
-      preferredAnalyzer: options.projectOptions?.preferredAnalyzer,
-      extraFileExtensions: options.projectOptions?.extraFileExtensions
+      preferredAnalyzer: options.projectOptions?.preferredAnalyzer?.trim() || undefined,
+      extraFileExtensions: Array.from(
+        new Set(
+          (options.projectOptions?.extraFileExtensions ?? [])
+            .map((extension) => extension.trim().toLowerCase())
+            .filter((extension) => extension.length > 0)
+            .map((extension) => (extension.startsWith('.') ? extension : `.${extension}`))
+        )
+      )
     };
     this.supportedCodeExtensions = new Set(
       getSupportedExtensions(this.projectOptions.extraFileExtensions).map((extension) =>
@@ -372,26 +381,26 @@ export class CodebaseIndexer {
     };
   }
 
-  private getProjectOptions(): AnalyzerSelectionOptions {
-    const preferredAnalyzer = this.projectOptions.preferredAnalyzer?.trim();
-    if (!preferredAnalyzer) {
+  private async resolveProjectOptions(
+    warnOnMissingAnalyzer = false
+  ): Promise<AnalyzerSelectionOptions> {
+    // The standalone indexer can run without server-side analyzer registration.
+    if (analyzerRegistry.getAll().length === 0) {
+      const { GenericAnalyzer } = await import('../analyzers/generic/index.js');
+      analyzerRegistry.register(new GenericAnalyzer());
+    }
+
+    const { preferredAnalyzer } = this.projectOptions;
+    if (!preferredAnalyzer || analyzerRegistry.get(preferredAnalyzer)) {
       return this.projectOptions;
     }
 
-    if (!analyzerRegistry.get(preferredAnalyzer)) {
+    if (warnOnMissingAnalyzer) {
       console.warn(
         `[indexer] Preferred analyzer "${preferredAnalyzer}" is not registered. Falling back to default analyzer selection.`
       );
-      return {
-        ...this.projectOptions,
-        preferredAnalyzer: undefined
-      };
     }
-
-    return {
-      ...this.projectOptions,
-      preferredAnalyzer
-    };
+    return { ...this.projectOptions, preferredAnalyzer: undefined };
   }
 
   private getIncludePatterns(): string[] {
@@ -402,11 +411,7 @@ export class CodebaseIndexer {
       return includePatterns;
     }
 
-    const extraPatterns = extraFileExtensions
-      .map((extension) => extension.trim().toLowerCase())
-      .filter((extension) => extension.length > 0)
-      .map((extension) => (extension.startsWith('.') ? extension : `.${extension}`))
-      .map((extension) => `**/*${extension}`);
+    const extraPatterns = extraFileExtensions.map((extension) => `**/*${extension}`);
 
     return Array.from(new Set([...includePatterns, ...extraPatterns]));
   }
@@ -447,15 +452,23 @@ export class CodebaseIndexer {
     return this.config.parsing.maxFileSize || DEFAULT_MAX_FILE_SIZE;
   }
 
-  private get indexingInputs() {
+  private getIndexingInputs(options: AnalyzerSelectionOptions): CurrentIndexingInputs {
     return {
       maxChunks: this.config.parsing.maxChunks ?? DEFAULT_MAX_CHUNKS,
       maxFileSize: this.maxFileSize,
-      patternSnippetVersion: PATTERN_SNIPPET_VERSION
+      patternSnippetVersion: PATTERN_SNIPPET_VERSION,
+      preferredAnalyzer: options.preferredAnalyzer ?? null,
+      extraFileExtensions: options.extraFileExtensions ?? [],
+      // Pattern order can change which files and chunks are kept under the indexing limits.
+      includePatterns: this.getIncludePatterns()
     };
   }
 
-  private getSettingsMismatch(meta: IndexMeta, skipEmbedding: boolean): string | undefined {
+  private getSettingsMismatch(
+    meta: IndexMeta,
+    skipEmbedding: boolean,
+    current: CurrentIndexingInputs
+  ): string | undefined {
     const currentProvider = this.config.embedding?.provider ?? 'transformers';
     const currentModel = this.config.embedding?.model ?? DEFAULT_MODEL;
     if (checkEmbeddingMismatch(meta, currentProvider, currentModel, !skipEmbedding)) {
@@ -469,14 +482,20 @@ export class CodebaseIndexer {
     }
 
     const stored = meta.indexingInputs;
-    const current = this.indexingInputs;
+    if (!stored) return 'Stored indexing inputs missing';
     if (
-      stored &&
-      (stored.maxChunks !== current.maxChunks ||
-        stored.maxFileSize !== current.maxFileSize ||
-        stored.patternSnippetVersion !== current.patternSnippetVersion)
+      stored.maxChunks !== current.maxChunks ||
+      stored.maxFileSize !== current.maxFileSize ||
+      stored.patternSnippetVersion !== current.patternSnippetVersion
     ) {
       return 'Parsing limits or pattern snippet format changed';
+    }
+    if (
+      stored.preferredAnalyzer !== current.preferredAnalyzer ||
+      JSON.stringify(stored.extraFileExtensions) !== JSON.stringify(current.extraFileExtensions) ||
+      JSON.stringify(stored.includePatterns) !== JSON.stringify(current.includePatterns)
+    ) {
+      return 'Analyzer hints or source include patterns changed';
     }
   }
 
@@ -484,7 +503,8 @@ export class CodebaseIndexer {
   async hasStoredInputChanges(meta: IndexMeta): Promise<boolean> {
     const storedSkipEmbedding = meta.artifacts.vectorDb.embeddingEnabled === false;
     const skipEmbedding = this.explicitSkipEmbedding ?? storedSkipEmbedding;
-    if (this.getSettingsMismatch(meta, skipEmbedding)) return true;
+    const indexingInputs = this.getIndexingInputs(await this.resolveProjectOptions());
+    if (this.getSettingsMismatch(meta, skipEmbedding, indexingInputs)) return true;
 
     const manifest = await readReferenceManifest(this.rootPath, meta).catch(() => null);
     if (!manifest) return false;
@@ -499,10 +519,11 @@ export class CodebaseIndexer {
     const selectedPaths = new Set(selected);
     for (const relativePath of diff.deleted) {
       const sourcePath = path.join(this.rootPath, relativePath);
-      // Hashing can skip an unreadable file. Non-file replacements are source integrity errors.
-      if (selectedPaths.has(sourcePath)) continue;
       try {
-        if ((await fs.lstat(sourcePath)).isFile()) return true; // Newly excluded from the scan.
+        const stats = await fs.lstat(sourcePath);
+        // A selected regular file may have failed hashing. Exclusions and non-file replacements
+        // both remove the path from the indexed inputs.
+        if (!stats.isFile() || !selectedPaths.has(sourcePath)) return true;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code === 'ENOENT' || code === 'ENOTDIR') return true;
@@ -563,7 +584,8 @@ export class CodebaseIndexer {
         this.rootPath,
         this.explicitSkipEmbedding
       );
-      const indexingInputs = this.indexingInputs;
+      const resolvedProjectOptions = await this.resolveProjectOptions(true);
+      const indexingInputs = this.getIndexingInputs(resolvedProjectOptions);
       const { maxChunks } = indexingInputs;
 
       // Phase 1: Scanning
@@ -599,11 +621,13 @@ export class CodebaseIndexer {
         : contextDir;
       let incremental = this.incrementalOnly;
       if (baselineMeta) {
-        const mismatch = this.getSettingsMismatch(baselineMeta, this.config.skipEmbedding);
-        if (mismatch || !baselineMeta.indexingInputs) {
-          console.error(
-            `${mismatch ?? 'Stored parsing limits or pattern snippet format missing'}; forcing full rebuild`
-          );
+        const mismatch = this.getSettingsMismatch(
+          baselineMeta,
+          this.config.skipEmbedding,
+          indexingInputs
+        );
+        if (mismatch) {
+          console.error(`${mismatch}; forcing full rebuild`);
           incremental = false;
         }
       }
@@ -716,12 +740,6 @@ export class CodebaseIndexer {
         assertEmbeddingRuntimeAvailable(this.config.embedding);
         assertStorageRuntimeAvailable();
       }
-      // The standalone indexer can run without server-side analyzer registration.
-      if (analyzerRegistry.getAll().length === 0) {
-        const { GenericAnalyzer } = await import('../analyzers/generic/index.js');
-        analyzerRegistry.register(new GenericAnalyzer());
-      }
-      const resolvedProjectOptions = this.getProjectOptions();
       const buildId = randomUUID();
       const generatedAt = new Date().toISOString();
       const toolVersion = await getToolVersion();

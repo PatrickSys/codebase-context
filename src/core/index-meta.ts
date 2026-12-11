@@ -86,7 +86,11 @@ export const IndexMetaSchema = z.object({
     .object({
       maxChunks: z.number(),
       maxFileSize: z.number(),
-      patternSnippetVersion: z.number().int().positive()
+      patternSnippetVersion: z.number().int().positive(),
+      // Older generations decode so the indexer can migrate them before use.
+      preferredAnalyzer: z.string().nullable().optional(),
+      extraFileExtensions: z.array(z.string()).optional(),
+      includePatterns: z.array(z.string()).optional()
     })
     .optional(),
   artifacts: z

@@ -203,6 +203,39 @@ describe('detectPythonConventions', () => {
 
   it.each(
     withPythonLineEndings([
+      ['a module annotation', `${FASTAPI_IMPORT}\nDepends: Callable\n${ROUTE_DEFAULT}`, true],
+      [
+        'a class annotation',
+        `${FASTAPI_IMPORT}\nclass Routes:\n    Depends: Callable\n    ${DI_CALL}`,
+        true
+      ],
+      [
+        'an unassigned function local',
+        `${FASTAPI_IMPORT}\ndef helper():\n    Depends: Callable\n    return Depends(get_db)`,
+        false
+      ],
+      [
+        'a module annotation with a value',
+        `${FASTAPI_IMPORT}\nDepends: Callable = wrapper\n${ROUTE_DEFAULT}`,
+        false
+      ],
+      [
+        'a class annotation with a value',
+        `${FASTAPI_IMPORT}\nclass Routes:\n    Depends: Callable = wrapper\n    ${DI_CALL}`,
+        false
+      ]
+    ])
+  )(
+    'keeps the existing binding after an annotation without a value for $label ($ending)',
+    async ({ code, expected }) => {
+      expect(
+        (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+      ).toBe(expected);
+    }
+  );
+
+  it.each(
+    withPythonLineEndings([
       [
         'local import',
         `${FASTAPI_IMPORT}\n\ndef helper():\n    ${LOCAL_IMPORT}\n    return Depends(get_db)`,

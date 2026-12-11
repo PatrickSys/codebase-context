@@ -403,7 +403,13 @@ function usesFastApiDependencyInjection(root: Node): boolean {
             visit(child, scope, branches);
           }
         }
-        if (target) visitTarget(target);
+        if (
+          node.type === 'assignment' &&
+          target?.type === 'identifier' &&
+          !node.childForFieldName('right')
+        ) {
+          if (scope.kind === 'function') scope.locals.add(target.text);
+        } else if (target) visitTarget(target);
         if (body) visit(body, scope, branches);
         if (alternative) visit(alternative, scope, branches);
         return;

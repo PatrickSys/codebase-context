@@ -494,7 +494,6 @@ const PYTHON_CALL_CANDIDATE = /(?:(\.)\s*)?\b(\w+)(?:\s*\.\s*(\w+))*\s*(\()?/g;
 
 interface FastApiTextBinding {
   kind: FastApiBinding;
-  order: number;
   branches: Branches;
 }
 
@@ -505,8 +504,8 @@ interface FastApiImportScope {
   kind: 'module' | 'class' | 'function';
   parent: FastApiImportScope | null;
   locals: Set<string>;
-  imports: FastApiTextBindings;
-  standaloneImports: FastApiTextBindings;
+  priorImports: FastApiTextBindings;
+  finalImports: FastApiTextBindings;
 }
 
 function createTextScope(
@@ -515,7 +514,7 @@ function createTextScope(
   parent: FastApiImportScope | null,
   locals = new Set<string>()
 ): FastApiImportScope {
-  return { indent, kind, parent, locals, imports: new Map(), standaloneImports: new Map() };
+  return { indent, kind, parent, locals, priorImports: new Map(), finalImports: new Map() };
 }
 
 function parseTextImports(statement: string): Map<string, FastApiBinding> | undefined {
@@ -685,13 +684,10 @@ function resolveTextImport(
 ): FastApiBinding | undefined {
   let deferred = false;
   for (let current: FastApiImportScope | null = scope; current; current = current.parent) {
-    const prior = latestTextBinding(current.imports.get(name), branches);
-    if (deferred) {
-      // Function bodies can see later standalone imports through their enclosing scope.
-      const standalone = latestTextBinding(current.standaloneImports.get(name), branches);
-      if (standalone && (!prior || standalone.order > prior.order)) return standalone.kind;
-    }
-    if (prior) return prior.kind;
+    // Free names in a function body use the enclosing scope's final bindings.
+    const imports = deferred ? current.finalImports : current.priorImports;
+    const binding = latestTextBinding(imports.get(name), branches);
+    if (binding) return binding.kind;
     if (current.kind === 'function') {
       if (current.locals.has(name)) return undefined;
       deferred = true;
@@ -744,12 +740,7 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
       | { imports: Map<string, FastApiBinding> }
     )
   > = [];
-  const recordStatement = (
-    code: string,
-    scope: FastApiImportScope,
-    branches: Branches,
-    inline = false
-  ): void => {
+  const recordStatement = (code: string, scope: FastApiImportScope, branches: Branches): void => {
     if (!code) return;
     const imports = parseTextImports(code);
     if (!imports) {
@@ -758,9 +749,7 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
     }
     for (const [name, kind] of imports) {
       scope.locals.add(name);
-      if (!inline) {
-        addTextBinding(scope.standaloneImports, name, { kind, order: statements.length, branches });
-      }
+      addTextBinding(scope.finalImports, name, { kind, branches });
     }
     statements.push({ scope, branches, imports });
   };
@@ -810,16 +799,16 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
     statements.push({ scope, branches: headerBranches, code: tail.slice(0, colon) });
     if (header) scopes.push(bodyScope);
     for (const bodyStatement of pythonSimpleStatements(tail.slice(colon + 1))) {
-      recordStatement(bodyStatement, bodyScope, bodyBranches, true);
+      recordStatement(bodyStatement, bodyScope, bodyBranches);
     }
   }
 
-  // Replay imports in source order so an inline import cannot affect earlier expressions.
-  return statements.some((statement, order) => {
+  // Replay imports in source order for expressions evaluated immediately in their scope.
+  return statements.some((statement) => {
     const { scope, branches } = statement;
     if ('code' in statement) return hasFastApiTextCallInExpression(statement.code, scope, branches);
     for (const [name, kind] of statement.imports) {
-      addTextBinding(scope.imports, name, { kind, order, branches });
+      addTextBinding(scope.priorImports, name, { kind, branches });
     }
     return false;
   });

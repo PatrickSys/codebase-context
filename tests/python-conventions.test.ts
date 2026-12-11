@@ -499,6 +499,31 @@ describe('detectPythonConventions', () => {
         'deferred function call with a later module import',
         `def helper(): return Depends(get_db)\n${FASTAPI_IMPORT}`,
         true
+      ],
+      [
+        'deferred function call with a later inline if import',
+        `def route():\n    return Depends(get_db)\nif use_fastapi: ${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'deferred lambda call with a later inline if import',
+        `fn = lambda: Depends(get_db)\nif use_fastapi: ${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'deferred function call with a later inline try import',
+        `def route():\n    return Depends(get_db)\ntry: ${FASTAPI_IMPORT}\nexcept ImportError: pass`,
+        true
+      ],
+      [
+        'deferred nested function call with a later enclosing inline import',
+        `def outer():\n    def inner():\n        return Depends(get_db)\n    if use_fastapi: ${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'deferred function call with a later inline shadowing import',
+        `${FASTAPI_IMPORT}\ndef route():\n    return Depends(get_db)\nif use_fastapi: ${LOCAL_IMPORT}`,
+        false
       ]
     ])
   )(

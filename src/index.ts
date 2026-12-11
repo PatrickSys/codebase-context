@@ -1,5 +1,9 @@
 #!/usr/bin/env node
-import { withAvailableIndexSnapshot, resolveIndexArtifact } from './core/index-generation.js';
+import {
+  currentIndexSnapshot,
+  resolveIndexArtifact,
+  withAvailableIndexSnapshot
+} from './core/index-generation.js';
 
 /**
  * MCP Server for Codebase Context
@@ -13,7 +17,11 @@ import { fileURLToPath } from 'url';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { ProjectConfig } from './server/config.js';
 import type { Resource } from '@modelcontextprotocol/sdk/types.js';
-import { CodebaseIndexer, formatIndexingCompleteLine } from './core/indexer.js';
+import {
+  CodebaseIndexer,
+  formatIndexingCompleteLine,
+  type IndexerOptions
+} from './core/indexer.js';
 
 import { analyzerRegistry } from './core/analyzer-registry.js';
 import { AngularAnalyzer } from './analyzers/angular/index.js';
@@ -43,7 +51,7 @@ import {
   generateCodebaseIntelligence,
   generateFullCodebaseIntelligence
 } from './resources/codebase-intelligence.js';
-import { EXCLUDED_GLOB_PATTERNS } from './constants/codebase-context.js';
+import { EXCLUDED_GLOB_PATTERNS, KEYWORD_INDEX_FILENAME } from './constants/codebase-context.js';
 import {
   discoverProjectsWithinRoot,
   findNearestProjectBoundary,
@@ -1347,6 +1355,29 @@ async function extractGitMemories(rootPath: string, memoryPath: string): Promise
   return added;
 }
 
+function createProjectIndexer(
+  project: ProjectState,
+  options: Pick<IndexerOptions, 'incrementalOnly' | 'onProgress'> = {}
+): CodebaseIndexer {
+  const { runtimeOverrides } = project;
+  const skipEmbedding = runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding;
+  return new CodebaseIndexer({
+    rootPath: project.rootPath,
+    config: {
+      ...(runtimeOverrides.extraExcludePatterns?.length
+        ? { exclude: [...EXCLUDED_GLOB_PATTERNS, ...runtimeOverrides.extraExcludePatterns] }
+        : {}),
+      ...(runtimeOverrides.parsing ? { parsing: runtimeOverrides.parsing } : {}),
+      ...(skipEmbedding !== undefined ? { skipEmbedding } : {})
+    },
+    projectOptions: {
+      preferredAnalyzer: runtimeOverrides.preferredAnalyzer,
+      extraFileExtensions: runtimeOverrides.extraSourceExtensions
+    },
+    ...options
+  });
+}
+
 async function performIndexingOnce(
   project: ProjectState,
   incrementalOnly?: boolean
@@ -1358,28 +1389,7 @@ async function performIndexingOnce(
 
   try {
     let lastLoggedProgress = { phase: '', percentage: -1 };
-    const indexer = new CodebaseIndexer({
-      rootPath: project.rootPath,
-      config: {
-        ...(project.runtimeOverrides.extraExcludePatterns?.length
-          ? {
-              exclude: [...EXCLUDED_GLOB_PATTERNS, ...project.runtimeOverrides.extraExcludePatterns]
-            }
-          : {}),
-        ...(project.runtimeOverrides.parsing ? { parsing: project.runtimeOverrides.parsing } : {}),
-        ...((project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding) !== undefined
-          ? { skipEmbedding: project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding }
-          : {})
-      },
-      ...(project.runtimeOverrides.preferredAnalyzer ||
-      project.runtimeOverrides.extraSourceExtensions?.length
-        ? {
-            projectOptions: {
-              preferredAnalyzer: project.runtimeOverrides.preferredAnalyzer,
-              extraFileExtensions: project.runtimeOverrides.extraSourceExtensions
-            }
-          }
-        : {}),
+    const indexer = createProjectIndexer(project, {
       incrementalOnly,
       onProgress: (progress) => {
         // Only log when phase or percentage actually changes (prevents duplicate logs)
@@ -1663,9 +1673,31 @@ async function ensureProjectInitialized(project: ProjectState): Promise<void> {
       // Non-fatal
     }
 
-    const hasStoredIndex = !(await shouldReindex(project.paths));
-    if (hasStoredIndex) project.startupReconciliationPending = true;
-    void performIndexing(project, hasStoredIndex);
+    if (await shouldReindex(project.paths)) {
+      void performIndexing(project);
+      return;
+    }
+
+    const hasInputChanges = await withAvailableIndexSnapshot(project.rootPath, async () => {
+      const meta = currentIndexSnapshot(project.rootPath)?.meta;
+      // Flat legacy indexes keep the existing tool-level validation and recovery path.
+      if (!meta || meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME) return false;
+      return createProjectIndexer(project).hasStoredInputChanges(meta);
+    }).catch((error: unknown) => {
+      if (process.env.CODEBASE_CONTEXT_DEBUG) {
+        console.error('[Index] Startup input comparison unavailable:', error);
+      }
+      return false;
+    });
+
+    if (hasInputChanges) {
+      project.startupReconciliationPending = true;
+      void performIndexing(project, true);
+      return;
+    }
+
+    project.indexState.status = 'ready';
+    project.indexState.lastIndexed = new Date();
   })().finally(() => {
     project.initPromise = undefined;
   });

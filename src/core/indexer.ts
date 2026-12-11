@@ -79,6 +79,7 @@ class SourceSnapshotChangedError extends Error {}
 import {
   computeFileHashes,
   hashFileContent,
+  readIndexingManifest,
   readReferenceManifest,
   writeManifest,
   diffManifest,
@@ -90,7 +91,8 @@ import {
   readIndexMetaFromFile,
   checkEmbeddingMismatch,
   resolveSkipEmbedding,
-  validateIndexArtifacts
+  validateIndexArtifacts,
+  type IndexMeta
 } from './index-meta.js';
 import {
   withIndexWriter,
@@ -445,6 +447,70 @@ export class CodebaseIndexer {
     return this.config.parsing.maxFileSize || DEFAULT_MAX_FILE_SIZE;
   }
 
+  private get indexingInputs() {
+    return {
+      maxChunks: this.config.parsing.maxChunks ?? DEFAULT_MAX_CHUNKS,
+      maxFileSize: this.maxFileSize,
+      patternSnippetVersion: PATTERN_SNIPPET_VERSION
+    };
+  }
+
+  private getSettingsMismatch(meta: IndexMeta, skipEmbedding: boolean): string | undefined {
+    const currentProvider = this.config.embedding?.provider ?? 'transformers';
+    const currentModel = this.config.embedding?.model ?? DEFAULT_MODEL;
+    if (checkEmbeddingMismatch(meta, currentProvider, currentModel, !skipEmbedding)) {
+      const vector = meta.artifacts.vectorDb;
+      const stored =
+        vector.embeddingEnabled === false
+          ? 'disabled'
+          : `${vector.embeddingProvider ?? 'unknown'}:${vector.embeddingModel ?? 'unknown'}`;
+      const current = skipEmbedding ? 'disabled' : `${currentProvider}:${currentModel}`;
+      return `Embedding configuration changed (stored: ${stored}, current: ${current})`;
+    }
+
+    const stored = meta.indexingInputs;
+    const current = this.indexingInputs;
+    if (
+      stored &&
+      (stored.maxChunks !== current.maxChunks ||
+        stored.maxFileSize !== current.maxFileSize ||
+        stored.patternSnippetVersion !== current.patternSnippetVersion)
+    ) {
+      return 'Parsing limits or pattern snippet format changed';
+    }
+  }
+
+  /** Compare startup inputs against a pinned publication without acquiring the writer lease. */
+  async hasStoredInputChanges(meta: IndexMeta): Promise<boolean> {
+    const storedSkipEmbedding = meta.artifacts.vectorDb.embeddingEnabled === false;
+    const skipEmbedding = this.explicitSkipEmbedding ?? storedSkipEmbedding;
+    if (this.getSettingsMismatch(meta, skipEmbedding)) return true;
+
+    const manifest = await readReferenceManifest(this.rootPath, meta).catch(() => null);
+    if (!manifest) return false;
+
+    const scan = await this.scanFiles(false);
+    const { selected } = selectFilesForIndex(scan.files);
+    const hashes = await computeFileHashes(selected, this.rootPath);
+    const diff = diffManifest(manifest, hashes);
+    if (diff.added.length || diff.changed.length) return true;
+    if (!diff.deleted.length) return false;
+
+    const selectedPaths = new Set(selected);
+    for (const relativePath of diff.deleted) {
+      const sourcePath = path.join(this.rootPath, relativePath);
+      // Hashing can skip an unreadable file. Non-file replacements are source integrity errors.
+      if (selectedPaths.has(sourcePath)) continue;
+      try {
+        if ((await fs.lstat(sourcePath)).isFile()) return true; // Newly excluded from the scan.
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return true;
+      }
+    }
+    return false;
+  }
+
   async index(): Promise<IndexingStats> {
     return withIndexWriter(this.rootPath, () => this.indexLocked());
   }
@@ -497,12 +563,8 @@ export class CodebaseIndexer {
         this.rootPath,
         this.explicitSkipEmbedding
       );
-      const maxChunks = this.config.parsing.maxChunks ?? DEFAULT_MAX_CHUNKS;
-      const indexingInputs = {
-        maxChunks,
-        maxFileSize: this.maxFileSize,
-        patternSnippetVersion: PATTERN_SNIPPET_VERSION
-      };
+      const indexingInputs = this.indexingInputs;
+      const { maxChunks } = indexingInputs;
 
       // Phase 1: Scanning
       this.updateProgress('scanning', 0);
@@ -537,28 +599,11 @@ export class CodebaseIndexer {
         : contextDir;
       let incremental = this.incrementalOnly;
       if (baselineMeta) {
-        const stored = baselineMeta.indexingInputs;
-        const currentProvider = this.config.embedding?.provider ?? 'transformers';
-        const currentModel = this.config.embedding?.model ?? DEFAULT_MODEL;
-        if (
-          checkEmbeddingMismatch(
-            baselineMeta,
-            currentProvider,
-            currentModel,
-            !this.config.skipEmbedding
-          )
-        ) {
-          const vector = baselineMeta.artifacts.vectorDb;
+        const mismatch = this.getSettingsMismatch(baselineMeta, this.config.skipEmbedding);
+        if (mismatch || !baselineMeta.indexingInputs) {
           console.error(
-            `Embedding configuration changed (stored: ${vector.embeddingEnabled === false ? 'disabled' : `${vector.embeddingProvider ?? 'unknown'}:${vector.embeddingModel ?? 'unknown'}`}, current: ${this.config.skipEmbedding ? 'disabled' : `${currentProvider}:${currentModel}`}); forcing full rebuild`
+            `${mismatch ?? 'Stored parsing limits or pattern snippet format missing'}; forcing full rebuild`
           );
-          incremental = false;
-        } else if (
-          stored?.maxChunks !== indexingInputs.maxChunks ||
-          stored.maxFileSize !== indexingInputs.maxFileSize ||
-          stored.patternSnippetVersion !== indexingInputs.patternSnippetVersion
-        ) {
-          console.error('Parsing limits or pattern snippet format changed; forcing full rebuild');
           incremental = false;
         }
       }
@@ -571,7 +616,7 @@ export class CodebaseIndexer {
         currentHashes = await computeFileHashes(files, this.rootPath);
 
         const previousManifest = baselineMeta
-          ? await readReferenceManifest(this.rootPath, baselineMeta).catch(() => null)
+          ? await readIndexingManifest(this.rootPath, baselineMeta).catch(() => null)
           : null;
         diff = diffManifest(previousManifest, currentHashes);
 
@@ -658,6 +703,12 @@ export class CodebaseIndexer {
           stats.totalFiles = files.length;
 
           return stats;
+        }
+
+        // Headerless hashes can prove a no-op, but cannot tie reused chunks to this build.
+        if (diff && !previousManifest?.header) {
+          console.error('Previous index manifest has no build identity; forcing full rebuild');
+          diff = null;
         }
       }
 

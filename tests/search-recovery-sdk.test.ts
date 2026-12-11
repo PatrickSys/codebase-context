@@ -355,6 +355,42 @@ it('reuses an unchanged index at startup and abstains when a source changes afte
   expect(result.project.indexStatus).toBe('ready');
   expect(await fs.readFile(pointer)).toEqual(before);
 }, 30000);
+
+it.each(['stored settings', 'older metadata without settings'])(
+  'serves the first search of an unchanged generation during a held writer (%s)',
+  async (metadata) => {
+    await fixture();
+    const pointer = path.join(root, '.codebase-context', 'index-meta.json');
+    if (metadata === 'older metadata without settings') {
+      const directory = path.dirname(await resolveIndexArtifact(root, 'index.json'));
+      for (const metaPath of [pointer, path.join(directory, 'index-meta.json')]) {
+        const meta = JSON.parse(await fs.readFile(metaPath, 'utf8')) as Record<string, unknown>;
+        delete meta.indexingInputs;
+        await fs.writeFile(metaPath, JSON.stringify(meta));
+      }
+    }
+    const before = await fs.readFile(pointer);
+    const writer = await holdWriter();
+
+    const restarted = await server();
+    const result = decode(
+      await restarted.client.callTool({ name: 'search_codebase', arguments: { query: 'route' } })
+    );
+
+    expect(result).toMatchObject({
+      status: 'success',
+      index: { status: 'ready', confidence: 'high', action: 'served' },
+      project: { indexStatus: 'ready' },
+      results: [expect.objectContaining({ file: expect.stringMatching(/(?:^|[/\\])route\.ts:/) })]
+    });
+    expect(writer.exitCode).toBeNull();
+    expect(writer.signalCode).toBeNull();
+    expect(await fs.readFile(pointer)).toEqual(before);
+    expect(restarted.stderr()).not.toContain('Indexing (incremental):');
+  },
+  30000
+);
+
 it.each(['throw', 'reject'] as const)(
   'reports an immediately %s launch without claiming indexing or ready',
   async (kind) => {

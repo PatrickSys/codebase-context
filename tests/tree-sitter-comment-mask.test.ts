@@ -71,6 +71,11 @@ describe('YAML comment masking', () => {
     expect(masked).toContain("'# WIDGET_RETRY_LIMIT'");
   });
 
+  it('masks the comment after a folded-header lookalike in a CRLF plain scalar', async () => {
+    const source = 'note: first\r\n  >+\r\n  # WIDGET_RETRY_LIMIT\r\nnext: 1\r\n';
+    expect(await maskComments(source, 'yaml')).toBe(blanked(source, RETRY_COMMENT));
+  });
+
   it.each([
     'items: [config#keep, "value # WIDGET_RETRY_LIMIT"]\n',
     'items: [config#keep, "value\n  # WIDGET_RETRY_LIMIT"]\n',

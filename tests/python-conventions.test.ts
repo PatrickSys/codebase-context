@@ -227,6 +227,29 @@ describe('detectPythonConventions', () => {
     expect(elapsed).toBeLessThan(2000);
   }, 60_000);
 
+  it('falls back to source order when a call chain is too deep to replay', async () => {
+    const length = 5_000;
+    const chain = Array.from({ length }, (_, index) => {
+      const callee = index === length - 1 ? 'get_engine' : `f${index + 1}`;
+      return `def f${index}():\n    ${callee}()`;
+    }).join('\n');
+    const engineWrite = '_engine = None\ndef get_engine():\n    global _engine\n    _engine = 1';
+    const dependsWrite = `def get_engine():\n    global Depends\n    ${LOCAL_IMPORT}`;
+
+    const beforeDefault = [FASTAPI_IMPORT, engineWrite, chain, 'f0()', ROUTE_DEFAULT].join('\n');
+    expect(
+      (await detectPythonConventions(beforeDefault)).some(
+        ({ name }) => name === 'FastAPI Depends()'
+      )
+    ).toBe(true);
+
+    const afterDefault = [FASTAPI_IMPORT, dependsWrite, chain, ROUTE_DEFAULT, 'f0()'].join('\n');
+    // The source-order fallback sees the local import before the route default.
+    expect(
+      (await detectPythonConventions(afterDefault)).some(({ name }) => name === 'FastAPI Depends()')
+    ).toBe(false);
+  }, 60_000);
+
   it.each(
     withPythonLineEndings([
       ['a module annotation', `${FASTAPI_IMPORT}\nDepends: Callable\n${ROUTE_DEFAULT}`, true],

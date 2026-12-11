@@ -33,6 +33,8 @@ const FASTAPI_DI_MODULES = new Set(['params', 'security', 'param_functions', 'de
 const FASTAPI_DI_PRIMITIVES = new Set(['Depends', 'Security']);
 // Repeated calls can multiply replay work even in small files.
 const MAX_REPLAY_EVENTS = 50_000;
+// Each nested replay uses the JS stack, and real call chains are far shallower.
+const MAX_REPLAY_DEPTH = 500;
 type FastApiBinding = 'callable' | 'module' | 'other';
 type Branches = ReadonlyMap<number, number>;
 
@@ -239,6 +241,7 @@ function buildTimeline(
     activation?: Pick<FastApiSite, 'order' | 'branches'>
   ): boolean {
     if (active.has(execution)) return true;
+    if (active.size >= MAX_REPLAY_DEPTH) return false;
     active.set(execution, new Map());
     const callees = new Map<FastApiSite, FastApiScope>();
     for (const event of execution.events) {

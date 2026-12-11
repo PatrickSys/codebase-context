@@ -14,6 +14,23 @@ function isErrno(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
 }
 
+function isTransientLockError(error: unknown): boolean {
+  return isErrno(error, 'EPERM') || isErrno(error, 'EACCES') || isErrno(error, 'EBUSY');
+}
+
+async function unlinkLock(lockPath: string): Promise<void> {
+  for (let backoff = 10; ; backoff *= 2) {
+    try {
+      await fs.unlink(lockPath);
+      return;
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return;
+      if (!isTransientLockError(error) || backoff > 80) throw error;
+    }
+    await delay(backoff);
+  }
+}
+
 function ownerHasExited(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -24,13 +41,14 @@ function ownerHasExited(pid: number): boolean {
   }
 }
 
-// Missing locks can be retried immediately. Unrecognized locks stay in place.
+// Missing locks can be retried immediately. Unreadable or unrecognized locks stay in place.
 async function readLockOwner(lockPath: string): Promise<LockOwner | null | undefined> {
   let contents: string;
   try {
     contents = await fs.readFile(lockPath, 'utf8');
   } catch (error) {
     if (isErrno(error, 'ENOENT')) return undefined;
+    if (isTransientLockError(error)) return null;
     throw error;
   }
 
@@ -73,34 +91,38 @@ export async function withMemoryWriteLock<T>(
         // A hard link publishes the complete owner record exclusively. A crash
         // cannot leave an empty lock between creating it and writing the PID.
         await fs.link(candidate, target);
-        if (performance.now() < deadline) return;
-        await fs.unlink(target);
-        break;
       } catch (error) {
-        if (!isErrno(error, 'EEXIST')) throw error;
-      }
+        const alreadyExists = isErrno(error, 'EEXIST');
+        if (!alreadyExists && !isTransientLockError(error)) throw error;
 
-      const previous = await readLockOwner(target);
-      if (previous === undefined) continue;
-      if (previous && ownerHasExited(previous.pid)) {
-        // Serialize removal of this specific owner. A delayed reaper must
-        // recheck the token once inside, since a writer may have replaced it.
-        // If a reaper dies, its own lock can be reclaimed the same way.
-        const reapLock = path.join(lockDir, `${previous.id}.reap`);
-        await acquire(reapLock);
-        try {
-          if ((await readLockOwner(target))?.id === previous.id) {
-            await fs.unlink(target);
-            await fs
-              .rm(path.join(lockDir, `${previous.id}.owner`), { force: true })
-              .catch(() => undefined);
+        const previous = await readLockOwner(target);
+        if (previous === undefined && alreadyExists) continue;
+        if (previous && ownerHasExited(previous.pid)) {
+          // Serialize removal of this specific owner. A delayed reaper must
+          // recheck the token once inside, since a writer may have replaced it.
+          // If a reaper dies, its own lock can be reclaimed the same way.
+          const reapLock = path.join(lockDir, `${previous.id}.reap`);
+          await acquire(reapLock);
+          try {
+            const current = await readLockOwner(target);
+            if (current?.id === previous.id) {
+              await unlinkLock(target);
+              await fs
+                .rm(path.join(lockDir, `${previous.id}.owner`), { force: true })
+                .catch(() => undefined);
+            }
+            if (current !== null) continue;
+          } finally {
+            await unlinkLock(reapLock);
           }
-        } finally {
-          await fs.unlink(reapLock);
         }
+        await delay(Math.min(LOCK_POLL_MS, Math.max(0, deadline - performance.now())));
         continue;
       }
-      await delay(Math.min(LOCK_POLL_MS, Math.max(0, deadline - performance.now())));
+
+      if (performance.now() < deadline) return;
+      await unlinkLock(target);
+      break;
     }
     throw new Error('Memory store is busy. Retry the operation.');
   }
@@ -119,7 +141,11 @@ export async function withMemoryWriteLock<T>(
     try {
       return await operation();
     } finally {
-      await fs.unlink(lockPath);
+      await unlinkLock(lockPath).catch(() => {
+        console.warn(
+          'Memory lock could not be released. It can be recovered after its owner exits.'
+        );
+      });
     }
   } finally {
     await fs.rm(candidate, { force: true }).catch(() => undefined);

@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { promises as fs } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { inspectIndexDiskState } from '../src/core/index-generation.js';
+import { appendMemoryFile } from '../src/memory/store.js';
 import { makePaths } from '../src/project-state.js';
 import { handle as getMemory } from '../src/tools/get-memory.js';
 import { handle as remember } from '../src/tools/remember.js';
@@ -14,6 +16,23 @@ import type { Memory } from '../src/types/index.js';
 
 const exec = promisify(execFile);
 const entrypoint = path.resolve(import.meta.dirname, '../src/index.ts');
+const sharingErrorCodes = ['EPERM', 'EACCES', 'EBUSY'];
+const testMemory: Memory = {
+  id: 'memory-lock-sharing-test',
+  type: 'decision',
+  category: 'architecture',
+  memory: 'Keep the memory write on disk',
+  reason: 'A synthetic review fixture',
+  date: '2026-01-01T00:00:00.000Z'
+};
+
+function sharingError(code: string): Error {
+  return Object.assign(new Error('simulated file sharing error'), { code });
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function runMemory(root: string, args: string[]) {
   return exec(
@@ -149,4 +168,75 @@ it('retains every successful remember call made concurrently for the same projec
   } finally {
     await rm(rootPath, { recursive: true, force: true });
   }
+});
+
+it('retries sharing errors when linking the memory lock', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const link = vi.spyOn(fs, 'link');
+    for (const code of sharingErrorCodes) link.mockRejectedValueOnce(sharingError(code));
+
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+      status: 'added'
+    });
+    expect(link).toHaveBeenCalledTimes(4);
+  });
+});
+
+it('retries sharing errors when reading and rechecking the memory lock owner', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const { stdout } = await exec(process.execPath, ['-p', 'process.pid']);
+    const lockPath = `${memoryPath}.lock`;
+    const ownerId = randomUUID();
+    const owner = JSON.stringify({ pid: Number(stdout), id: ownerId });
+    const reapLock = path.join(`${memoryPath}.locks`, `${ownerId}.reap`);
+    await writeFile(lockPath, owner);
+    const read = vi.spyOn(fs, 'readFile');
+    for (const code of sharingErrorCodes) read.mockRejectedValueOnce(sharingError(code));
+    read.mockResolvedValueOnce(owner).mockRejectedValueOnce(sharingError('EBUSY'));
+    const unlink = vi.spyOn(fs, 'unlink').mockRejectedValueOnce(sharingError('EACCES'));
+
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+      status: 'added'
+    });
+    for (let call = 1; call <= 5; call++) {
+      expect(read).toHaveBeenNthCalledWith(call, lockPath, 'utf8');
+    }
+    expect(unlink).toHaveBeenNthCalledWith(1, reapLock);
+    expect(unlink).toHaveBeenNthCalledWith(2, reapLock);
+    expect(await readdir(`${memoryPath}.locks`)).toEqual([]);
+    await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+it('retries sharing errors when releasing the memory lock', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const unlink = vi.spyOn(fs, 'unlink');
+    for (const code of sharingErrorCodes) unlink.mockRejectedValueOnce(sharingError(code));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+      status: 'added'
+    });
+    expect(unlink).toHaveBeenCalledTimes(4);
+    expect(warn).not.toHaveBeenCalled();
+    await expect(readFile(`${memoryPath}.lock`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+it('reports a persisted save and warns when lock release retries are exhausted', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const unlink = vi.spyOn(fs, 'unlink').mockRejectedValue(sharingError('EPERM'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toEqual({
+      status: 'added',
+      memory: testMemory
+    });
+    expect(unlink).toHaveBeenCalledTimes(5);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Memory lock'));
+    expect(JSON.parse(await readFile(memoryPath, 'utf8'))).toEqual([testMemory]);
+    expect(JSON.parse(await readFile(`${memoryPath}.lock`, 'utf8'))).toMatchObject({
+      pid: process.pid
+    });
+  });
 });

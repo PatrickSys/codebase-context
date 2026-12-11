@@ -870,7 +870,10 @@ function getYamlBlockScalar(source: string, index: number): YamlBlockScalar | un
 
   const parentIndent = getYamlBlockScalarIndent(source, index);
   if (parentIndent === undefined) return undefined;
-  return { parentIndent, contentIndent: hasIndent ? parentIndent + Number(digit) : undefined };
+  return {
+    parentIndent,
+    contentIndent: hasIndent ? Math.max(parentIndent, 0) + Number(digit) : undefined
+  };
 }
 
 function getYamlBlockScalarIndent(source: string, index: number): number | undefined {

@@ -210,6 +210,11 @@ describe('YAML comment masking', () => {
     ],
     ['a comment after an empty body', 'key: >\n# WIDGET_RETRY_LIMIT\nother: 1\n', RETRY_COMMENT],
     ['a comment on the header line', 'note: | # WIDGET_RETRY_LIMIT\n  text\n', RETRY_COMMENT],
+    [
+      'a comment dedented below a bare root indicator',
+      '|2\n  text\n # WIDGET_RETRY_LIMIT\n',
+      RETRY_COMMENT
+    ],
     ['a pipe inside a plain value', 'cmd: a | b # WIDGET_RETRY_LIMIT\n', RETRY_COMMENT],
     [
       'a body bracket before a sibling',
@@ -265,6 +270,11 @@ describe('YAML comment masking', () => {
     ['a tagged root after a document marker', '--- !!str "x # WIDGET_RETRY_LIMIT"\n', null],
     ['a root body with a quoted hash', '--- |\n  "x # WIDGET_RETRY_LIMIT"\n', null],
     ['a root indentation indicator', '--- >2\n   "x # WIDGET_RETRY_LIMIT"\n', null],
+    [
+      'a comment dedented below a root indentation indicator',
+      '--- |2\n  text\n # WIDGET_RETRY_LIMIT\n',
+      RETRY_COMMENT
+    ],
     [
       'a document marker after a byte-order mark',
       '\uFEFF--- |\n  "x # WIDGET_RETRY_LIMIT"\n',

@@ -1137,6 +1137,13 @@ describe('identifier anchors in lexical rescue', () => {
         admitted: false
       },
       {
+        name: 'a YAML comment dedented below a root block scalar indentation indicator',
+        language: 'yaml',
+        file: 'deploy/notes.yaml',
+        source: '--- |2\n  throttling\n # WIDGET_RETRY_LIMIT\n',
+        admitted: false
+      },
+      {
         name: 'a whole-line comment in a file with an extra extension',
         language: 'plaintext',
         file: 'config/settings.conf',

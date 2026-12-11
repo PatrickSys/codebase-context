@@ -37,6 +37,15 @@ function withPythonLineEndings(cases: Array<[string, string, boolean]>) {
   ]);
 }
 
+async function expectFastApiParseLimitParity(source: string, expected: boolean, newline: string) {
+  const tree = await detectPythonConventions(source);
+  const fallback = await detectPythonConventions(`# ${'a'.repeat(1024 * 1024)}${newline}${source}`);
+  expect(tree).toEqual(
+    expected ? [{ category: 'dependencyInjection', name: 'FastAPI Depends()' }] : []
+  );
+  expect(fallback).toEqual(tree);
+}
+
 describe('detectPythonConventions', () => {
   it.each(
     withPythonLineEndings([
@@ -366,6 +375,83 @@ describe('detectPythonConventions', () => {
     const result = await new GenericAnalyzer().analyze('/repo/routes.py', source);
     expect(result.metadata.detectedPatterns).toEqual(expected);
   });
+
+  it.each(
+    withPythonLineEndings([
+      ['positional parameter', 'def helper(Depends): return Depends(get_db)', false],
+      ['parameter in a Unicode-named function', 'def λ(Depends): return Depends(get_db)', false],
+      ['positional-only parameter', 'def helper(Depends, /):\n    return Depends(get_db)', false],
+      [
+        'keyword-only parameter',
+        'def helper(\n    *,\n    Depends: Callable[[DB], DB],\n):\n    return Depends(get_db)',
+        false
+      ],
+      ['parameter with a default', 'def helper(Depends=wrapper): return Depends(get_db)', false],
+      [
+        'variadic positional parameter',
+        'def helper(*Depends: Callable): return Depends(get_db)',
+        false
+      ],
+      ['variadic keyword parameter', 'def helper(**Depends): return Depends(get_db)', false],
+      [
+        'parameter binding excluded from its own default',
+        'def helper(Depends=Depends(get_db)): pass',
+        true
+      ],
+      ['lambda parameter', 'helper = lambda Depends: Depends(get_db)', false],
+      [
+        'lambda parameter with a longer Unicode name',
+        'helper = lambda Dependsπ: Depends(get_db)',
+        true
+      ],
+      ['lambda variadic keyword parameter', 'helper = lambda **Depends: Depends(get_db)', false],
+      [
+        'lambda binding excluded from its own default',
+        'helper = lambda Depends=Depends(get_db): None',
+        true
+      ],
+      [
+        'lambda scope ends at an argument boundary',
+        'use(lambda Depends: Depends(get_db), Depends(get_db))',
+        true
+      ],
+      [
+        'lambda default before a shadowing function parameter',
+        'def helper(cb=lambda x, y: (x, y), Depends=wrapper): return Depends(get_db)',
+        false
+      ]
+    ])
+  )(
+    'keeps FastAPI parameter scope across the parse limit for $label ($ending)',
+    async ({ code, expected, ending }) => {
+      const newline = ending === 'CRLF' ? '\r\n' : '\n';
+      await expectFastApiParseLimitParity(`${FASTAPI_IMPORT}${newline}${code}`, expected, newline);
+    }
+  );
+
+  it.each(
+    withPythonLineEndings([
+      ['if', `if use_fastapi: ${FASTAPI_IMPORT}`, true],
+      ['elif', `if use_wrapper: pass\nelif use_fastapi: ${FASTAPI_IMPORT}`, true],
+      ['else', `if use_wrapper: pass\nelse: ${FASTAPI_IMPORT}`, true],
+      ['try', `try: ${FASTAPI_IMPORT}\nexcept ImportError: pass`, true],
+      ['except', `try: pass\nexcept ImportError: ${FASTAPI_IMPORT}`, true],
+      ['finally', `try: pass\nfinally: ${FASTAPI_IMPORT}`, true],
+      ['with', `with configured(options[1:]): ${FASTAPI_IMPORT}`, true],
+      ['for', `for entry in entries: ${FASTAPI_IMPORT}`, true],
+      ['while', `while use_fastapi: ${FASTAPI_IMPORT}`, true],
+      ['if with a lambda condition', `if lambda flag: flag: ${FASTAPI_IMPORT}`, true],
+      ['if with an assignment expression', `if enabled := use_fastapi: ${FASTAPI_IMPORT}`, true],
+      ['if with a shadowing import', `${FASTAPI_IMPORT}\nif use_wrapper: ${LOCAL_IMPORT}`, false]
+    ])
+  )(
+    'keeps FastAPI inline imports across the parse limit after $label ($ending)',
+    async ({ code, expected, ending }) => {
+      const newline = ending === 'CRLF' ? '\r\n' : '\n';
+      const route = ROUTE_DEFAULT.replaceAll('\n', newline);
+      await expectFastApiParseLimitParity(`${code}${newline}${route}`, expected, newline);
+    }
+  );
 
   it('detects FastAPI promptly after a long masked string in an oversized file', async () => {
     const source = [

@@ -197,6 +197,78 @@ async function holdWriter() {
   return child;
 }
 
+async function killWriter(child: ChildProcess) {
+  const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  child.kill('SIGKILL');
+  await exited;
+}
+
+it('indexes addedAfterHandshake.ts before serving the first SDK search', async () => {
+  await fixture();
+  const oldBuild = (await readIndexMeta(root)).buildId;
+  const { client } = await server();
+  const writer = await holdWriter();
+  await fs.writeFile(
+    path.join(root, 'addedAfterHandshake.ts'),
+    'export function renewalReconciliationJob() { return 2; }'
+  );
+
+  const search = async () =>
+    decode(
+      await client.callTool({
+        name: 'search_codebase',
+        arguments: { query: 'renewalReconciliationJob' }
+      })
+    );
+  expect(await search()).toMatchObject({
+    status: 'indexing',
+    project: { indexStatus: 'indexing' }
+  });
+  expect((await readIndexMeta(root)).buildId).toBe(oldBuild);
+  await killWriter(writer);
+
+  await status(client, 'ready');
+  expect(await search()).toMatchObject({
+    status: 'success',
+    index: { status: 'ready', confidence: 'high', action: 'served' },
+    results: [
+      expect.objectContaining({
+        file: expect.stringMatching(/(?:^|[/\\])addedAfterHandshake\.ts:/)
+      })
+    ]
+  });
+  expect((await readIndexMeta(root)).buildId).not.toBe(oldBuild);
+}, 30000);
+
+it('withholds the FastAPI example when .gitignore excludes /routes.py after the SDK handshake', async () => {
+  const snippet = 'db = Depends(get_db)';
+  await fixture('routes.py', `from fastapi import Depends\n\n${snippet}\n`);
+  const oldBuild = (await readIndexMeta(root)).buildId;
+  const intelligence = await resolveIndexArtifact(root, 'intelligence.json');
+  expect(await fs.readFile(intelligence, 'utf8')).toContain(snippet);
+
+  const { client } = await server();
+  const writer = await holdWriter();
+  await fs.writeFile(path.join(root, '.gitignore'), '/routes.py\n');
+
+  const patterns = () =>
+    client.callTool({ name: 'get_team_patterns', arguments: { category: 'di' } });
+  const first = await patterns();
+  expect(JSON.stringify(first)).not.toContain(snippet);
+  expect(decode(first)).toMatchObject({ status: 'indexing', project: { indexStatus: 'indexing' } });
+  expect((await readIndexMeta(root)).buildId).toBe(oldBuild);
+  await killWriter(writer);
+
+  await status(client, 'ready');
+  const refreshed = await patterns();
+  expect(decode(refreshed)).toMatchObject({
+    status: 'success',
+    index: { status: 'ready', confidence: 'high', action: 'served' }
+  });
+  expect(JSON.stringify(refreshed)).not.toContain('routes.py');
+  expect((await readIndexMeta(root)).buildId).not.toBe(oldBuild);
+}, 30000);
+
 it('indexes addedWhileClosed.ts before a restarted SDK session reports ready', async () => {
   await fixture('before.ts', 'export function before() { return 1; }');
   const first = await server();
@@ -265,9 +337,7 @@ it('withholds localOnly.ts when .gitignore changes while the SDK session is clos
   const restarted = await server();
   const during = await query(restarted.client);
   const context = await restarted.client.readResource({ uri: 'codebase://context' });
-  const exited = new Promise<void>((resolve) => held.once('exit', () => resolve()));
-  held.kill('SIGKILL');
-  await exited;
+  await killWriter(held);
   await status(restarted.client, 'ready');
   const after = await query(restarted.client);
 

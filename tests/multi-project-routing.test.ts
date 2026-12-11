@@ -203,11 +203,10 @@ describe('multi-project routing', () => {
     await fs.mkdir(nestedProjectRoot, { recursive: true });
     await seedValidIndex(nestedProjectRoot);
 
-    watcherMocks.start.mockImplementation(
-      ({ rootPath }: { rootPath: string }) =>
-        () =>
-          `stopped:${rootPath}`
-    );
+    watcherMocks.start.mockImplementation(({ onReady }: { onReady: () => void }) => {
+      onReady();
+      return () => Promise.resolve();
+    });
 
     searchMocks.search.mockImplementation(
       async (rootPath: string): Promise<SearchResultRow[]> => [
@@ -528,10 +527,15 @@ describe('multi-project routing', () => {
       finishOldestClose = resolve;
     });
     const stopCalls = new Map<string, number>();
-    watcherMocks.start.mockImplementation(({ rootPath }: { rootPath: string }) => () => {
-      stopCalls.set(rootPath, (stopCalls.get(rootPath) ?? 0) + 1);
-      return rootPath === oldestRoot ? oldestClose : Promise.resolve();
-    });
+    watcherMocks.start.mockImplementation(
+      ({ rootPath, onReady }: { rootPath: string; onReady: () => void }) => {
+        onReady();
+        return () => {
+          stopCalls.set(rootPath, (stopCalls.get(rootPath) ?? 0) + 1);
+          return rootPath === oldestRoot ? oldestClose : Promise.resolve();
+        };
+      }
+    );
 
     const { server } = await import('../src/index.js');
     const handler = (server as unknown as TestServer)._requestHandlers.get('tools/call');

@@ -1651,10 +1651,13 @@ type InitProjectOptions = {
   enableWatcher: boolean;
 };
 
-async function ensureProjectInitialized(project: ProjectState): Promise<void> {
-  if (project.initPromise) {
+async function ensureProjectInitialized(
+  project: ProjectState,
+  debounceMs: number,
+  { enableWatcher }: InitProjectOptions
+): Promise<void> {
+  while (project.indexState.status === 'idle' && project.initPromise) {
     await project.initPromise;
-    return;
   }
 
   if (project.indexState.status !== 'idle') {
@@ -1678,17 +1681,33 @@ async function ensureProjectInitialized(project: ProjectState): Promise<void> {
       return;
     }
 
-    const hasInputChanges = await withAvailableIndexSnapshot(project.rootPath, async () => {
-      const meta = currentIndexSnapshot(project.rootPath)?.meta;
-      // Flat legacy indexes keep the existing tool-level validation and recovery path.
-      if (!meta || meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME) return false;
-      return createProjectIndexer(project).hasStoredInputChanges(meta);
-    }).catch((error: unknown) => {
-      if (process.env.CODEBASE_CONTEXT_DEBUG) {
-        console.error('[Index] Startup input comparison unavailable:', error);
-      }
-      return false;
-    });
+    // Check an existing index on first use, once the watcher can observe further edits.
+    if (!enableWatcher) return;
+    await ensureProjectWatcher(project, debounceMs);
+    const stopWatcher = project.stopWatcher;
+
+    let hasInputChanges: boolean;
+    let changedDuringCheck: boolean;
+    do {
+      hasInputChanges = await withAvailableIndexSnapshot(project.rootPath, async () => {
+        const meta = currentIndexSnapshot(project.rootPath)?.meta;
+        // Flat legacy indexes keep the existing tool-level validation and recovery path.
+        if (!meta || meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME) return false;
+        return createProjectIndexer(project).hasStoredInputChanges(meta);
+      }).catch((error: unknown) => {
+        if (process.env.CODEBASE_CONTEXT_DEBUG) {
+          console.error('[Index] Startup input comparison unavailable:', error);
+        }
+        return false;
+      });
+      changedDuringCheck = project.autoRefresh.consumeQueuedRefresh('ready');
+    } while (!hasInputChanges && changedDuringCheck);
+
+    if (!stopWatcher || project.stopWatcher !== stopWatcher) {
+      throw new Error(
+        'Project watcher closed during the startup input comparison. Retry the request.'
+      );
+    }
 
     if (hasInputChanges) {
       project.startupReconciliationPending = true;
@@ -1719,18 +1738,24 @@ async function ensureProjectWatcher(project: ProjectState, debounceMs: number): 
     }
   }
 
-  project.stopWatcher = startFileWatcher({
+  let markReady!: (watching: boolean) => void;
+  const ready = new Promise<boolean>((resolve) => {
+    markReady = resolve;
+  });
+  const closeWatcher = startFileWatcher({
     rootPath: project.rootPath,
     debounceMs,
     extraExtensions: project.runtimeOverrides.extraSourceExtensions,
+    onReady: () => markReady(true),
     onChanged: () => {
+      const { status } = project.indexState;
       const shouldRunNow = project.autoRefresh.onFileChange(
-        project.indexState.status === 'indexing'
+        status === 'indexing' || status === 'idle'
       );
       if (!shouldRunNow) {
         if (process.env.CODEBASE_CONTEXT_DEBUG) {
           console.error(
-            `[file-watcher] Index in progress - queueing auto-refresh: ${project.rootPath}`
+            `[file-watcher] Index initialization or refresh in progress - queueing auto-refresh: ${project.rootPath}`
           );
         }
         return;
@@ -1743,24 +1768,29 @@ async function ensureProjectWatcher(project: ProjectState, debounceMs: number): 
       void performIndexing(project, true);
     }
   });
+  const stopWatcher = () => {
+    markReady(false);
+    return closeWatcher();
+  };
+  project.stopWatcher = stopWatcher;
 
   touchProject(project.rootPath);
   const watchedProjects = getAllProjects().filter((entry) => entry.stopWatcher);
-  if (watchedProjects.length <= MAX_WATCHED_PROJECTS) {
-    return;
+  if (watchedProjects.length > MAX_WATCHED_PROJECTS) {
+    const evictionCandidates = watchedProjects
+      .filter((entry) => normalizeRootKey(entry.rootPath) !== activeProjectKey)
+      .sort((a, b) => {
+        const accessA = projectAccessOrder.get(normalizeRootKey(a.rootPath)) ?? 0;
+        const accessB = projectAccessOrder.get(normalizeRootKey(b.rootPath)) ?? 0;
+        return accessA - accessB;
+      });
+
+    const projectToEvict = evictionCandidates[0];
+    if (projectToEvict) await stopProjectWatcher(projectToEvict);
   }
 
-  const evictionCandidates = watchedProjects
-    .filter((entry) => normalizeRootKey(entry.rootPath) !== activeProjectKey)
-    .sort((a, b) => {
-      const accessA = projectAccessOrder.get(normalizeRootKey(a.rootPath)) ?? 0;
-      const accessB = projectAccessOrder.get(normalizeRootKey(b.rootPath)) ?? 0;
-      return accessA - accessB;
-    });
-
-  const projectToEvict = evictionCandidates[0];
-  if (projectToEvict?.stopWatcher) {
-    await stopProjectWatcher(projectToEvict);
+  if (!(await ready) || project.stopWatcher !== stopWatcher) {
+    throw new Error('Project watcher closed before startup completed. Retry the request.');
   }
 }
 
@@ -1771,10 +1801,10 @@ async function initProject(
 ): Promise<void> {
   rememberProjectPath(rootPath);
   const project = getOrCreateProject(rootPath);
-  await ensureProjectInitialized(project);
+  await ensureProjectInitialized(project, debounceMs, options);
   touchProject(project.rootPath);
 
-  if (options.enableWatcher) {
+  if (options.enableWatcher && !project.stopWatcher) {
     await ensureProjectWatcher(project, debounceMs);
   }
 }
@@ -2031,7 +2061,7 @@ async function main() {
 
       const startupRoots = getKnownRootPaths();
       if (startupRoots.length === 1) {
-        // Defer persistent watcher handles until the session actually touches a project.
+        // Build missing indexes now. Existing indexes are checked when the project is first used.
         await initProject(startupRoots[0], watcherDebounceMs, { enableWatcher: false });
         setActiveProject(startupRoots[0]);
       }

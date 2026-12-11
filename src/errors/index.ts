@@ -13,7 +13,7 @@ export class IndexCorruptedError extends Error {
 export class OptionalDependencyError extends Error {
   constructor(packageName: string, versionRange: string) {
     super(
-      `Semantic mode needs ${packageName}. In the environment where CBC is installed, run npm install "${packageName}@${versionRange}", then retry.`
+      `Semantic mode needs ${packageName}. In the environment where CBC is installed, run npm install "${packageName}@${versionRange}", then retry. To switch to keyword-only indexing, run codebase-context reindex --no-embeddings.`
     );
     this.name = 'OptionalDependencyError';
   }

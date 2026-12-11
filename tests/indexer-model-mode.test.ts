@@ -5,6 +5,8 @@ import { writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import structuralFixture from './fixtures/structural-context-regressions.json';
+import { DEFAULT_MODEL } from '../src/embeddings/types.js';
+import { OptionalDependencyError } from '../src/errors/index.js';
 import type { CodeChunk } from '../src/types/index.js';
 import {
   resolveSkipEmbedding,
@@ -365,6 +367,39 @@ describe('persisted embedding mode', () => {
     },
     60000
   );
+
+  it('offers keyword-only recovery when an older semantic index needs missing LanceDB', async () => {
+    rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-semantic-upgrade-'));
+    await fs.writeFile(
+      path.join(rootPath, 'routes.py'),
+      'from fastapi import Depends\n\ndb = Depends(get_db)\n'
+    );
+    await new CodebaseIndexer({ rootPath }).index();
+    const metaPath = path.join(rootPath, CODEBASE_CONTEXT_DIRNAME, INDEX_META_FILENAME);
+    const meta = JSON.parse(await fs.readFile(metaPath, 'utf8')) as IndexMeta;
+    delete meta.indexingInputs;
+    Object.assign(meta.artifacts.vectorDb, {
+      embeddingEnabled: true,
+      embeddingProvider: 'transformers',
+      embeddingModel: DEFAULT_MODEL
+    });
+    const originalMeta = JSON.stringify(meta);
+    await fs.writeFile(metaPath, originalMeta);
+
+    const indexer = new CodebaseIndexer({ rootPath, incrementalOnly: true });
+    await expect(indexer.hasStoredInputChanges(meta)).resolves.toBe(true);
+    storageRuntimeAssert.mockImplementationOnce(() => {
+      throw new OptionalDependencyError('@lancedb/lancedb', '^0.4.0');
+    });
+    try {
+      await expect(indexer.index()).rejects.toThrow(
+        /npm install "@lancedb\/lancedb@\^0\.4\.0".*reindex --no-embeddings/
+      );
+    } finally {
+      storageRuntimeAssert.mockClear();
+    }
+    expect(await fs.readFile(metaPath, 'utf8')).toBe(originalMeta);
+  });
 
   it('checks semantic dependencies before creating or replacing index artifacts', async () => {
     rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-semantic-runtime-'));

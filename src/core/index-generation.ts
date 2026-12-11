@@ -17,7 +17,9 @@ import {
   HEALTH_FILENAME,
   INDEX_FORMAT_VERSION,
   INDEX_META_VERSION,
-  MEMORY_FILENAME
+  MEMORY_FILENAME,
+  MEMORY_LOCK_SUFFIX,
+  MEMORY_LOCK_DIR_SUFFIX
 } from '../constants/codebase-context.js';
 import { IndexCorruptedError } from '../errors/index.js';
 import {
@@ -243,6 +245,8 @@ async function inspectIndexDiskStateHeld(root: string): Promise<IndexDiskState> 
         ![
           ...DERIVED_FILES,
           MEMORY_FILENAME,
+          `${MEMORY_FILENAME}${MEMORY_LOCK_SUFFIX}`,
+          `${MEMORY_FILENAME}${MEMORY_LOCK_DIR_SUFFIX}`,
           '.writers',
           '.publication',
           '.pins',

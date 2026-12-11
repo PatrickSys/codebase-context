@@ -2,6 +2,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import type { Memory, MemoryCategory, MemoryScope, MemoryType } from '../types/index.js';
 import { atomicWrite } from '../utils/atomic-write.js';
+import { withMemoryWriteLock } from './write-lock.js';
 
 type RawMemory = Partial<{
   id: unknown;
@@ -117,9 +118,8 @@ export async function readMemoriesFile(memoryPath: string): Promise<Memory[]> {
   }
 }
 
-export async function writeMemoriesFile(memoryPath: string, memories: Memory[]): Promise<void> {
-  await fs.mkdir(path.dirname(memoryPath), { recursive: true });
-  await atomicWrite(memoryPath, JSON.stringify(memories, null, 2));
+function writeMemoryContents(memoryPath: string, memories: Memory[]): Promise<void> {
+  return atomicWrite(memoryPath, JSON.stringify(memories, null, 2));
 }
 
 const pendingMemoryMutations = new Map<string, Promise<unknown>>();
@@ -127,13 +127,18 @@ const pendingMemoryMutations = new Map<string, Promise<unknown>>();
 async function mutateMemoryFile<T>(memoryPath: string, operation: () => Promise<T>): Promise<T> {
   const key = path.resolve(memoryPath);
   const previous = pendingMemoryMutations.get(key) ?? Promise.resolve();
-  const current = previous.then(operation, operation);
+  const run = () => withMemoryWriteLock(key, operation);
+  const current = previous.then(run, run);
   pendingMemoryMutations.set(key, current);
   try {
     return await current;
   } finally {
     if (pendingMemoryMutations.get(key) === current) pendingMemoryMutations.delete(key);
   }
+}
+
+export function writeMemoriesFile(memoryPath: string, memories: Memory[]): Promise<void> {
+  return mutateMemoryFile(memoryPath, () => writeMemoryContents(memoryPath, memories));
 }
 
 export async function appendMemoryFile(
@@ -145,7 +150,7 @@ export async function appendMemoryFile(
     const found = existing.find((m) => m.id === memory.id);
     if (found) return { status: 'duplicate', memory: found };
     existing.push(memory);
-    await writeMemoriesFile(memoryPath, existing);
+    await writeMemoryContents(memoryPath, existing);
     return { status: 'added', memory };
   });
 }
@@ -159,7 +164,7 @@ export async function removeMemory(
     const index = existing.findIndex((m) => m.id === id);
     if (index === -1) return { status: 'not_found' };
     existing.splice(index, 1);
-    await writeMemoriesFile(memoryPath, existing);
+    await writeMemoryContents(memoryPath, existing);
     return { status: 'removed' };
   });
 }

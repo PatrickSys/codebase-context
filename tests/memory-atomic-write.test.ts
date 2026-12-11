@@ -34,6 +34,12 @@ it('preserves existing memory when a new entry cannot finish writing', async () 
 
     await expect(add('Use Vitest for workspace tests')).rejects.toMatchObject({ code: 'ENOSPC' });
     expect(await fs.readFile(memoryPath, 'utf8')).toBe(original);
+
+    await add('Use Vitest for workspace tests');
+    expect(JSON.parse(await fs.readFile(memoryPath, 'utf8'))).toMatchObject([
+      { memory: 'Use pnpm for workspace installs' },
+      { memory: 'Use Vitest for workspace tests' }
+    ]);
   } finally {
     write.mockRestore();
     log.mockRestore();

@@ -660,8 +660,7 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
   let escaped = false;
   let yamlFlowDepth = 0;
   let yamlQuoteEnd: number | undefined;
-  let yamlBlockScalarIndent: number | undefined;
-  let inYamlBlockScalarBody = false;
+  let yamlBlockScalar: YamlBlockScalar | undefined;
   // A kept plain-scalar hash blocks new nodes until a line break or flow separator.
   let inPlainHashLine = false;
 
@@ -686,11 +685,16 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
     if (char === '\n' || char === '\r') inPlainHashLine = false;
 
     if (
-      yamlBlockScalarIndent !== undefined &&
-      (source[index - 1] === '\n' || source[index - 1] === '\r')
+      yamlBlockScalar &&
+      yamlFlowDepth === 0 &&
+      (source[index - 1] === '\n' || (source[index - 1] === '\r' && char !== '\n'))
     ) {
-      inYamlBlockScalarBody = isYamlBlockScalarBodyLine(source, index, yamlBlockScalarIndent);
-      if (!inYamlBlockScalarBody) yamlBlockScalarIndent = undefined;
+      const lineEnd = getYamlBlockScalarBodyEnd(source, index, yamlBlockScalar);
+      if (lineEnd !== undefined) {
+        index = source[lineEnd] === '\r' && source[lineEnd + 1] === '\n' ? lineEnd + 1 : lineEnd;
+        continue;
+      }
+      yamlBlockScalar = undefined;
     }
 
     if (yamlFlowDepth > 0) {
@@ -712,9 +716,9 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
     }
 
     const inYamlFlow = yamlFlowDepth > 0;
-    const canOpenNode = !inPlainHashLine && !inYamlBlockScalarBody;
+    const canOpenNode = !inPlainHashLine;
     if (canOpenNode && isYaml && !inYamlFlow && (char === '|' || char === '>')) {
-      yamlBlockScalarIndent = getYamlBlockScalarIndent(source, index);
+      yamlBlockScalar = getYamlBlockScalar(source, index);
     }
 
     if (
@@ -823,19 +827,56 @@ function yamlNodeBoundary(
       return keyEnd === quoteEnd ? previous : undefined;
     }
     if (inFlow && '[{,'.includes(indicator)) return previous;
+    if (
+      indicator === '-' &&
+      previous >= 2 &&
+      previous < index - 1 &&
+      source.startsWith('---', previous - 2)
+    ) {
+      const beforeMarker = previous - 3;
+      const before = source[beforeMarker];
+      // The node after a document start marker has the same boundary as a bare root node.
+      if (isYamlLineEnd(before) || (beforeMarker === 0 && before === '\uFEFF')) return beforeMarker;
+    }
     if (indicator !== '-' && indicator !== '?') return undefined;
     const before = source[previous - 1];
     return before === undefined || /\s/.test(before) ? previous : undefined;
   }
 }
 
-const YAML_BLOCK_SCALAR_HEADER = /(?:[1-9][+-]?|[+-][1-9]?)?(?=[ \t]+#|[ \t]*(?:[\r\n]|$))/y;
 const YAML_DOCUMENT_MARKER = /(?:---|\.\.\.)(?=[ \t\r\n]|$)/y;
 
-function getYamlBlockScalarIndent(source: string, index: number): number | undefined {
-  YAML_BLOCK_SCALAR_HEADER.lastIndex = index + 1;
-  if (!YAML_BLOCK_SCALAR_HEADER.test(source)) return undefined;
+interface YamlBlockScalar {
+  parentIndent: number;
+  contentIndent?: number;
+}
 
+function isYamlLineEnd(char: string | undefined): boolean {
+  return char === undefined || char === '\n' || char === '\r';
+}
+
+function getYamlBlockScalar(source: string, index: number): YamlBlockScalar | undefined {
+  let suffix = index + 1;
+  const chompingFirst = source[suffix] === '+' || source[suffix] === '-';
+  if (chompingFirst) suffix += 1;
+  const digit = source[suffix];
+  const hasIndent = digit >= '1' && digit <= '9';
+  if (hasIndent) suffix += 1;
+  if (!chompingFirst && (source[suffix] === '+' || source[suffix] === '-')) suffix += 1;
+
+  let end = suffix;
+  while (source[end] === ' ' || source[end] === '\t') end += 1;
+  if (!isYamlLineEnd(source[end]) && !(end > suffix && source[end] === '#')) return undefined;
+
+  const parentIndent = getYamlBlockScalarIndent(source, index);
+  if (parentIndent === undefined) return undefined;
+  return {
+    parentIndent,
+    contentIndent: hasIndent ? Math.max(parentIndent, 0) + Number(digit) : undefined
+  };
+}
+
+function getYamlBlockScalarIndent(source: string, index: number): number | undefined {
   const boundary = yamlNodeBoundary(source, index, false, undefined);
   if (boundary === undefined) return undefined;
 
@@ -854,16 +895,26 @@ function getYamlBlockScalarIndent(source: string, index: number): number | undef
   return indicator === ':' ? column : column - 1;
 }
 
-function isYamlBlockScalarBodyLine(source: string, lineStart: number, indent: number): boolean {
+function getYamlBlockScalarBodyEnd(
+  source: string,
+  lineStart: number,
+  scalar: YamlBlockScalar
+): number | undefined {
   let content = lineStart;
   while (source[content] === ' ') content += 1;
-  if (content === lineStart) {
+  const indent = content - lineStart;
+  if (indent === 0) {
     YAML_DOCUMENT_MARKER.lastIndex = lineStart;
-    if (YAML_DOCUMENT_MARKER.test(source)) return false;
+    if (YAML_DOCUMENT_MARKER.test(source)) return undefined;
   }
-  if (content - lineStart > indent) return true;
   while (source[content] === '\t' || source[content] === ' ') content += 1;
-  return source[content] === undefined || source[content] === '\n' || source[content] === '\r';
+  if (isYamlLineEnd(source[content])) return content;
+
+  // The first nonblank line fixes the indentation when the header has no indicator.
+  if (indent < (scalar.contentIndent ?? scalar.parentIndent + 1)) return undefined;
+  scalar.contentIndent ??= indent;
+  while (!isYamlLineEnd(source[content])) content += 1;
+  return content;
 }
 
 const LEXICAL_IDENTIFIER_CONTINUE = /(?:\p{ID_Continue}|[$]|\u200c|\u200d)/u;

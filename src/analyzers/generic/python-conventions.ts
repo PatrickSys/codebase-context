@@ -1,3 +1,6 @@
+import type { Node } from 'web-tree-sitter';
+import { withTreeSitterTree } from '../../utils/tree-sitter.js';
+
 /**
  * Team-convention signals for Python files.
  *
@@ -22,150 +25,458 @@ interface PythonConvention {
   framework: RegExp;
   use: RegExp;
   /** Stricter use test for conventions where the spelling must be import-bound. */
-  isUsed?: (code: string) => boolean;
+  isUsed?: (root: Node) => boolean;
   definition?: RegExp;
 }
 
 const FASTAPI_DI_MODULES = new Set(['params', 'security', 'param_functions', 'dependencies']);
 const FASTAPI_DI_PRIMITIVES = new Set(['Depends', 'Security']);
-// Match an import at the start of a logical line, including parenthesized specifiers.
-const PYTHON_IMPORT =
-  /^(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/;
-const PYTHON_SCOPE_HEADER = /^(?:async[ \t]+)?(def|class)[ \t]+\w+/;
-const PYTHON_DI_CALL = /(?<!\.\s*)\b(\w+)(?:\s*\.\s*(?:\w+\s*\.\s*)*(Depends|Security))?\s*\(/g;
-
-/** What a local name was last imported as: a FastAPI DI callable, a FastAPI module, or other. */
+// Repeated calls can multiply replay work even in small files.
+const MAX_REPLAY_EVENTS = 50_000;
+// Each nested replay uses the JS stack, and real call chains are far shallower.
+const MAX_REPLAY_DEPTH = 500;
 type FastApiBinding = 'callable' | 'module' | 'other';
+type Branches = ReadonlyMap<number, number>;
 
 interface FastApiScope {
-  indent: number;
-  isClass: boolean;
+  kind: 'module' | 'class' | 'function';
   parent: FastApiScope | null;
-  names: Map<string, FastApiBinding>;
-  starImport: boolean;
+  locals: Set<string>;
+  redirects: Map<string, 'global' | 'nonlocal'>;
+  bindings: FastApiBindings;
+  timeline: FastApiBindings;
+  events: FastApiTimelineEvent[];
+  definitionBranches: Branches;
 }
+
+interface FastApiSite {
+  name: string;
+  order: number;
+  branches: Branches;
+  scope: FastApiScope;
+}
+
+interface FastApiBindingEvent extends FastApiSite {
+  kind: FastApiBinding;
+  functionBody?: FastApiScope;
+}
+
+type FastApiBindings = Map<string, FastApiBindingEvent[]>;
+type FastApiTimelineEvent =
+  | { type: 'write'; site: FastApiBindingEvent }
+  | { type: 'callee'; site: FastApiSite }
+  | { type: 'invoke'; site: FastApiSite; order: number };
 
 function isFastApiModule(moduleName: string): boolean {
   return moduleName === 'fastapi' || moduleName.startsWith('fastapi.');
 }
 
-/** Records the names an import statement binds in `scope`; false for other statements. */
-function parseFastApiBindings(statement: string, scope: FastApiScope): boolean {
-  const match = PYTHON_IMPORT.exec(statement);
-  if (!match) return false;
-
-  const fromModule = match[1];
-  if (fromModule !== undefined) {
-    // Inside the framework's own package the primitive may be imported relatively.
-    const fromPackage = fromModule.startsWith('.');
-    const trusted = fromPackage || isFastApiModule(fromModule);
-    for (const rawSpecifier of match[2].replace(/[()]/g, '').split(',')) {
-      const specifier = rawSpecifier.trim();
-      if (specifier === '*') {
-        if (isFastApiModule(fromModule)) scope.starImport = true;
-        continue;
-      }
-      const parsed = /^(\w+)(?:\s+as\s+(\w+))?$/.exec(specifier);
-      if (!parsed) continue;
-      const local = parsed[2] ?? parsed[1];
-      let kind: FastApiBinding = 'other';
-      if (trusted) {
-        if (FASTAPI_DI_PRIMITIVES.has(parsed[1])) kind = 'callable';
-        else if (fromPackage || FASTAPI_DI_MODULES.has(parsed[1])) kind = 'module';
-      }
-      scope.names.set(local, kind);
-    }
-  } else {
-    for (const rawSpecifier of match[3].split(',')) {
-      const parsed = /^([\w.]+)(?:[ \t]+as[ \t]+(\w+))?$/.exec(rawSpecifier.trim());
-      if (!parsed) continue;
-      const local = parsed[2] ?? parsed[1].split('.')[0];
-      const kind = isFastApiModule(parsed[1]) ? 'module' : 'other';
-      scope.names.set(local, kind);
-    }
-  }
-  return true;
+function namedChildren(node: Node | null): Node[] {
+  return node?.namedChildren.filter((child) => child !== null) ?? [];
 }
 
-function* pythonLogicalLines(code: string): Iterable<{ indent: number; statement: string }> {
-  let indent = 0;
-  let statement = '';
-  let depth = 0;
-  for (const line of code.replace(/\\[ \t]*\r?\n/g, ' ').split(/\r?\n/)) {
-    const content = line.trim();
-    if (!content) continue;
-    if (!statement) {
-      indent = 0;
-      for (const character of line.match(/^[ \t]*/)?.[0] ?? '') {
-        indent += character === '\t' ? 8 - (indent % 8) : 1;
+function recordImport(node: Node, bind: (name: string, kind: FastApiBinding) => void): void {
+  const fromModule = node.childForFieldName('module_name')?.text;
+  if (namedChildren(node).some((child) => child.type === 'wildcard_import')) {
+    if (fromModule && isFastApiModule(fromModule)) {
+      for (const name of FASTAPI_DI_PRIMITIVES) bind(name, 'callable');
+    }
+    return;
+  }
+
+  for (const specifier of node.childrenForFieldName('name')) {
+    if (!specifier || specifier.hasError) continue;
+    const imported = (specifier.childForFieldName('name') ?? specifier).text;
+    const alias = specifier.childForFieldName('alias')?.text;
+    let kind: FastApiBinding = 'other';
+    if (fromModule === undefined) {
+      if (isFastApiModule(imported)) kind = 'module';
+    } else {
+      // Inside the framework's own package the primitive may be imported relatively.
+      const fromPackage = fromModule.startsWith('.');
+      if (fromPackage || isFastApiModule(fromModule)) {
+        if (FASTAPI_DI_PRIMITIVES.has(imported)) kind = 'callable';
+        else if (fromPackage || FASTAPI_DI_MODULES.has(imported)) kind = 'module';
       }
     }
-    statement += content;
-    for (const bracket of content.match(/[()[\]{}]/g) ?? []) {
-      depth += '([{'.includes(bracket) ? 1 : -1;
-    }
-    if (depth > 0) {
-      statement += '\n';
-      continue;
-    }
-    yield { indent, statement };
-    statement = '';
-    depth = 0;
+    bind(alias ?? imported.split('.')[0], kind);
   }
 }
 
-function resolveFastApiBinding(scope: FastApiScope, name: string): FastApiBinding | undefined {
-  for (let current: FastApiScope | null = scope; current; current = current.parent) {
-    const explicit = current.names.get(name);
-    if (explicit) return explicit;
-    if (current.starImport && FASTAPI_DI_PRIMITIVES.has(name)) return 'callable';
+function callBinding(node: Node | null): Pick<FastApiBindingEvent, 'name' | 'kind'> | null {
+  if (node?.type === 'identifier') return { name: node.text, kind: 'callable' };
+  const attribute = node?.childForFieldName('attribute');
+  if (node?.type !== 'attribute' || !attribute || !FASTAPI_DI_PRIMITIVES.has(attribute.text)) {
+    return null;
+  }
+  while (node?.type === 'attribute') node = node.childForFieldName('object');
+  return node?.type === 'identifier' ? { name: node.text, kind: 'module' } : null;
+}
+
+function createScope(
+  kind: FastApiScope['kind'],
+  parent: FastApiScope | null,
+  definitionBranches: Branches = new Map()
+): FastApiScope {
+  return {
+    kind,
+    parent,
+    locals: new Set(),
+    redirects: new Map(),
+    bindings: new Map(),
+    timeline: new Map(),
+    events: [],
+    definitionBranches
+  };
+}
+
+function executionScope(scope: FastApiScope): FastApiScope {
+  while (scope.kind === 'class' && scope.parent) scope = scope.parent;
+  return scope;
+}
+
+function bindingScope(
+  scope: FastApiScope,
+  name: string,
+  module: FastApiScope
+): FastApiScope | null {
+  switch (scope.redirects.get(name)) {
+    case 'global':
+      return module;
+    case 'nonlocal':
+      for (let parent = scope.parent; parent; parent = parent.parent) {
+        if (parent.kind === 'function' && parent.locals.has(name) && !parent.redirects.has(name)) {
+          return parent;
+        }
+      }
+      return null;
+    default:
+      return scope;
+  }
+}
+
+function latestBinding(
+  byName: FastApiBindings | undefined,
+  call: FastApiSite,
+  before = Infinity,
+  writer?: FastApiScope
+): FastApiBindingEvent | undefined {
+  const bindings = byName?.get(call.name) ?? [];
+  for (let i = bindings.length - 1; i >= 0; i--) {
+    const binding = bindings[i];
+    if (binding.order >= before || (writer && binding.scope !== writer)) continue;
+    const visible = [...binding.branches].every(([group, arm]) => {
+      const currentArm = call.branches.get(group);
+      return currentArm === undefined || currentArm === arm;
+    });
+    if (visible) return binding;
   }
   return undefined;
 }
 
-/**
- * A `Depends(`/`Security(` call, bare or through a FastAPI module (`fastapi.Depends(`),
- * counts only when its name resolves to FastAPI in the call site's scope: the function
- * body, then enclosing function bodies, then the module. Imports inside module-level
- * `if`/`try` blocks are module bindings, the last import of a name in a scope wins, and
- * a class body is not visible from its methods.
- */
-function usesFastApiDependencyInjection(code: string): boolean {
-  const scopes: FastApiScope[] = [
-    { indent: -1, isClass: false, parent: null, names: new Map(), starImport: false }
-  ];
-  const statements: Array<{ scope: FastApiScope; code: string }> = [];
-
-  for (const { indent, statement } of pythonLogicalLines(code)) {
-    let scope = scopes[scopes.length - 1];
-    while (indent <= scope.indent) {
-      scopes.pop();
-      scope = scopes[scopes.length - 1];
+function resolveFastApiBinding(
+  call: FastApiBindingEvent,
+  module: FastApiScope
+): FastApiBinding | undefined {
+  let before = call.order;
+  for (let scope: FastApiScope | null = call.scope; scope; scope = scope.parent) {
+    const owner = bindingScope(scope, call.name, module);
+    if (!owner) return undefined;
+    if (owner !== scope && scope.kind === 'function') {
+      // A global or nonlocal name is read when the function runs: after the function's own
+      // earlier writes, otherwise in the owner's final state.
+      const own =
+        scope === call.scope ? latestBinding(owner.bindings, call, before, scope) : undefined;
+      return (own ?? latestBinding(owner.bindings, call))?.kind;
     }
-    if (parseFastApiBindings(statement, scope)) continue;
-
-    // Defaults and annotations belong to the enclosing scope, like decorators.
-    const header = PYTHON_SCOPE_HEADER.exec(statement);
-    statements.push({ scope, code: header ? statement.slice(header[0].length) : statement });
-    if (header) {
-      scopes.push({
-        indent,
-        isClass: header[1] === 'class',
-        // A class's bindings are visible in its body but not in its child scopes.
-        parent: scope.isClass ? scope.parent : scope,
-        names: new Map(),
-        starImport: false
-      });
+    const binding = latestBinding(
+      before === Infinity ? owner.bindings : owner.timeline,
+      call,
+      before
+    );
+    if (binding || owner !== scope || scope.redirects.has(call.name)) return binding?.kind;
+    if (scope.kind === 'function') {
+      // Local names are known throughout a function. Free names use the enclosing final state.
+      if (scope.locals.has(call.name)) return undefined;
+      before = Infinity;
     }
   }
+  return undefined;
+}
 
-  return statements.some(({ scope, code: statement }) => {
-    for (const [, name, attribute] of statement.matchAll(PYTHON_DI_CALL)) {
-      const expected = attribute ? 'module' : 'callable';
-      if (resolveFastApiBinding(scope, name) === expected) return true;
+function addBinding(bindings: FastApiBindings, write: FastApiBindingEvent): void {
+  const events = bindings.get(write.name);
+  if (events) events.push(write);
+  else bindings.set(write.name, [write]);
+}
+
+function buildTimeline(
+  root: FastApiScope,
+  module: FastApiScope,
+  owners: ReadonlyMap<FastApiBindingEvent, FastApiScope>,
+  budget: { remaining: number }
+): boolean {
+  // Each replay has fresh local bindings. Calls can also change an active enclosing scope.
+  const active = new Map<FastApiScope, Map<FastApiScope, FastApiBindings>>();
+  const enclosing = new Map<FastApiScope, FastApiBindings>();
+
+  function findFunction(call: FastApiSite): FastApiScope | undefined {
+    for (let scope: FastApiScope | null = call.scope; scope; scope = scope.parent) {
+      const owner = bindingScope(scope, call.name, module);
+      if (!owner) return undefined;
+      const frame = active.get(executionScope(owner));
+      const binding = frame
+        ? latestBinding(frame.get(owner), call)
+        : (latestBinding(enclosing.get(owner), call) ?? latestBinding(owner.timeline, call));
+      if (binding || owner !== scope || scope.redirects.has(call.name)) {
+        return binding?.functionBody;
+      }
+      if (scope.kind === 'function' && scope.locals.has(call.name)) return undefined;
     }
-    return false;
-  });
+    return undefined;
+  }
+
+  function run(
+    execution: FastApiScope,
+    activation?: Pick<FastApiSite, 'order' | 'branches'>
+  ): boolean {
+    if (active.has(execution)) return true;
+    if (active.size >= MAX_REPLAY_DEPTH) return false;
+    active.set(execution, new Map());
+    const callees = new Map<FastApiSite, FastApiScope>();
+    for (const event of execution.events) {
+      if (budget.remaining === 0) return false;
+      budget.remaining--;
+      const { site } = event;
+      // Body events inherit definition-site arms for final-state reads. In a replay,
+      // replace those arms with the call-site arms and retain the body's own branches.
+      const branches = activation
+        ? new Map([
+            ...activation.branches,
+            ...[...site.branches].filter(([group]) => !execution.definitionBranches.has(group))
+          ])
+        : site.branches;
+      if (event.type === 'callee') {
+        const callee = findFunction({ ...site, branches });
+        if (callee) callees.set(site, callee);
+      } else if (event.type === 'invoke') {
+        const callee = callees.get(site);
+        if (callee) {
+          if (!run(callee, { order: activation?.order ?? event.order, branches })) return false;
+          callees.delete(site);
+        }
+      } else {
+        const owner = owners.get(event.site);
+        if (!owner) continue;
+        const ownerRun = executionScope(owner);
+        const frame = active.get(ownerRun) ?? enclosing;
+        const bindings = frame.get(owner) ?? new Map();
+        frame.set(owner, bindings);
+        const write = { ...event.site, branches, order: activation?.order ?? site.order };
+        addBinding(bindings, write);
+        if (ownerRun === root) addBinding(owner.timeline, write);
+      }
+    }
+    active.delete(execution);
+    return true;
+  }
+
+  return run(root);
+}
+
+function usesFastApiDependencyInjection(root: Node): boolean {
+  const module = createScope('module', null);
+  const executions = [module];
+  const writes: FastApiBindingEvent[] = [];
+  const calls: FastApiBindingEvent[] = [];
+  let order = 0;
+
+  function visit(node: Node, scope: FastApiScope, branches: Branches): void {
+    const bind = (
+      name: string,
+      kind: FastApiBinding = 'other',
+      owner = scope,
+      functionBody?: FastApiScope
+    ) => {
+      owner.locals.add(name);
+      const site = { name, kind, scope: owner, order: order++, branches, functionBody };
+      writes.push(site);
+      executionScope(owner).events.push({ type: 'write', site });
+    };
+
+    const visitTarget = (target: Node, owner = scope): void => {
+      switch (target.type) {
+        case 'identifier':
+          bind(target.text, 'other', owner);
+          break;
+        case 'pattern_list':
+        case 'expression_list':
+        case 'tuple_pattern':
+        case 'list_pattern':
+        case 'list_splat_pattern':
+        case 'dictionary_splat_pattern':
+        case 'as_pattern_target':
+        case 'tuple':
+        case 'list':
+        case 'parenthesized_expression':
+          for (const child of namedChildren(target)) visitTarget(child, owner);
+          break;
+        default:
+          // Attribute and subscript targets may evaluate calls but do not bind names.
+          visit(target, scope, branches);
+      }
+    };
+
+    switch (node.type) {
+      case 'ERROR':
+        return;
+      case 'import_statement':
+      case 'import_from_statement':
+        recordImport(node, bind);
+        return;
+      case 'global_statement':
+      case 'nonlocal_statement': {
+        const redirect = node.type === 'global_statement' ? 'global' : 'nonlocal';
+        for (const name of namedChildren(node)) {
+          if (name.type === 'identifier') scope.redirects.set(name.text, redirect);
+        }
+        return;
+      }
+      case 'class_definition':
+      case 'function_definition':
+      case 'lambda': {
+        const name = node.childForFieldName('name');
+        const body = node.childForFieldName('body');
+        if (!body) return;
+
+        if (node.type === 'class_definition') {
+          const bases = node.childForFieldName('superclasses');
+          if (bases) visit(bases, scope, branches);
+          visit(body, createScope('class', scope), branches);
+          if (name) bind(name.text);
+        } else {
+          let parent = scope;
+          while (parent.kind === 'class' && parent.parent) parent = parent.parent;
+          const fn = createScope('function', parent, branches);
+          executions.push(fn);
+          const parameters = node.childForFieldName('parameters');
+          for (const parameter of namedChildren(parameters)) {
+            const target =
+              parameter.childForFieldName('name') ??
+              (parameter.type === 'typed_parameter' ? parameter.firstNamedChild : parameter);
+            const annotation = parameter.childForFieldName('type');
+            const value = parameter.childForFieldName('value');
+            if (value) visit(value, scope, branches);
+            if (annotation) visit(annotation, scope, branches);
+            if (target) visitTarget(target, fn);
+          }
+          const returnType = node.childForFieldName('return_type');
+          if (returnType) visit(returnType, scope, branches);
+          if (name) bind(name.text, 'other', scope, fn);
+          visit(body, fn, branches);
+        }
+        return;
+      }
+      case 'if_statement':
+      case 'try_statement':
+        for (const child of namedChildren(node)) {
+          const isAlternative =
+            child.type === 'elif_clause' ||
+            child.type === 'else_clause' ||
+            child.type === 'except_clause' ||
+            (node.type === 'if_statement' && child.type === 'block');
+          // Try handlers and else share the try body's bindings, with separate arms.
+          const childBranches = isAlternative ? new Map(branches).set(node.id, child.id) : branches;
+          visit(child, scope, childBranches);
+        }
+        return;
+      case 'assignment':
+      case 'augmented_assignment':
+      case 'named_expression':
+      case 'for_statement':
+      case 'as_pattern':
+      case 'delete_statement': {
+        const target =
+          node.childForFieldName('left') ??
+          node.childForFieldName('name') ??
+          node.childForFieldName('alias');
+        const body = node.childForFieldName('body');
+        const alternative = node.childForFieldName('alternative');
+        for (const child of namedChildren(node)) {
+          if (node.type === 'delete_statement') visitTarget(child);
+          else if (
+            child.id !== target?.id &&
+            child.id !== body?.id &&
+            child.id !== alternative?.id
+          ) {
+            visit(child, scope, branches);
+          }
+        }
+        if (
+          node.type === 'assignment' &&
+          target?.type === 'identifier' &&
+          !node.childForFieldName('right')
+        ) {
+          if (scope.kind === 'function') scope.locals.add(target.text);
+        } else if (target) visitTarget(target);
+        if (body) visit(body, scope, branches);
+        if (alternative) visit(alternative, scope, branches);
+        return;
+      }
+      case 'call': {
+        const callee = node.childForFieldName('function');
+        if (callee) visit(callee, scope, branches);
+        const binding = callBinding(callee);
+        const call = binding && { ...binding, scope, order: order++, branches };
+        if (call) calls.push(call);
+        const namedCall = call && callee?.type === 'identifier';
+        const events = executionScope(scope).events;
+        if (namedCall) events.push({ type: 'callee', site: call });
+        const args = node.childForFieldName('arguments');
+        if (args) visit(args, scope, branches);
+        if (namedCall) events.push({ type: 'invoke', site: call, order: order++ });
+        return;
+      }
+    }
+
+    for (const child of namedChildren(node)) visit(child, scope, branches);
+  }
+
+  visit(root, module, new Map());
+  // Redirects can follow a binding in the tree. Resolve them after collecting every scope.
+  const owners = new Map<FastApiBindingEvent, FastApiScope>();
+  let hasDeferredWrites = false;
+  for (const write of writes) {
+    const owner = bindingScope(write.scope, write.name, module);
+    if (!owner) continue;
+    owners.set(write, owner);
+    addBinding(owner.bindings, write);
+    if (executionScope(write.scope) !== executionScope(owner)) hasDeferredWrites = true;
+  }
+  const budget = { remaining: MAX_REPLAY_EVENTS };
+  if (
+    !hasDeferredWrites ||
+    !executions.every((execution) => buildTimeline(execution, module, owners, budget))
+  ) {
+    if (hasDeferredWrites) {
+      for (const owner of owners.values()) owner.timeline.clear();
+    }
+    for (const [write, owner] of owners) addBinding(owner.timeline, write);
+  }
+  return calls.some((call) => resolveFastApiBinding(call, module) === call.kind);
+}
+
+function hasAliasedFastApiCall(code: string): boolean {
+  // The convention's snippet regex only knows the primitive names.
+  const aliases = new Set<string>();
+  for (const [, alias] of code.matchAll(/\b(?:Depends|Security)\s+as\s+([A-Za-z_]\w*)/g)) {
+    aliases.add(alias);
+  }
+  if (aliases.size === 0) return false;
+  for (const [, name] of code.matchAll(/\b([A-Za-z_]\w*)\s*\(/g)) {
+    if (aliases.has(name)) return true;
+  }
+  return false;
 }
 
 const CONVENTIONS: readonly PythonConvention[] = [
@@ -224,14 +535,21 @@ export function maskPythonNonCode(content: string): string {
   return content.replace(PYTHON_NON_CODE, (token) => token.replace(/[^\n]/g, ' '));
 }
 
-export function detectPythonConventions(content: string): PythonConventionPattern[] {
+export async function detectPythonConventions(content: string): Promise<PythonConventionPattern[]> {
   const detected: PythonConventionPattern[] = [];
   const code = maskPythonNonCode(content);
   for (const convention of CONVENTIONS) {
     if (!convention.framework.test(code)) continue;
     const definition = convention.definition?.test(code) ?? false;
-    const used = convention.isUsed ? convention.isUsed(code) : convention.use.test(code);
-    if (!definition && !used) continue;
+    if (!definition) {
+      const candidate =
+        convention.use.test(code) || (convention.isUsed && hasAliasedFastApiCall(code));
+      if (!candidate) continue;
+      // Without a syntax tree we cannot claim a FastAPI DI use.
+      if (convention.isUsed && !(await withTreeSitterTree(content, 'python', convention.isUsed))) {
+        continue;
+      }
+    }
     detected.push({
       category: convention.category,
       name: convention.name,

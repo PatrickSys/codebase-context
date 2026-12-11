@@ -24,25 +24,345 @@ const ROUTER_MODULE = [
   '    return session.items()'
 ].join('\n');
 
+const FASTAPI_IMPORT = 'from fastapi import Depends';
+const LOCAL_IMPORT = 'from myapp.params import Depends';
+const DI_CALL = 'db = Depends(get_db)';
+const ROUTE_DEFAULT = 'def route(db=Depends(get_db)):\n    return db';
+const ROUTE_ANNOTATION = 'def route(db: Annotated[DB, Depends(get_db)]):\n    return db';
+
+function withPythonLineEndings(cases: Array<[string, string, boolean]>) {
+  return cases.flatMap(([label, code, expected]) => [
+    { label, code, expected, ending: 'LF' },
+    { label, code: code.replaceAll('\n', '\r\n'), expected, ending: 'CRLF' }
+  ]);
+}
+
 describe('detectPythonConventions', () => {
-  it('detects FastAPI dependency injection and routers from their use', () => {
-    expect(detectPythonConventions(ROUTER_MODULE)).toEqual([
+  it.each(
+    withPythonLineEndings([
+      ['class body', `${FASTAPI_IMPORT}\nclass Routes:\n    ${DI_CALL}\n    ${LOCAL_IMPORT}`, true],
+      [
+        'nested default',
+        `def factory():\n    ${FASTAPI_IMPORT}\n    def route(db=Depends(get_db)):\n        return db\n    ${LOCAL_IMPORT}\n    return route`,
+        true
+      ],
+      [
+        'try body',
+        `${FASTAPI_IMPORT}\ntry:\n    ${DI_CALL}\nexcept RuntimeError:\n    ${LOCAL_IMPORT}`,
+        true
+      ],
+      [
+        'try body and else',
+        `${FASTAPI_IMPORT}\ntry:\n    ${DI_CALL}\nexcept RuntimeError:\n    ${LOCAL_IMPORT}\nelse:\n    other_db = Depends(get_db)`,
+        true
+      ],
+      [
+        'alternative imports',
+        `try:\n    ${FASTAPI_IMPORT}\n    ${DI_CALL}\nexcept ImportError:\n    ${LOCAL_IMPORT}\n    ${DI_CALL}`,
+        true
+      ],
+      [
+        'try else',
+        `${FASTAPI_IMPORT}\ntry:\n    pass\nexcept RuntimeError:\n    ${LOCAL_IMPORT}\nelse:\n    ${DI_CALL}`,
+        true
+      ],
+      ['if else', `${FASTAPI_IMPORT}\nif flag:\n    ${LOCAL_IMPORT}\nelse:\n    ${DI_CALL}`, true]
+    ])
+  )('resolves FastAPI calls in order within $label ($ending)', async ({ code, expected }) => {
+    expect(
+      (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+    ).toBe(expected);
+  });
+
+  it.each(
+    withPythonLineEndings([
+      [
+        'call after plain import',
+        `${FASTAPI_IMPORT}\nimport os; dependency = Depends(get_db)`,
+        true
+      ],
+      [
+        'call after parenthesized import',
+        'from fastapi import (Depends); dependency = Depends(get_db)',
+        true
+      ],
+      ['import in inline suite', `${FASTAPI_IMPORT}\nif True: ${LOCAL_IMPORT}\n${DI_CALL}`, false]
+    ])
+  )(
+    'handles multiple Python statements on a line for $label ($ending)',
+    async ({ code, expected }) => {
+      expect(
+        (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+      ).toBe(expected);
+    }
+  );
+
+  it.each(
+    withPythonLineEndings([
+      ['parameter', `${FASTAPI_IMPORT}\n\ndef helper(Depends):\n    return Depends(get_db)`, false],
+      [
+        'assignment',
+        `${FASTAPI_IMPORT}\n\ndef helper():\n    Depends = local_wrapper\n    return Depends(get_db)`,
+        false
+      ],
+      [
+        'global shadow',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\n\nload()\ndependency = Depends(get_db)`,
+        false
+      ],
+      [
+        'global FastAPI import',
+        `${LOCAL_IMPORT}\ndef load():\n    global Depends\n    ${FASTAPI_IMPORT}\n\nload()\n\n${ROUTE_DEFAULT}`,
+        true
+      ],
+      [
+        'global read before the module import',
+        `def route():\n    global Depends\n    return Depends(get_db)\n${FASTAPI_IMPORT}`,
+        true
+      ],
+      [
+        'global read after its own import',
+        `${FASTAPI_IMPORT}\ndef route():\n    global Depends\n    ${LOCAL_IMPORT}\n    return Depends(get_db)`,
+        false
+      ],
+      [
+        'nonlocal shadow',
+        `def outer():\n    ${FASTAPI_IMPORT}\n    def load():\n        nonlocal Depends\n        ${LOCAL_IMPORT}\n    load()\n    return Depends(get_db)`,
+        false
+      ],
+      [
+        'nonlocal FastAPI import',
+        `def outer():\n    ${LOCAL_IMPORT}\n    def load():\n        nonlocal Depends\n        ${FASTAPI_IMPORT}\n    load()\n    return Depends(get_db)`,
+        true
+      ],
+      [
+        'later local assignment',
+        `${FASTAPI_IMPORT}\ndef helper():\n    ${DI_CALL}\n    Depends = wrapper`,
+        false
+      ],
+      ['unpacking assignment', `${FASTAPI_IMPORT}\nfirst, *Depends = values\n${DI_CALL}`, false],
+      ['lambda parameter', `${FASTAPI_IMPORT}\nhelper = lambda **Depends: Depends(get_db)`, false]
+    ])
+  )('resolves Python binding sites for $label ($ending)', async ({ code, expected }) => {
+    expect(
+      (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+    ).toBe(expected);
+  });
+
+  it.each(
+    withPythonLineEndings([
+      [
+        'an uncalled global writer',
+        `${FASTAPI_IMPORT}\ndef configure():\n    global Depends\n    ${LOCAL_IMPORT}\n\n${ROUTE_DEFAULT}`,
+        true
+      ],
+      [
+        'an uncalled nonlocal writer',
+        `def outer():\n    ${FASTAPI_IMPORT}\n    def load():\n        nonlocal Depends\n        ${LOCAL_IMPORT}\n    def route(db=Depends(get_db)):\n        return db\n    return route`,
+        true
+      ],
+      [
+        'a writer called after a default',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\n\n${ROUTE_DEFAULT}\nload()`,
+        true
+      ],
+      [
+        'a writer called from an uncalled function',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\ndef main():\n    load()\n${ROUTE_DEFAULT}`,
+        true
+      ],
+      [
+        'a writer called in a sibling branch',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\nif flag:\n    load()\nelse:\n    dependency = Depends(get_db)`,
+        true
+      ],
+      [
+        'a writer called through another function',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\ndef main():\n    load()\nmain()\n${ROUTE_DEFAULT}`,
+        false
+      ],
+      [
+        'a writer called again after a module import',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\nload()\n${FASTAPI_IMPORT}\nload()\n${ROUTE_DEFAULT}`,
+        false
+      ],
+      [
+        'mutually recursive writers',
+        `${FASTAPI_IMPORT}\ndef a():\n    b()\ndef b():\n    global Depends\n    ${LOCAL_IMPORT}\n    a()\na()\n${DI_CALL}`,
+        false
+      ],
+      [
+        'a function body reading the final state',
+        `${FASTAPI_IMPORT}\n@app.on_event("startup")\ndef configure():\n    global Depends\n    ${LOCAL_IMPORT}\ndef route():\n    return Depends(get_db)`,
+        false
+      ]
+    ])
+  )(
+    'applies function writes only where the function runs for $label ($ending)',
+    async ({ code, expected }) => {
+      expect(
+        (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+      ).toBe(expected);
+    }
+  );
+
+  it('bounds the work of replaying deep call chains', async () => {
+    const functions = Array.from({ length: 22 }, (_, index) => {
+      const callee = index === 0 ? 'leaf' : `f${index - 1}`;
+      return `def f${index}():\n    ${callee}()\n    ${callee}()`;
+    });
+    const code = [
+      FASTAPI_IMPORT,
+      `def leaf():\n    global Depends\n    ${LOCAL_IMPORT}`,
+      ...functions,
+      `f${functions.length - 1}()`,
+      ROUTE_DEFAULT
+    ].join('\n');
+
+    const started = performance.now();
+    const patterns = await detectPythonConventions(code);
+    const elapsed = performance.now() - started;
+
+    expect(patterns.some(({ name }) => name === 'FastAPI Depends()')).toBe(false);
+    expect(elapsed).toBeLessThan(2000);
+  }, 60_000);
+
+  it('falls back to source order when a call chain is too deep to replay', async () => {
+    const length = 5_000;
+    const chain = Array.from({ length }, (_, index) => {
+      const callee = index === length - 1 ? 'get_engine' : `f${index + 1}`;
+      return `def f${index}():\n    ${callee}()`;
+    }).join('\n');
+    const engineWrite = '_engine = None\ndef get_engine():\n    global _engine\n    _engine = 1';
+    const dependsWrite = `def get_engine():\n    global Depends\n    ${LOCAL_IMPORT}`;
+
+    const beforeDefault = [FASTAPI_IMPORT, engineWrite, chain, 'f0()', ROUTE_DEFAULT].join('\n');
+    expect(
+      (await detectPythonConventions(beforeDefault)).some(
+        ({ name }) => name === 'FastAPI Depends()'
+      )
+    ).toBe(true);
+
+    const afterDefault = [FASTAPI_IMPORT, dependsWrite, chain, ROUTE_DEFAULT, 'f0()'].join('\n');
+    // The source-order fallback sees the local import before the route default.
+    expect(
+      (await detectPythonConventions(afterDefault)).some(({ name }) => name === 'FastAPI Depends()')
+    ).toBe(false);
+  }, 60_000);
+
+  it.each(
+    withPythonLineEndings([
+      ['a module annotation', `${FASTAPI_IMPORT}\nDepends: Callable\n${ROUTE_DEFAULT}`, true],
+      [
+        'a class annotation',
+        `${FASTAPI_IMPORT}\nclass Routes:\n    Depends: Callable\n    ${DI_CALL}`,
+        true
+      ],
+      [
+        'an unassigned function local',
+        `${FASTAPI_IMPORT}\ndef helper():\n    Depends: Callable\n    return Depends(get_db)`,
+        false
+      ],
+      [
+        'a module annotation with a value',
+        `${FASTAPI_IMPORT}\nDepends: Callable = wrapper\n${ROUTE_DEFAULT}`,
+        false
+      ],
+      [
+        'a class annotation with a value',
+        `${FASTAPI_IMPORT}\nclass Routes:\n    Depends: Callable = wrapper\n    ${DI_CALL}`,
+        false
+      ]
+    ])
+  )(
+    'keeps the existing binding after an annotation without a value for $label ($ending)',
+    async ({ code, expected }) => {
+      expect(
+        (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+      ).toBe(expected);
+    }
+  );
+
+  it.each(
+    withPythonLineEndings([
+      [
+        'local import',
+        `${FASTAPI_IMPORT}\n\ndef helper():\n    ${LOCAL_IMPORT}\n    return Depends(get_db)`,
+        false
+      ],
+      [
+        'conditional import',
+        `${FASTAPI_IMPORT}\nif True:\n    ${LOCAL_IMPORT}\n\n${ROUTE_DEFAULT}`,
+        false
+      ],
+      [
+        'annotation before a shadowed function',
+        `from typing import Annotated\n${FASTAPI_IMPORT}\n\n${ROUTE_ANNOTATION}\n\ndef helper():\n    ${LOCAL_IMPORT}\n    return Depends(get_db)`,
+        true
+      ],
+      [
+        'enclosing function import',
+        `def outer():\n    ${FASTAPI_IMPORT}\n    def inner():\n        return Depends(get_db)\n    return inner()`,
+        true
+      ],
+      [
+        'enclosing function shadow',
+        `${FASTAPI_IMPORT}\ndef outer():\n    ${LOCAL_IMPORT}\n    def inner():\n        return Depends(get_db)\n    return inner()`,
+        false
+      ],
+      [
+        'class shadow outside method scope',
+        `${FASTAPI_IMPORT}\nclass Routes:\n    ${LOCAL_IMPORT}\n    def route(self):\n        return Depends(get_db)`,
+        true
+      ],
+      [
+        'class body shadow',
+        `${FASTAPI_IMPORT}\nclass Routes:\n    ${LOCAL_IMPORT}\n    ${DI_CALL}`,
+        false
+      ],
+      [
+        'annotation before an unrelated reference',
+        `from typing import Annotated\n${FASTAPI_IMPORT}\n${ROUTE_ANNOTATION}\ndef helper():\n    ${LOCAL_IMPORT}\n    return Depends`,
+        true
+      ],
+      ['annotation', `from typing import Annotated\n${FASTAPI_IMPORT}\n${ROUTE_ANNOTATION}`, true],
+      [
+        'local shadow with a string argument',
+        `${FASTAPI_IMPORT}\ndef helper():\n    ${LOCAL_IMPORT}\n    return Depends("option")`,
+        false
+      ],
+      [
+        'conditional shadow with a string argument',
+        `${FASTAPI_IMPORT}\nif True:\n    ${LOCAL_IMPORT}\ndef helper():\n    return Depends("option")`,
+        false
+      ]
+    ])
+  )('preserves FastAPI detection for $label ($ending)', async ({ code, expected }) => {
+    expect(
+      (await detectPythonConventions(code)).some(({ name }) => name === 'FastAPI Depends()')
+    ).toBe(expected);
+  });
+
+  it('detects FastAPI dependency injection and routers from their use', async () => {
+    expect(await detectPythonConventions(ROUTER_MODULE)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' },
       { category: 'routing', name: 'FastAPI APIRouter' }
     ]);
     expect(
-      detectPythonConventions('from fastapi import FastAPI\napp = FastAPI()\napp.include_router(r)')
+      await detectPythonConventions(
+        'from fastapi import FastAPI\napp = FastAPI()\napp.include_router(r)'
+      )
     ).toEqual([{ category: 'routing', name: 'FastAPI APIRouter' }]);
   });
 
-  it('marks a module that declares the primitive itself as its definition', () => {
+  it('marks a module that declares the primitive itself as its definition', async () => {
     const source = [
       'from fastapi import params',
       '',
       'def Depends(dependency=None, *, use_cache=True):',
       '    return params.Depends(dependency=dependency, use_cache=use_cache)'
     ].join('\n');
-    expect(detectPythonConventions(source)).toEqual([
+    expect(await detectPythonConventions(source)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()', definition: true }
     ]);
     const definition = pythonConventionSnippetPattern('dependencyInjection', 'FastAPI Depends()', {
@@ -51,12 +371,14 @@ describe('detectPythonConventions', () => {
     expect(source.match(definition!)?.[0].trim()).toBe('def Depends');
   });
 
-  it('requires the framework before trusting a bare name', () => {
-    expect(detectPythonConventions('def handler(x=Depends(get)):\n    pass')).toEqual([]);
-    expect(detectPythonConventions('from security import Security\ns = Security(1)')).toEqual([]);
+  it('requires the framework before trusting a bare name', async () => {
+    expect(await detectPythonConventions('def handler(x=Depends(get)):\n    pass')).toEqual([]);
+    expect(await detectPythonConventions('from security import Security\ns = Security(1)')).toEqual(
+      []
+    );
   });
 
-  it('binds FastAPI DI names to their fastapi imports', () => {
+  it('binds FastAPI DI names to their fastapi imports', async () => {
     const aliased = [
       'from fastapi import Depends as Inject, FastAPI',
       '',
@@ -65,7 +387,7 @@ describe('detectPythonConventions', () => {
       'def read(db=Inject(get_db)):',
       '    return db'
     ].join('\n');
-    expect(detectPythonConventions(aliased)).toEqual([
+    expect(await detectPythonConventions(aliased)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
 
@@ -75,12 +397,12 @@ describe('detectPythonConventions', () => {
       'def read(user=Sec(checker)):',
       '    return user'
     ].join('\n');
-    expect(detectPythonConventions(aliasedSecurity)).toEqual([
+    expect(await detectPythonConventions(aliasedSecurity)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
   });
 
-  it('does not credit a name bound outside fastapi', () => {
+  it('does not credit a name bound outside fastapi', async () => {
     const shadowed = [
       'from fastapi import FastAPI',
       'from myapp.security import Security',
@@ -88,10 +410,10 @@ describe('detectPythonConventions', () => {
       'app = FastAPI()',
       'security = Security()'
     ].join('\n');
-    expect(detectPythonConventions(shadowed)).toEqual([]);
+    expect(await detectPythonConventions(shadowed)).toEqual([]);
 
     expect(
-      detectPythonConventions('from fastapi import FastAPI\n\nhandled = Depends(get_db)')
+      await detectPythonConventions('from fastapi import FastAPI\n\nhandled = Depends(get_db)')
     ).toEqual([]);
 
     const rebound = [
@@ -100,15 +422,15 @@ describe('detectPythonConventions', () => {
       '',
       'security = Security()'
     ].join('\n');
-    expect(detectPythonConventions(rebound)).toEqual([]);
+    expect(await detectPythonConventions(rebound)).toEqual([]);
 
     const memberCall = 'from fastapi import Depends as Inject\n\nclient.Inject(token)';
-    expect(detectPythonConventions(memberCall)).toEqual([]);
+    expect(await detectPythonConventions(memberCall)).toEqual([]);
   });
 
   it.each(['from myapp.params import Depends', 'import myapp.params as Depends'])(
     'preserves a FastAPI binding before the local import %s',
-    (localImport) => {
+    async (localImport) => {
       const code = [
         'from fastapi import Depends',
         '',
@@ -120,13 +442,13 @@ describe('detectPythonConventions', () => {
         '    return Depends'
       ].join('\n');
 
-      expect(detectPythonConventions(code)).toEqual([
+      expect(await detectPythonConventions(code)).toEqual([
         { category: 'dependencyInjection', name: 'FastAPI Depends()' }
       ]);
     }
   );
 
-  it('resolves FastAPI DI calls against the enclosing scope', () => {
+  it('resolves FastAPI DI calls against the enclosing scope', async () => {
     const fastApiImport = 'from fastapi import Depends';
     const helper = [
       'def helper():',
@@ -136,16 +458,16 @@ describe('detectPythonConventions', () => {
     const route = 'def route(db=Depends(get_db)):\n    return db';
     const conditionalImport = 'if True:\n    from myapp.params import Depends';
 
-    expect.soft(detectPythonConventions(`${fastApiImport}\n\n${helper}`)).toEqual([]);
+    expect.soft(await detectPythonConventions(`${fastApiImport}\n\n${helper}`)).toEqual([]);
     expect
-      .soft(detectPythonConventions(`${fastApiImport}\n${conditionalImport}\n\n${route}`))
+      .soft(await detectPythonConventions(`${fastApiImport}\n${conditionalImport}\n\n${route}`))
       .toEqual([]);
-    expect(detectPythonConventions(`${fastApiImport}\n\n${route}\n\n${helper}`)).toEqual([
+    expect(await detectPythonConventions(`${fastApiImport}\n\n${route}\n\n${helper}`)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
   });
 
-  it('detects FastAPI Depends imported inside a router factory', () => {
+  it('detects FastAPI Depends imported inside a router factory', async () => {
     const code = [
       'from myapp.params import Depends',
       '',
@@ -159,11 +481,13 @@ describe('detectPythonConventions', () => {
     ].join('\n');
 
     expect(
-      detectPythonConventions(code).filter(({ category }) => category === 'dependencyInjection')
+      (await detectPythonConventions(code)).filter(
+        ({ category }) => category === 'dependencyInjection'
+      )
     ).toEqual([{ category: 'dependencyInjection', name: 'FastAPI Depends()' }]);
   });
 
-  it('detects FastAPI Security imported inside a function', () => {
+  it('detects FastAPI Security imported inside a function', async () => {
     const code = [
       'import fastapi',
       'from myapp.auth import Security',
@@ -173,12 +497,12 @@ describe('detectPythonConventions', () => {
       '    return Security(checker)'
     ].join('\n');
 
-    expect(detectPythonConventions(code)).toEqual([
+    expect(await detectPythonConventions(code)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
   });
 
-  it('detects a fallback FastAPI Depends import after ImportError', () => {
+  it('detects a fallback FastAPI Depends import after ImportError', async () => {
     const code = [
       'import fastapi',
       'try:',
@@ -190,12 +514,12 @@ describe('detectPythonConventions', () => {
       '    return db'
     ].join('\n');
 
-    expect(detectPythonConventions(code)).toEqual([
+    expect(await detectPythonConventions(code)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
   });
 
-  it('reads FastAPI imports continued with a backslash', () => {
+  it('reads FastAPI imports continued with a backslash', async () => {
     const continued = [
       'from fastapi import APIRouter, \\',
       '    Depends',
@@ -203,30 +527,30 @@ describe('detectPythonConventions', () => {
       'def read(db=Depends(get_db)):',
       '    return db'
     ].join('\n');
-    expect(detectPythonConventions(continued)).toContainEqual({
+    expect(await detectPythonConventions(continued)).toContainEqual({
       category: 'dependencyInjection',
       name: 'FastAPI Depends()'
     });
   });
 
-  it('keeps import-bound and attribute-qualified FastAPI DI uses', () => {
+  it('keeps import-bound and attribute-qualified FastAPI DI uses', async () => {
     const bare = 'from fastapi import Depends\n\ndef read(db=Depends(get_db)):\n    return db';
-    expect(detectPythonConventions(bare)).toEqual([
+    expect(await detectPythonConventions(bare)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
 
     const moduleAttribute = 'import fastapi\n\nread = fastapi.Depends(get_db)';
-    expect(detectPythonConventions(moduleAttribute)).toEqual([
+    expect(await detectPythonConventions(moduleAttribute)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
 
     const aliasedModule = 'import fastapi as fa\n\nread = fa.Depends(get_db)';
-    expect(detectPythonConventions(aliasedModule)).toEqual([
+    expect(await detectPythonConventions(aliasedModule)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
 
     const paramsAttribute = 'from fastapi import params\n\nread = params.Depends(get_db)';
-    expect(detectPythonConventions(paramsAttribute)).toEqual([
+    expect(await detectPythonConventions(paramsAttribute)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
 
@@ -238,17 +562,17 @@ describe('detectPythonConventions', () => {
       'def read(db=Depends(get_db)):',
       '    return security.Security(db)'
     ].join('\n');
-    expect(detectPythonConventions(packageRelative)).toEqual([
+    expect(await detectPythonConventions(packageRelative)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
 
     const starImport = 'from fastapi import *\n\nread = Depends(get_db)';
-    expect(detectPythonConventions(starImport)).toEqual([
+    expect(await detectPythonConventions(starImport)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' }
     ]);
   });
 
-  it('ignores docstrings, strings and comments', () => {
+  it('ignores docstrings, strings and comments', async () => {
     const documentedOnly = [
       '"""Example:',
       '',
@@ -263,16 +587,16 @@ describe('detectPythonConventions', () => {
       'def helper():',
       '    return None'
     ].join('\n');
-    expect(detectPythonConventions(documentedOnly)).toEqual([]);
+    expect(await detectPythonConventions(documentedOnly)).toEqual([]);
 
     // A real use stays a use: the quoted `def Depends` does not make it a definition.
-    expect(detectPythonConventions(`${documentedOnly}\n${ROUTER_MODULE}`)).toEqual([
+    expect(await detectPythonConventions(`${documentedOnly}\n${ROUTER_MODULE}`)).toEqual([
       { category: 'dependencyInjection', name: 'FastAPI Depends()' },
       { category: 'routing', name: 'FastAPI APIRouter' }
     ]);
   });
 
-  it('does not end a triple-quoted string at an escaped triple quote', () => {
+  it('does not end a triple-quoted string at an escaped triple quote', async () => {
     const escapedDocstring = [
       'from fastapi import FastAPI',
       '',
@@ -283,7 +607,7 @@ describe('detectPythonConventions', () => {
       '',
       'app = FastAPI()'
     ].join('\n');
-    expect(detectPythonConventions(escapedDocstring)).toEqual([]);
+    expect(await detectPythonConventions(escapedDocstring)).toEqual([]);
 
     const escapedSingleQuotedDocstring = [
       'from fastapi import FastAPI',
@@ -295,22 +619,22 @@ describe('detectPythonConventions', () => {
       '',
       'app = FastAPI()'
     ].join('\n');
-    expect(detectPythonConventions(escapedSingleQuotedDocstring)).toEqual([]);
+    expect(await detectPythonConventions(escapedSingleQuotedDocstring)).toEqual([]);
   });
 
-  it('covers Flask blueprints and Django URLconfs', () => {
+  it('covers Flask blueprints and Django URLconfs', async () => {
     expect(
-      detectPythonConventions('from flask import Blueprint\nbp = Blueprint("api", __name__)')
+      await detectPythonConventions('from flask import Blueprint\nbp = Blueprint("api", __name__)')
     ).toEqual([{ category: 'routing', name: 'Flask Blueprint' }]);
     expect(
-      detectPythonConventions('from django.urls import path\nurlpatterns = [path("", view)]')
+      await detectPythonConventions('from django.urls import path\nurlpatterns = [path("", view)]')
     ).toEqual([{ category: 'routing', name: 'Django URLconf' }]);
   });
 
   it('is reported by the generic analyzer for Python files only', async () => {
     const analyzer = new GenericAnalyzer();
     const python = await analyzer.analyze('/repo/app/routers/items.py', ROUTER_MODULE);
-    expect(python.metadata.detectedPatterns).toEqual(detectPythonConventions(ROUTER_MODULE));
+    expect(python.metadata.detectedPatterns).toEqual(await detectPythonConventions(ROUTER_MODULE));
     const javascript = await analyzer.analyze(
       '/repo/app/routes.js',
       '// fastapi docs: router = APIRouter()\nexport const x = 1;'

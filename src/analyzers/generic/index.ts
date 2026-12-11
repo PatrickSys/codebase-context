@@ -209,7 +209,7 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
       metadata.symbolAware = true;
     }
     if (language === 'python') {
-      const detectedPatterns = detectPythonConventions(content);
+      const detectedPatterns = await detectPythonConventions(content);
       if (detectedPatterns.length > 0) metadata.detectedPatterns = detectedPatterns;
     }
 

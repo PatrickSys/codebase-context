@@ -31,6 +31,8 @@ interface PythonConvention {
 
 const FASTAPI_DI_MODULES = new Set(['params', 'security', 'param_functions', 'dependencies']);
 const FASTAPI_DI_PRIMITIVES = new Set(['Depends', 'Security']);
+// Repeated calls can multiply replay work even in small files.
+const MAX_REPLAY_EVENTS = 50_000;
 type FastApiBinding = 'callable' | 'module' | 'other';
 type Branches = ReadonlyMap<number, number>;
 
@@ -209,8 +211,9 @@ function addBinding(bindings: FastApiBindings, write: FastApiBindingEvent): void
 function buildTimeline(
   root: FastApiScope,
   module: FastApiScope,
-  owners: ReadonlyMap<FastApiBindingEvent, FastApiScope>
-): void {
+  owners: ReadonlyMap<FastApiBindingEvent, FastApiScope>,
+  budget: { remaining: number }
+): boolean {
   // Each replay has fresh local bindings. Calls can also change an active enclosing scope.
   const active = new Map<FastApiScope, Map<FastApiScope, FastApiBindings>>();
   const enclosing = new Map<FastApiScope, FastApiBindings>();
@@ -234,11 +237,13 @@ function buildTimeline(
   function run(
     execution: FastApiScope,
     activation?: Pick<FastApiSite, 'order' | 'branches'>
-  ): void {
-    if (active.has(execution)) return;
+  ): boolean {
+    if (active.has(execution)) return true;
     active.set(execution, new Map());
     const callees = new Map<FastApiSite, FastApiScope>();
     for (const event of execution.events) {
+      if (budget.remaining === 0) return false;
+      budget.remaining--;
       const { site } = event;
       // Body events inherit definition-site arms for final-state reads. In a replay,
       // replace those arms with the call-site arms and retain the body's own branches.
@@ -254,7 +259,7 @@ function buildTimeline(
       } else if (event.type === 'invoke') {
         const callee = callees.get(site);
         if (callee) {
-          run(callee, { order: activation?.order ?? event.order, branches });
+          if (!run(callee, { order: activation?.order ?? event.order, branches })) return false;
           callees.delete(site);
         }
       } else {
@@ -270,9 +275,10 @@ function buildTimeline(
       }
     }
     active.delete(execution);
+    return true;
   }
 
-  run(root);
+  return run(root);
 }
 
 function usesFastApiDependencyInjection(root: Node): boolean {
@@ -444,9 +450,14 @@ function usesFastApiDependencyInjection(root: Node): boolean {
     addBinding(owner.bindings, write);
     if (executionScope(write.scope) !== executionScope(owner)) hasDeferredWrites = true;
   }
-  if (hasDeferredWrites) {
-    for (const execution of executions) buildTimeline(execution, module, owners);
-  } else {
+  const budget = { remaining: MAX_REPLAY_EVENTS };
+  if (
+    !hasDeferredWrites ||
+    !executions.every((execution) => buildTimeline(execution, module, owners, budget))
+  ) {
+    if (hasDeferredWrites) {
+      for (const owner of owners.values()) owner.timeline.clear();
+    }
     for (const [write, owner] of owners) addBinding(owner.timeline, write);
   }
   return calls.some((call) => resolveFastApiBinding(call, module) === call.kind);

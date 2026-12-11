@@ -182,6 +182,11 @@ describe('detectPythonConventions', () => {
         false
       ],
       [
+        'a writer called again after a module import',
+        `${FASTAPI_IMPORT}\ndef load():\n    global Depends\n    ${LOCAL_IMPORT}\nload()\n${FASTAPI_IMPORT}\nload()\n${ROUTE_DEFAULT}`,
+        false
+      ],
+      [
         'mutually recursive writers',
         `${FASTAPI_IMPORT}\ndef a():\n    b()\ndef b():\n    global Depends\n    ${LOCAL_IMPORT}\n    a()\na()\n${DI_CALL}`,
         false
@@ -200,6 +205,27 @@ describe('detectPythonConventions', () => {
       ).toBe(expected);
     }
   );
+
+  it('bounds the work of replaying deep call chains', async () => {
+    const functions = Array.from({ length: 22 }, (_, index) => {
+      const callee = index === 0 ? 'leaf' : `f${index - 1}`;
+      return `def f${index}():\n    ${callee}()\n    ${callee}()`;
+    });
+    const code = [
+      FASTAPI_IMPORT,
+      `def leaf():\n    global Depends\n    ${LOCAL_IMPORT}`,
+      ...functions,
+      `f${functions.length - 1}()`,
+      ROUTE_DEFAULT
+    ].join('\n');
+
+    const started = performance.now();
+    const patterns = await detectPythonConventions(code);
+    const elapsed = performance.now() - started;
+
+    expect(patterns.some(({ name }) => name === 'FastAPI Depends()')).toBe(false);
+    expect(elapsed).toBeLessThan(2000);
+  }, 60_000);
 
   it.each(
     withPythonLineEndings([

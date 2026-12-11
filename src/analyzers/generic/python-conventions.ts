@@ -480,7 +480,11 @@ function hasAliasedFastApiCall(code: string): boolean {
 
 const PYTHON_IMPORT =
   /^(?:from[ \t]+(\.*[\w.]*)[ \t]+import[ \t]+(\([\s\S]*?\)|[^\n]*)|import[ \t]+([^\n]+))/;
-const PYTHON_SCOPE_HEADER = /^(?:async[ \t]+)?(def|class)[ \t]+\w+/;
+const PYTHON_SCOPE_HEADER = /^(?:async[ \t]+)?(def|class)[ \t]+[\p{XID_Start}_]\p{XID_Continue}*/u;
+const PYTHON_BLOCK_HEADER =
+  /^(?:(?:async[ \t]+)?(?:with|for)|if|elif|else|try|except|finally|while)(?!\p{XID_Continue})/u;
+const PYTHON_DELIMITER =
+  /(?<!\p{XID_Continue})(?:lambda|for)(?!\p{XID_Continue})|[()[\]{},;]|:(?!=)/gu;
 // Consume dotted names and their trailing whitespace even when there is no call.
 const PYTHON_CALL_CANDIDATE = /(?:(\.)\s*)?\b(\w+)(?:\s*\.\s*(\w+))*\s*(\()?/g;
 
@@ -544,6 +548,90 @@ function* pythonLogicalLines(code: string): Iterable<{ indent: number; statement
   }
 }
 
+type PythonDelimiter =
+  | { kind: 'punctuation'; index: number; token: string; depth: number }
+  | { kind: 'lambda-body'; index: number; names: Map<string, FastApiBinding> }
+  | { kind: 'lambda-end'; index: number };
+
+function bindTextParameter(code: string, start: number, names: Map<string, FastApiBinding>): void {
+  const name = /^\s*(?:\*{1,2}\s*)?([\p{XID_Start}_]\p{XID_Continue}*)/u.exec(
+    code.slice(start)
+  )?.[1];
+  if (name) names.set(name, 'other');
+}
+
+// Strings and comments are already masked. Track lambda colons and parameter commas
+// separately from the delimiters of the surrounding function, block, or expression.
+function* pythonDelimiters(code: string): Iterable<PythonDelimiter> {
+  const lambdas: Array<{ depth: number; inBody: boolean; names: Map<string, FastApiBinding> }> = [];
+  let depth = 0;
+  for (const { 0: token, index } of code.matchAll(PYTHON_DELIMITER)) {
+    if (token === 'lambda') {
+      const names = new Map<string, FastApiBinding>();
+      bindTextParameter(code, index + token.length, names);
+      lambdas.push({ depth, inBody: false, names });
+      continue;
+    }
+    if ('([{'.includes(token)) {
+      yield { kind: 'punctuation', index, token, depth };
+      depth++;
+      continue;
+    }
+
+    let lambda = lambdas.at(-1);
+    while (lambda?.depth === depth && lambda.inBody) {
+      lambdas.pop();
+      yield { kind: 'lambda-end', index };
+      lambda = lambdas.at(-1);
+    }
+    if (lambda?.depth === depth) {
+      if (token === ':') {
+        lambda.inBody = true;
+        yield { kind: 'lambda-body', index, names: lambda.names };
+        continue;
+      }
+      if (token === ',') {
+        bindTextParameter(code, index + 1, lambda.names);
+        continue;
+      }
+    }
+    if (')]}'.includes(token)) depth--;
+    yield { kind: 'punctuation', index, token, depth };
+  }
+}
+
+function pythonHeaderColon(statement: string, parameters?: Map<string, FastApiBinding>): number {
+  let inParameters = false;
+  for (const delimiter of pythonDelimiters(statement)) {
+    if (delimiter.kind !== 'punctuation') continue;
+    const { token, depth, index } = delimiter;
+    if (depth === 0 && token === ':') return index;
+    if (parameters && depth === 0 && token === '(') {
+      inParameters = true;
+      bindTextParameter(statement, index + 1, parameters);
+    } else if (depth === 0 && token === ')') {
+      parameters = undefined;
+      inParameters = false;
+    } else if (parameters && inParameters && depth === 1 && token === ',') {
+      bindTextParameter(statement, index + 1, parameters);
+    }
+  }
+  return statement.length;
+}
+
+function* pythonSimpleStatements(suite: string): Iterable<string> {
+  let start = 0;
+  if (suite.includes(';')) {
+    for (const delimiter of pythonDelimiters(suite)) {
+      if (delimiter.kind === 'punctuation' && delimiter.token === ';' && delimiter.depth === 0) {
+        yield suite.slice(start, delimiter.index).trimStart();
+        start = delimiter.index + 1;
+      }
+    }
+  }
+  yield suite.slice(start).trimStart();
+}
+
 function resolveTextImport(scope: FastApiImportScope, name: string): FastApiBinding | undefined {
   for (let current: FastApiImportScope | null = scope; current; current = current.parent) {
     const explicit = current.names.get(name);
@@ -553,41 +641,80 @@ function resolveTextImport(scope: FastApiImportScope, name: string): FastApiBind
   return undefined;
 }
 
+function hasFastApiTextCall(code: string, scope: FastApiImportScope): boolean {
+  for (const [, leadingDot, name, attribute, call] of code.matchAll(PYTHON_CALL_CANDIDATE)) {
+    if (!call || leadingDot || (attribute && !FASTAPI_DI_PRIMITIVES.has(attribute))) continue;
+    if (resolveTextImport(scope, name) === (attribute ? 'module' : 'callable')) return true;
+  }
+  return false;
+}
+
+function hasFastApiTextCallInExpression(statement: string, scope: FastApiImportScope): boolean {
+  if (!statement.includes('lambda')) return hasFastApiTextCall(statement, scope);
+  const scopes = [scope];
+  let start = 0;
+  for (const delimiter of pythonDelimiters(statement)) {
+    if (delimiter.kind === 'punctuation') continue;
+    const current = scopes[scopes.length - 1];
+    if (hasFastApiTextCall(statement.slice(start, delimiter.index), current)) return true;
+    start = delimiter.index;
+    if (delimiter.kind === 'lambda-body') {
+      scopes.push({
+        indent: current.indent,
+        isClass: false,
+        parent: current.isClass ? current.parent : current,
+        names: delimiter.names,
+        starImport: false
+      });
+      start++;
+    } else {
+      scopes.pop();
+    }
+  }
+  return hasFastApiTextCall(statement.slice(start), scopes[scopes.length - 1]);
+}
+
 // Keep the import-based detector for files outside the Tree-sitter byte budget.
 function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
   const scopes: FastApiImportScope[] = [
     { indent: -1, isClass: false, parent: null, names: new Map(), starImport: false }
   ];
   const statements: Array<{ scope: FastApiImportScope; code: string }> = [];
+  const recordStatement = (code: string, scope: FastApiImportScope): void => {
+    if (code && !recordTextImports(code, scope)) statements.push({ scope, code });
+  };
   for (const { indent, statement } of pythonLogicalLines(code)) {
     let scope = scopes[scopes.length - 1];
     while (indent <= scope.indent) {
       scopes.pop();
       scope = scopes[scopes.length - 1];
     }
-    if (recordTextImports(statement, scope)) continue;
-
-    // Defaults and annotations belong to the enclosing scope, like decorators.
     const header = PYTHON_SCOPE_HEADER.exec(statement);
-    statements.push({ scope, code: header ? statement.slice(header[0].length) : statement });
-    if (header) {
-      scopes.push({
-        indent,
-        isClass: header[1] === 'class',
-        parent: scope.isClass ? scope.parent : scope,
-        names: new Map(),
-        starImport: false
-      });
+    if (!header && !PYTHON_BLOCK_HEADER.test(statement)) {
+      recordStatement(statement, scope);
+      continue;
+    }
+
+    const bodyScope = header
+      ? {
+          indent,
+          isClass: header[1] === 'class',
+          parent: scope.isClass ? scope.parent : scope,
+          names: new Map<string, FastApiBinding>(),
+          starImport: false
+        }
+      : scope;
+    // Defaults and annotations belong to the enclosing scope, like decorators.
+    const tail = header ? statement.slice(header[0].length) : statement;
+    const colon = pythonHeaderColon(tail, header?.[1] === 'def' ? bodyScope.names : undefined);
+    statements.push({ scope, code: tail.slice(0, colon) });
+    if (header) scopes.push(bodyScope);
+    for (const bodyStatement of pythonSimpleStatements(tail.slice(colon + 1))) {
+      recordStatement(bodyStatement, bodyScope);
     }
   }
 
-  return statements.some(({ scope, code: statement }) => {
-    for (const [, leadingDot, name, attribute, call] of statement.matchAll(PYTHON_CALL_CANDIDATE)) {
-      if (!call || leadingDot || (attribute && !FASTAPI_DI_PRIMITIVES.has(attribute))) continue;
-      if (resolveTextImport(scope, name) === (attribute ? 'module' : 'callable')) return true;
-    }
-    return false;
-  });
+  return statements.some(({ scope, code }) => hasFastApiTextCallInExpression(code, scope));
 }
 
 async function detectFastApiDependencyInjection(

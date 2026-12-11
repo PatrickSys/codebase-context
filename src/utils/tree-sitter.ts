@@ -695,11 +695,20 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
   let yamlFlowDepth = 0;
   let yamlQuoteEnd: number | undefined;
   let yamlBlockScalar: YamlBlockScalar | undefined;
+  let yamlBlockNode: YamlBlockNode | undefined;
+  let yamlLineStart = isYaml && source[0] === '\uFEFF' ? 1 : 0;
+  let continuesYamlPlainScalar = false;
   // A kept plain-scalar hash blocks new nodes until a line break or flow separator.
   let inPlainHashLine = false;
 
-  for (let index = 0; index < chars.length; index += 1) {
+  for (let index = yamlLineStart; index < chars.length; index += 1) {
     const char = chars[index];
+    const startsYamlLine =
+      isYaml &&
+      (index === yamlLineStart ||
+        source[index - 1] === '\n' ||
+        (source[index - 1] === '\r' && char !== '\n'));
+    if (startsYamlLine) yamlLineStart = index;
 
     if (quote) {
       const yamlSingleQuote = isYaml && quote === "'";
@@ -718,17 +727,33 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
 
     if (char === '\n' || char === '\r') inPlainHashLine = false;
 
-    if (
-      yamlBlockScalar &&
-      yamlFlowDepth === 0 &&
-      (source[index - 1] === '\n' || (source[index - 1] === '\r' && char !== '\n'))
-    ) {
+    if (yamlBlockScalar && startsYamlLine) {
       const lineEnd = getYamlBlockScalarBodyEnd(source, index, yamlBlockScalar);
       if (lineEnd !== undefined) {
         index = source[lineEnd] === '\r' && source[lineEnd + 1] === '\n' ? lineEnd + 1 : lineEnd;
         continue;
       }
       yamlBlockScalar = undefined;
+    }
+
+    if (startsYamlLine) {
+      continuesYamlPlainScalar = false;
+      if (yamlBlockNode) {
+        let content = index;
+        while (source[content] === ' ') content += 1;
+        const indent = content - index;
+        while (source[content] === '\t' || source[content] === ' ') content += 1;
+        // Blank lines are allowed within a plain scalar.
+        if (!isYamlLineEnd(source[content])) {
+          if (
+            indent <= yamlBlockNode.parentIndent ||
+            (indent === 0 && isYamlDocumentMarker(source, index))
+          ) {
+            yamlBlockNode = undefined;
+          }
+          continuesYamlPlainScalar = yamlBlockNode?.kind === 'plain';
+        }
+      }
     }
 
     if (yamlFlowDepth > 0) {
@@ -750,9 +775,10 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
     }
 
     const inYamlFlow = yamlFlowDepth > 0;
-    const canOpenNode = !inPlainHashLine;
+    const canOpenNode = !inPlainHashLine && !continuesYamlPlainScalar;
     if (canOpenNode && isYaml && !inYamlFlow && (char === '|' || char === '>')) {
-      yamlBlockScalar = getYamlBlockScalar(source, index);
+      yamlBlockScalar = getYamlBlockScalar(source, index, yamlLineStart);
+      if (yamlBlockScalar) yamlBlockNode = undefined;
     }
 
     if (
@@ -762,12 +788,19 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
       startsYamlNode(source, index, inYamlFlow, yamlQuoteEnd)
     ) {
       yamlFlowDepth += 1;
+      yamlBlockNode = undefined;
       continue;
     }
 
     if (canOpenNode && opensString(source, index, delimiters.quotes, inYamlFlow, yamlQuoteEnd)) {
       quote = char;
+      yamlBlockNode = undefined;
       continue;
+    }
+
+    // A kept hash can appear in a plain key before its mapping separator.
+    if (isYaml && !inYamlFlow && !continuesYamlPlainScalar && !yamlBlockScalar) {
+      yamlBlockNode = trackYamlBlockNode(source, index, yamlLineStart, yamlBlockNode);
     }
 
     const block = delimiters.block?.find(([opening]) => source.startsWith(opening, index));
@@ -784,6 +817,7 @@ function maskDelimitedComments(source: string, delimiters: CommentDelimiters): s
       !delimiters.notLine?.some((opening) => source.startsWith(opening, index)) &&
       (!delimiters.lineNeedsSpaceBefore || isLineStartOrAfterSpace(source, index))
     ) {
+      if (yamlBlockNode?.kind === 'plain') yamlBlockNode = undefined;
       while (index < chars.length && chars[index] !== '\n' && chars[index] !== '\r') {
         chars[index] = ' ';
         index += 1;
@@ -879,6 +913,12 @@ function yamlNodeBoundary(
 }
 
 const YAML_DOCUMENT_MARKER = /(?:---|\.\.\.)(?=[ \t\r\n]|$)/y;
+const YAML_NON_PLAIN_START = /[#,[\]{}&*!|>'"%@`]/;
+
+interface YamlBlockNode {
+  kind: 'pending' | 'plain';
+  parentIndent: number;
+}
 
 interface YamlBlockScalar {
   parentIndent: number;
@@ -889,7 +929,53 @@ function isYamlLineEnd(char: string | undefined): boolean {
   return char === undefined || char === '\n' || char === '\r';
 }
 
-function getYamlBlockScalar(source: string, index: number): YamlBlockScalar | undefined {
+function isYamlDocumentMarker(source: string, lineStart: number): boolean {
+  YAML_DOCUMENT_MARKER.lastIndex = lineStart;
+  return YAML_DOCUMENT_MARKER.test(source);
+}
+
+function trackYamlBlockNode(
+  source: string,
+  index: number,
+  lineStart: number,
+  node: YamlBlockNode | undefined
+): YamlBlockNode | undefined {
+  const char = source[index];
+  const next = source[index + 1];
+  const separates = isYamlLineEnd(next) || next === ' ' || next === '\t';
+  if (char === ':' && separates) {
+    return {
+      kind: 'pending',
+      parentIndent: getYamlNodeParentIndent(source, index, index, lineStart)
+    };
+  }
+  if (
+    node?.kind === 'plain' ||
+    char === ' ' ||
+    char === '\t' ||
+    isYamlLineEnd(char) ||
+    !isLineStartOrAfterSpace(source, index) ||
+    YAML_NON_PLAIN_START.test(char)
+  )
+    return node;
+  if (index === lineStart && isYamlDocumentMarker(source, index)) return undefined;
+
+  const boundary = yamlNodeBoundary(source, index, false, undefined);
+  if (boundary === undefined) return node;
+  if ((char === '-' || char === '?') && separates) {
+    return { kind: 'pending', parentIndent: index - lineStart };
+  }
+  // A plain scalar on a later line can fold at any indent past its enclosing indicator.
+  const parentIndent =
+    node?.parentIndent ?? getYamlNodeParentIndent(source, index, boundary, lineStart);
+  return { kind: 'plain', parentIndent };
+}
+
+function getYamlBlockScalar(
+  source: string,
+  index: number,
+  lineStart: number
+): YamlBlockScalar | undefined {
   let suffix = index + 1;
   const chompingFirst = source[suffix] === '+' || source[suffix] === '-';
   if (chompingFirst) suffix += 1;
@@ -902,24 +988,21 @@ function getYamlBlockScalar(source: string, index: number): YamlBlockScalar | un
   while (source[end] === ' ' || source[end] === '\t') end += 1;
   if (!isYamlLineEnd(source[end]) && !(end > suffix && source[end] === '#')) return undefined;
 
-  const parentIndent = getYamlBlockScalarIndent(source, index);
-  if (parentIndent === undefined) return undefined;
+  const boundary = yamlNodeBoundary(source, index, false, undefined);
+  if (boundary === undefined) return undefined;
+  const parentIndent = getYamlNodeParentIndent(source, index, boundary, lineStart);
   return {
     parentIndent,
     contentIndent: hasIndent ? Math.max(parentIndent, 0) + Number(digit) : undefined
   };
 }
 
-function getYamlBlockScalarIndent(source: string, index: number): number | undefined {
-  const boundary = yamlNodeBoundary(source, index, false, undefined);
-  if (boundary === undefined) return undefined;
-
-  let lineStart = index;
-  while (lineStart > 0 && source[lineStart - 1] !== '\n' && source[lineStart - 1] !== '\r') {
-    lineStart -= 1;
-  }
-  if (lineStart === 0 && source[0] === '\uFEFF') lineStart += 1;
-
+function getYamlNodeParentIndent(
+  source: string,
+  index: number,
+  boundary: number,
+  lineStart: number
+): number {
   const indicator = source[boundary];
   if (indicator === '-' || indicator === '?') return boundary - lineStart;
 
@@ -937,10 +1020,7 @@ function getYamlBlockScalarBodyEnd(
   let content = lineStart;
   while (source[content] === ' ') content += 1;
   const indent = content - lineStart;
-  if (indent === 0) {
-    YAML_DOCUMENT_MARKER.lastIndex = lineStart;
-    if (YAML_DOCUMENT_MARKER.test(source)) return undefined;
-  }
+  if (indent === 0 && isYamlDocumentMarker(source, lineStart)) return undefined;
   while (source[content] === '\t' || source[content] === ' ') content += 1;
   if (isYamlLineEnd(source[content])) return content;
 

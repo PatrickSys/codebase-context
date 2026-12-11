@@ -1247,6 +1247,19 @@ describe('identifier anchors in lexical rescue', () => {
       }
     );
 
+    it('rejects a YAML comment after a pipe in a plain scalar continuation', async () => {
+      const file = 'deploy/notes.yaml';
+      const source = 'note: first\n  |\n  # WIDGET_RETRY_LIMIT\nnext: 1\n';
+      const fixture = await searchFixture([{ ...lineChunk(file, 1, source), language: 'yaml' }]);
+      try {
+        expect(
+          basenames(await fixture.search('How is WIDGET_RETRY_LIMIT used in the note?'))
+        ).toEqual([]);
+      } finally {
+        await fixture.cleanup();
+      }
+    });
+
     it('keeps a real identifier match when comment-only chunks fill the candidate window', async () => {
       const fixture = await searchFixture([
         ...Array.from({ length: 800 }, (_, index) =>

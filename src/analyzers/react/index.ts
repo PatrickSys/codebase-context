@@ -679,45 +679,20 @@ interface ContextBindings {
   importedNamespaces: Set<string>;
 }
 
-async function collectContextBindings(
-  program: TSESTree.Program,
-  filePath: string
-): Promise<ContextBindings> {
-  const created = new Set<string>();
-  const createdAny = new Set<string>();
-  const imported = new Set<string>();
-  const importedNamespaces = new Set<string>();
+function getContextFactory(program: TSESTree.Program) {
   const reactFactories = new Set<string>();
   const reactNamespaces = new Set<string>(['React']);
-  const defaultImports = new Map<string, string>();
-
   for (const statement of program.body) {
-    if (statement.type !== 'ImportDeclaration') continue;
-    const fromReact = statement.source.value === 'react';
+    if (statement.type !== 'ImportDeclaration' || statement.source.value !== 'react') continue;
     for (const specifier of statement.specifiers) {
-      const localName = specifier.local.name;
-      if (specifier.type === 'ImportSpecifier') {
-        const importedName = getModuleExportedName(specifier.imported);
-        if (fromReact && importedName === 'createContext') reactFactories.add(localName);
-        if (localName.endsWith('Context') || importedName.endsWith('Context')) {
-          imported.add(localName);
-        }
-      } else {
-        if (fromReact) reactNamespaces.add(localName);
-        else importedNamespaces.add(localName);
-        if (localName.endsWith('Context')) imported.add(localName);
-        else if (
-          !fromReact &&
-          statement.importKind !== 'type' &&
-          specifier.type === 'ImportDefaultSpecifier'
-        ) {
-          defaultImports.set(localName, statement.source.value);
-        }
+      if (specifier.type !== 'ImportSpecifier') reactNamespaces.add(specifier.local.name);
+      else if (getModuleExportedName(specifier.imported) === 'createContext') {
+        reactFactories.add(specifier.local.name);
       }
     }
   }
 
-  const contextFactory = (initializer: TSESTree.Expression | null): 'react' | 'other' | null => {
+  return (initializer: TSESTree.Node | null): 'react' | 'other' | null => {
     const node = unwrapContextExpression(initializer);
     if (node?.type !== 'CallExpression') return null;
     const callee = node.callee;
@@ -735,6 +710,42 @@ async function collectContextBindings(
     }
     return null;
   };
+}
+
+async function collectContextBindings(
+  program: TSESTree.Program,
+  filePath: string
+): Promise<ContextBindings> {
+  const created = new Set<string>();
+  const createdAny = new Set<string>();
+  const imported = new Set<string>();
+  const importedNamespaces = new Set<string>();
+  const defaultImports = new Map<string, string>();
+  const contextFactory = getContextFactory(program);
+
+  for (const statement of program.body) {
+    if (statement.type !== 'ImportDeclaration') continue;
+    const fromReact = statement.source.value === 'react';
+    for (const specifier of statement.specifiers) {
+      const localName = specifier.local.name;
+      if (specifier.type === 'ImportSpecifier') {
+        const importedName = getModuleExportedName(specifier.imported);
+        if (localName.endsWith('Context') || importedName.endsWith('Context')) {
+          imported.add(localName);
+        }
+      } else {
+        if (!fromReact) importedNamespaces.add(localName);
+        if (localName.endsWith('Context')) imported.add(localName);
+        else if (
+          !fromReact &&
+          statement.importKind !== 'type' &&
+          specifier.type === 'ImportDefaultSpecifier'
+        ) {
+          defaultImports.set(localName, statement.source.value);
+        }
+      }
+    }
+  }
 
   for (const declaration of topLevelVariables(program)) {
     for (const declarator of declaration.declarations) {
@@ -794,10 +805,11 @@ function* topLevelVariables(program: TSESTree.Program): Iterable<TSESTree.Variab
 }
 
 function hasDefaultContextExport(program: TSESTree.Program): boolean {
+  const contextFactory = getContextFactory(program);
   const isContextCall = (node: TSESTree.Node | null): boolean =>
     node?.type === 'CallExpression' &&
     !(node.callee.type === 'MemberExpression' && node.callee.computed) &&
-    getCalleeName(node.callee) === 'createContext';
+    contextFactory(node) !== null;
   const defaultNames = new Set<string>();
   for (const statement of program.body) {
     if (statement.type === 'ExportDefaultDeclaration') {

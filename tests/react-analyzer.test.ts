@@ -46,6 +46,34 @@ export namespace ${outer} {
     ['underscored basename with extension', './auth_context.tsx', null, null, true],
     ['direct default export', './auth', 'auth.ts', 'export default createContext(0);', true],
     [
+      'direct default export from a renamed React factory',
+      './auth',
+      'auth.ts',
+      "import { createContext as makeContext } from 'react'; export default makeContext(0);",
+      true
+    ],
+    [
+      'default-exported constant from a renamed React factory',
+      './auth',
+      'auth.ts',
+      "import { createContext as makeContext } from 'react'; const Auth = makeContext(0); export default Auth;",
+      true
+    ],
+    [
+      'default export from an aliased React namespace',
+      './auth',
+      'auth.ts',
+      "import * as R from 'react'; export default R.createContext(0);",
+      true
+    ],
+    [
+      'default export from a renamed non-React factory',
+      './auth',
+      'auth.ts',
+      "import { createContext as makeContext } from 'other-lib'; export default makeContext(0);",
+      false
+    ],
+    [
       'default export of a wrapped context',
       './auth',
       'auth.ts',

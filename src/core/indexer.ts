@@ -1439,9 +1439,13 @@ export class CodebaseIndexer {
           continue;
         }
 
-        // Check file size
+        // Check file type and size
         try {
           const stats = await fs.stat(sourcePath.path);
+          if (!stats.isFile()) {
+            addSkippedFile(scan, file, 'not a regular file', this.rootPath);
+            continue;
+          }
           if (stats.size > this.maxFileSize) {
             if (warnOnLargeFiles)
               console.warn(`Skipping large file: ${file} (${stats.size} bytes)`);

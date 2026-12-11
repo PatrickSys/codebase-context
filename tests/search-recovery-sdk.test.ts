@@ -1,7 +1,7 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fork, type ChildProcess } from 'node:child_process';
+import { execFileSync, fork, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -10,6 +10,7 @@ import { IndexSignalSchema } from '../src/core/index-signal.js';
 import { afterEach, expect, it } from 'vitest';
 import { CodebaseIndexer } from '../src/core/indexer.js';
 import { resolveIndexArtifact } from '../src/core/index-generation.js';
+import { readManifest } from '../src/core/manifest.js';
 import { makePaths } from '../src/project-state.js';
 import { handle as searchTool } from '../src/tools/search-codebase.js';
 import type { ToolContext } from '../src/tools/types.js';
@@ -197,6 +198,29 @@ it('indexes addedWhileClosed.ts before a restarted SDK session reports ready', a
     ])
   );
 }, 30000);
+
+it.skipIf(process.platform === 'win32')(
+  'reports ready after restarting with a source-named FIFO and leaves it out of the index',
+  async () => {
+    await fixture();
+    const first = await server();
+    await status(first.client, 'ready');
+    await first.client.close();
+
+    execFileSync('mkfifo', [path.join(root, 'dormant.ts')]);
+
+    const restarted = await server();
+    const response = await restarted.client.callTool(
+      { name: 'get_indexing_status', arguments: {} },
+      undefined,
+      { timeout: 15000 }
+    );
+    expect(decode(response)).toMatchObject({ status: 'ready', project: { indexStatus: 'ready' } });
+    const manifest = await readManifest(await resolveIndexArtifact(root, 'manifest.json'));
+    expect(manifest?.files).toEqual({ 'route.ts': expect.any(String) });
+  },
+  30000
+);
 
 it('withholds localOnly.ts when .gitignore changes while the SDK session is closed', async () => {
   const source = 'export function deliberatelyLocalNote() { return 2; }';

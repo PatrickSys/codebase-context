@@ -69,6 +69,7 @@ import {
 } from '../utils/internal-source-resolver.js';
 
 const DEFAULT_MAX_CHUNKS = 5000;
+const MAX_PATTERN_SNIPPET_LENGTH = 400;
 
 class SourceSnapshotChangedError extends Error {}
 
@@ -101,6 +102,41 @@ import {
 } from './index-generation.js';
 
 let cachedToolVersion: string | null = null;
+
+function extractPatternSnippet(
+  content: string,
+  searchText: string,
+  pattern: RegExp
+): string | undefined {
+  // Analyzers can mask comments or strings in searchText while preserving raw source offsets.
+  const match = new RegExp(pattern).exec(searchText);
+  if (!match) return undefined;
+
+  const matchStart = match.index;
+  const lineStart = matchStart > 0 ? content.lastIndexOf('\n', matchStart - 1) + 1 : 0;
+  const start = lineStart > 1 ? content.lastIndexOf('\n', lineStart - 2) + 1 : 0;
+  let end = matchStart + match[0].length;
+  for (let linesAfter = 0; linesAfter <= 3; linesAfter++) {
+    const newline = content.indexOf('\n', end);
+    if (newline === -1) {
+      end = content.length;
+      break;
+    }
+    end = linesAfter < 3 ? newline + 1 : newline;
+  }
+  if (end - start <= MAX_PATTERN_SNIPPET_LENGTH) return content.slice(start, end).trim();
+
+  // Leave room for both cut markers and keep the start of even a very long match visible.
+  const windowLength = MAX_PATTERN_SNIPPET_LENGTH - 2;
+  const contextBefore = Math.max(0, Math.floor((windowLength - match[0].length) / 2));
+  const windowStart = Math.max(start, Math.min(matchStart - contextBefore, end - windowLength));
+  const windowEnd = windowStart + windowLength;
+  const snippet = content
+    .slice(windowStart, windowEnd)
+    .replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')
+    .trim();
+  return `${windowStart > start ? '…' : ''}${snippet}${windowEnd < end ? '…' : ''}`;
+}
 
 async function getToolVersion(): Promise<string> {
   if (cachedToolVersion) return cachedToolVersion;
@@ -813,24 +849,6 @@ export class CodebaseIndexer {
             // Detect generic patterns from code
             patternDetector.detectFromCode(content, file);
 
-            // Helper to extract code snippet around a pattern. The pattern runs on
-            // `searchText`, which an analyzer may mask (Python: no comments or strings)
-            // with offsets preserved, so the snippet is still sliced from the raw content.
-            const extractSnippet = (
-              pattern: RegExp,
-              searchText: string,
-              linesBefore = 1,
-              linesAfter = 3
-            ): string | undefined => {
-              const match = searchText.match(pattern);
-              if (!match) return undefined;
-              const lines = content.split('\n');
-              const matchIndex = searchText.substring(0, match.index).split('\n').length - 1;
-              const start = Math.max(0, matchIndex - linesBefore);
-              const end = Math.min(lines.length, matchIndex + linesAfter + 1);
-              return lines.slice(start, end).join('\n').trim();
-            };
-
             // Get file date for pattern momentum tracking
             // Try multiple path formats since git uses forward slashes
             const normalizedRelPath = path.relative(this.rootPath, file).replace(/\\/g, '/');
@@ -859,7 +877,7 @@ export class CodebaseIndexer {
                 let snippet: string | undefined;
                 if (snippetPattern) {
                   snippetSearchText ??= analyzer?.getSnippetSearchText?.(content, file) ?? content;
-                  snippet = extractSnippet(snippetPattern, snippetSearchText);
+                  snippet = extractPatternSnippet(content, snippetSearchText, snippetPattern);
                 }
                 patternDetector.track(
                   pattern.category,

@@ -5,21 +5,83 @@ import { promisify } from 'node:util';
 import ignore, { type Ignore } from 'ignore';
 
 const execFileAsync = promisify(execFile);
+const caseSettings = new Map<string, { version: string; value: Promise<boolean> }>();
 
-async function gitIgnoresCase(rootPath: string): Promise<boolean> {
+// Git booleans can be bare keys (true) or explicit empty values (false).
+function localBoolean(contents: string, key: string): boolean | undefined {
+  let section = '';
+  let value: string | undefined;
+  for (const raw of contents.split(/\r?\n/)) {
+    const line = raw.split(/[;#]/, 1)[0].trim().toLowerCase();
+    if (line.startsWith('[')) {
+      section = line.slice(1, -1);
+      continue;
+    }
+    const setting = /^([\w-]+)(?:\s*=\s*(.*))?$/.exec(line);
+    if (setting && `${section}.${setting[1]}` === key) {
+      value = setting[2]?.replace(/^"(.*)"$/, '$1') ?? 'true';
+    }
+  }
+  if (value === undefined) return undefined;
+  if (/^(?:false|no|off|0)?$/.test(value)) return false;
+  if (/^(?:true|yes|on|1)$/.test(value)) return true;
+  return undefined;
+}
+
+async function gitIgnoresCase(
+  root: string,
+  config: string,
+  worktreeConfig: string
+): Promise<boolean> {
   try {
     const { stdout } = await execFileAsync(
       'git',
       ['config', '--bool', '--get', 'core.ignorecase'],
       {
-        cwd: rootPath
+        cwd: root
       }
     );
-    return stdout.trim() === 'true';
-  } catch {
-    // Git defaults to case-sensitive matching when unset or unavailable.
-    return false;
+    return stdout.trim() !== 'false';
+  } catch (error) {
+    // A numeric exit status means Git ran but couldn't supply a boolean.
+    if (error instanceof Error && 'code' in error && typeof error.code === 'number') return true;
+    // Without Git, use only explicit local values. Unknown keeps ignore's case folding.
+    let contents = await fs.readFile(config, 'utf8').catch(() => '');
+    if (localBoolean(contents, 'extensions.worktreeconfig')) {
+      const overrides = await fs.readFile(worktreeConfig, 'utf8').catch(() => '');
+      contents += `\n${overrides}`;
+    }
+    return localBoolean(contents, 'core.ignorecase') !== false;
   }
+}
+
+async function configVersion(file: string): Promise<string> {
+  const stat = await fs.stat(file, { bigint: true }).catch(() => undefined);
+  return stat ? `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}` : '';
+}
+
+async function projectIgnoreCase(root: string, gitFile: boolean): Promise<boolean> {
+  let gitDir = path.join(root, '.git');
+  let common = '';
+  if (gitFile) {
+    // Submodules and linked worktrees point at their Git directory.
+    const pointer = await fs.readFile(gitDir, 'utf8').catch(() => '');
+    const target = /^gitdir: (.+)/.exec(pointer)?.[1];
+    if (!target) return true;
+    gitDir = path.resolve(root, target);
+    common = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => '');
+  }
+
+  // Share the lookup across requests, but pick up config edits on the next scan.
+  const config = path.resolve(gitDir, common.trim(), 'config');
+  const worktreeConfig = path.join(gitDir, 'config.worktree');
+  const version = `${config}:${await configVersion(config)}:${await configVersion(worktreeConfig)}`;
+  const cached = caseSettings.get(root);
+  if (cached?.version === version) return cached.value;
+
+  const value = gitIgnoresCase(root, config, worktreeConfig);
+  caseSettings.set(root, { version, value });
+  return value;
 }
 
 function scopePatterns(contents: string, directory: string): string[] {
@@ -52,7 +114,21 @@ export function createGitignoreMatcher(
   rootPath: string
 ): (relativeFile: string) => Promise<boolean> {
   const matchers = new Map<string, Ignore | null>();
-  let ignoreCase: Promise<boolean> | undefined;
+  const settings = new Map<string, boolean>();
+
+  // Only walk for repository boundaries when there are local rules to compile.
+  async function caseFor(directory: string): Promise<boolean> {
+    const cached = settings.get(directory);
+    if (cached !== undefined) return cached;
+    const root = path.resolve(rootPath, directory);
+    const marker = await fs.lstat(path.join(root, '.git')).catch(() => undefined);
+    const value =
+      !marker && directory !== '.'
+        ? await caseFor(path.posix.dirname(directory))
+        : await projectIgnoreCase(root, marker?.isFile() ?? false);
+    settings.set(directory, value);
+    return value;
+  }
 
   async function matcherFor(directory: string): Promise<Ignore | null> {
     const cached = matchers.get(directory);
@@ -68,8 +144,7 @@ export function createGitignoreMatcher(
         const ignoreFile = path.join(rootPath, directory, '.gitignore');
         if ((await fs.lstat(ignoreFile)).isFile()) {
           const contents = await fs.readFile(ignoreFile, 'utf8');
-          ignoreCase ??= gitIgnoresCase(rootPath);
-          const local = ignore.default({ ignoreCase: await ignoreCase });
+          const local = ignore.default({ ignoreCase: await caseFor(directory) });
           if (inherited) local.add(inherited);
           matcher = local.add(isRoot ? contents : scopePatterns(contents, directory));
         }

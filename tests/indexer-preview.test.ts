@@ -176,6 +176,86 @@ describe('index preview enumeration', () => {
     expect((await indexer.previewFiles()).eligibleFiles).toEqual([]);
   });
 
+  it.each([
+    { setting: 'true', eligible: [] },
+    { setting: 'false', eligible: ['generated.ts'] },
+    { setting: 'unset', eligible: [] },
+    { setting: 'worktree override', eligible: [] },
+    { setting: 'unreadable', eligible: [] }
+  ])('handles core.ignorecase=$setting when Git cannot launch', async ({ setting, eligible }) => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-no-git-'));
+    execFileSync('git', ['init', '--quiet'], { cwd: root });
+    const config = path.join(root, '.git', 'config');
+    if (setting === 'unreadable') {
+      await fs.unlink(config);
+      await fs.mkdir(config);
+    } else if (setting === 'unset') {
+      await fs.writeFile(config, '[core]\n');
+    } else if (setting === 'worktree override') {
+      execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: root });
+      execFileSync('git', ['config', 'extensions.worktreeConfig', 'true'], { cwd: root });
+      execFileSync('git', ['config', '--worktree', 'core.ignorecase', 'true'], { cwd: root });
+    } else {
+      execFileSync('git', ['config', 'core.ignorecase', setting], { cwd: root });
+    }
+    await fs.writeFile(path.join(root, '.gitignore'), 'Generated.ts\n');
+    await fs.writeFile(path.join(root, 'generated.ts'), 'export const value = 1;');
+
+    // Inject a real ENOENT at launch, after setting up the repository with Git.
+    vi.stubEnv('PATH', root);
+    try {
+      expect(() => execFileSync('git', ['--version'], { cwd: root })).toThrow(
+        expect.objectContaining({ code: 'ENOENT' })
+      );
+      const preview = await new CodebaseIndexer({ rootPath: root }).previewFiles();
+      expect(preview.eligibleFiles).toEqual(eligible);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('folds case when Git cannot determine core.ignorecase', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-unknown-case-'));
+    execFileSync('git', ['init', '--quiet'], { cwd: root });
+    execFileSync('git', ['config', 'core.ignorecase', 'invalid'], { cwd: root });
+    await fs.writeFile(path.join(root, '.gitignore'), 'Generated.ts\n');
+    await fs.writeFile(path.join(root, 'generated.ts'), 'export const value = 1;');
+
+    expect((await new CodebaseIndexer({ rootPath: root }).previewFiles()).eligibleFiles).toEqual(
+      []
+    );
+  });
+
+  it('uses the initialized submodule case setting for its own gitignore', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-submodule-'));
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: root });
+    git('init', '--quiet');
+    git('config', 'core.ignorecase', 'false');
+    git(
+      '-c',
+      'user.name=fixture',
+      '-c',
+      'user.email=',
+      'commit',
+      '--allow-empty',
+      '-qm',
+      'fixture'
+    );
+    git('-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', './', 'lib');
+    git('-C', 'lib', 'config', 'core.ignorecase', 'true');
+    await fs.writeFile(path.join(root, '.gitignore'), 'Parent.ts\n');
+    await fs.writeFile(path.join(root, 'lib/.gitignore'), 'Generated.ts\n');
+    await fs.writeFile(path.join(root, 'lib/generated.ts'), 'export const value = 1;');
+    await fs.writeFile(path.join(root, 'lib/parent.ts'), 'export const value = 1;');
+
+    const preview = await new CodebaseIndexer({ rootPath: root }).previewFiles();
+    expect(preview.eligibleFiles).toEqual(['lib/parent.ts']);
+    expect(preview.skippedFiles).toContainEqual({
+      path: 'lib/generated.ts',
+      reason: 'ignored by .gitignore'
+    });
+  });
+
   it('applies package gitignore rules to preview and the installed index', async () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-nested-ignore-'));
     const expected = [

@@ -1,4 +1,6 @@
 import { expect, it, vi } from 'vitest';
+import { execFileSync, type ChildProcess } from 'node:child_process';
+import { channel } from 'node:diagnostics_channel';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -39,6 +41,41 @@ it.each([{}, { query: 'naming' }])(
     }
   }
 );
+
+it('reads core.ignorecase once across repeated style guide requests', async () => {
+  const rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-style-case-'));
+  const ctx: ToolContext = {
+    rootPath,
+    paths: makePaths(rootPath),
+    indexState: { status: 'ready' },
+    performIndexing: () => undefined
+  };
+  const launched: ChildProcess[] = [];
+  const record = (event: unknown) => {
+    launched.push((event as { process: ChildProcess }).process);
+  };
+  const launches = channel('child_process');
+  try {
+    execFileSync('git', ['init', '--quiet'], { cwd: rootPath });
+    execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: rootPath });
+    execFileSync('git', ['config', 'extensions.worktreeConfig', 'true'], { cwd: rootPath });
+    await fs.writeFile(path.join(rootPath, '.gitignore'), 'style_guide.md\n');
+    await fs.writeFile(path.join(rootPath, 'STYLE_GUIDE.md'), '## Naming\nVisible rule.\n');
+    launches.subscribe(record);
+    for (let request = 0; request < 2; request++) {
+      const response = JSON.parse((await handle({}, ctx)).content![0].text);
+      expect(response.results).toEqual([expect.objectContaining({ file: 'STYLE_GUIDE.md' })]);
+    }
+    expect(launched.filter((child) => child.spawnargs.includes('core.ignorecase'))).toHaveLength(1);
+
+    execFileSync('git', ['config', '--worktree', 'core.ignorecase', 'true'], { cwd: rootPath });
+    const updated = JSON.parse((await handle({}, ctx)).content![0].text);
+    expect(updated.status).toBe('no_results');
+  } finally {
+    launches.unsubscribe(record);
+    await fs.rm(rootPath, { recursive: true, force: true });
+  }
+});
 
 it('finds a matching category beyond the unfiltered heading preview', async () => {
   const rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-style-category-'));

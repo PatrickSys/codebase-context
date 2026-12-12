@@ -254,6 +254,61 @@ describe('MCP tool error flags', () => {
     });
   });
 
+  it('reads and appends after 2.3.0 rewrote an acknowledged scope to an empty path', async () => {
+    const first = {
+      type: 'decision',
+      category: 'tooling',
+      memory: 'Use pnpm',
+      reason: 'Keep installs consistent'
+    };
+    const second = {
+      type: 'decision',
+      category: 'tooling',
+      memory: 'Run lint before local commits',
+      reason: 'Avoid drift'
+    };
+    const firstSaved = { ...first, id: '7e7e3d901eb3', date: '2026-01-02T00:00:00.000Z' };
+    const secondSaved = { ...second, id: '049d9228b8df', date: '2026-01-03T00:00:00.000Z' };
+    // In 2.3.0 the first write saved " ./". Reading it during the second write erased the path.
+    const contents = JSON.stringify([
+      { ...firstSaved, scope: { kind: 'file', file: '' } },
+      secondSaved
+    ]);
+    await fs.writeFile(ctx.paths.memory, contents);
+
+    const read = await dispatchTool('get_memory', {}, ctx);
+    expectToolSuccess(read);
+    expect(JSON.parse(read.content?.[0].text ?? '{}')).toMatchObject({
+      count: 2,
+      memories: [firstSaved, secondSaved]
+    });
+
+    const retry = await dispatchTool(
+      'remember',
+      { ...first, scope: { kind: 'file', file: './ ./' } },
+      ctx
+    );
+    expect(JSON.parse(retry.content?.[0].text ?? '{}')).toMatchObject({
+      status: 'info',
+      message: 'This memory was already recorded.',
+      memory: firstSaved
+    });
+    expect(await fs.readFile(ctx.paths.memory, 'utf8')).toBe(contents);
+
+    expectToolSuccess(await dispatchTool('remember', memory, ctx));
+    const after = await dispatchTool('get_memory', {}, ctx);
+    expectToolSuccess(after);
+    expect(JSON.parse(after.content?.[0].text ?? '{}')).toMatchObject({
+      count: 3,
+      memories: [firstSaved, secondSaved, memory]
+    });
+    expect(JSON.parse(await fs.readFile(ctx.paths.memory, 'utf8'))).toEqual([
+      firstSaved,
+      secondSaved,
+      expect.objectContaining(memory)
+    ]);
+  });
+
   it('does not read an incomplete stored scope as global', async () => {
     const entry = {
       ...memory,

@@ -31,11 +31,15 @@ function normalizePathLike(value: string): string {
   return value.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-function parseMemoryScope(raw: unknown): MemoryScope | undefined {
+function parseMemoryScope(
+  raw: unknown,
+  options?: { allowEmptyFile: boolean }
+): MemoryScope | undefined {
   if (!isRecord(raw)) return undefined;
   const { kind, file, symbol } = raw;
   if (kind === 'global') return { kind };
-  if (typeof file !== 'string' || !file.trim()) return undefined;
+  if (typeof file !== 'string') return undefined;
+  if (!file.trim() && !(options?.allowEmptyFile && file === '')) return undefined;
   if (kind === 'file') return { kind, file };
   if (kind === 'symbol' && typeof symbol === 'string' && symbol.trim()) {
     return { kind, file, symbol: symbol.trim() };
@@ -71,8 +75,10 @@ export function normalizeMemory(raw: unknown): Memory | null {
 
   const source = m.source === 'git' ? ('git' as const) : undefined;
   // Stored paths already went through input normalization. Repeating it can erase the path.
-  const scope = parseMemoryScope(m.scope);
+  const scope = parseMemoryScope(m.scope, { allowEmptyFile: true });
   if (m.scope !== undefined && !scope) return null;
+  // 2.3.0 could rewrite a stored path to an empty string. Keep the original ID.
+  const hasScope = scope && (scope.kind === 'global' || scope.file !== '');
   return {
     id,
     type,
@@ -81,7 +87,7 @@ export function normalizeMemory(raw: unknown): Memory | null {
     reason,
     date,
     ...(source && { source }),
-    ...(scope && { scope })
+    ...(hasScope && { scope })
   };
 }
 

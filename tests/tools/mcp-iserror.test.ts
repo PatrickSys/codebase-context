@@ -4,10 +4,12 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+import { CodebaseIndexer } from '../../src/core/indexer.js';
 import { CodebaseSearcher } from '../../src/core/search.js';
 import { registerHandlers } from '../../src/index.js';
 import * as memoryStore from '../../src/memory/store.js';
-import { getOrCreateProject, makePaths, removeProject } from '../../src/project-state.js';
+import { makePaths, removeProject } from '../../src/project-state.js';
 import { createServer } from '../../src/server/factory.js';
 import { dispatchTool } from '../../src/tools/index.js';
 import type { ToolContext, ToolResponse } from '../../src/tools/types.js';
@@ -127,7 +129,7 @@ describe('MCP tool error flags', () => {
 
   it('flags the shared MCP response when an index failure blocks tool dispatch', async () => {
     await fs.writeFile(path.join(ctx.rootPath, 'package.json'), '{}');
-    getOrCreateProject(ctx.rootPath).indexState = { status: 'error', error: 'build failed' };
+    vi.spyOn(CodebaseIndexer.prototype, 'index').mockRejectedValue(new Error('build failed'));
     const server = createServer({ name: 'tool-error-test', version: '1' }, registerHandlers);
     const client = new Client({ name: 'tool-error-test', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -138,12 +140,14 @@ describe('MCP tool error flags', () => {
         name: 'search_codebase',
         arguments: { project_directory: ctx.rootPath, query: 'example' }
       });
-      expect(result.content).toEqual([
-        {
-          type: 'text',
-          text: JSON.stringify({ status: 'error', message: 'Indexer error: build failed' })
-        }
-      ]);
+      const [content] = z
+        .array(z.object({ type: z.literal('text'), text: z.string() }))
+        .parse(result.content);
+      expect(JSON.parse(content.text)).toMatchObject({
+        status: 'error',
+        message: 'Indexer error: build failed',
+        project: { indexStatus: 'error' }
+      });
       expect(result.isError).toBe(true);
     } finally {
       await client.close();

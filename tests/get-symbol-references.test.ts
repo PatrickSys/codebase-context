@@ -2,40 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
-import {
-  CODEBASE_CONTEXT_DIRNAME,
-  INDEX_FORMAT_VERSION,
-  INDEX_META_FILENAME,
-  INDEX_META_VERSION,
-  KEYWORD_INDEX_FILENAME,
-  MANIFEST_FILENAME
-} from '../src/constants/codebase-context.js';
-
-type ToolCallRequest = {
-  jsonrpc: '2.0';
-  id: number;
-  method: 'tools/call';
-  params: { name: string; arguments: Record<string, unknown> };
-};
-
-type ToolCallResponse = {
-  content: Array<{ type: 'text'; text: string }>;
-  isError?: boolean;
-};
-
-function getToolCallHandler(
-  server: unknown
-): (request: ToolCallRequest) => Promise<ToolCallResponse> {
-  const handlers = (server as { _requestHandlers?: unknown })._requestHandlers;
-  if (!(handlers instanceof Map)) {
-    throw new Error('Expected server._requestHandlers to be a Map');
-  }
-  const handler = handlers.get('tools/call');
-  if (typeof handler !== 'function') {
-    throw new Error('Expected tools/call handler to be registered');
-  }
-  return handler as (request: ToolCallRequest) => Promise<ToolCallResponse>;
-}
+import { MANIFEST_FILENAME } from '../src/constants/codebase-context.js';
+import { buildSearchFixture } from './helpers/source-snapshot.js';
+import { getToolCallHandler } from './test-helpers.js';
 
 async function writeProjectSource(
   rootPath: string,
@@ -46,30 +15,6 @@ async function writeProjectSource(
   await fs.mkdir(path.dirname(absolutePath), { recursive: true });
   await fs.writeFile(absolutePath, content, 'utf-8');
   return absolutePath;
-}
-
-async function writeReferenceManifest(
-  rootPath: string,
-  buildId: string,
-  sourcePaths: string[]
-): Promise<void> {
-  const contextDir = path.join(rootPath, CODEBASE_CONTEXT_DIRNAME);
-  const metadataPath = path.join(contextDir, INDEX_META_FILENAME);
-  const meta = JSON.parse(await fs.readFile(metadataPath, 'utf8')) as {
-    artifacts: Record<string, unknown>;
-  };
-  meta.artifacts.manifest = { path: MANIFEST_FILENAME };
-  await fs.writeFile(metadataPath, JSON.stringify(meta, null, 2), 'utf8');
-  await fs.writeFile(
-    path.join(contextDir, MANIFEST_FILENAME),
-    JSON.stringify({
-      version: 1,
-      generatedAt: new Date().toISOString(),
-      header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
-      files: Object.fromEntries(sourcePaths.map((sourcePath) => [sourcePath, 'a'.repeat(16)]))
-    }),
-    'utf8'
-  );
 }
 
 describe('get_symbol_references MCP tool', () => {
@@ -89,6 +34,9 @@ describe('get_symbol_references MCP tool', () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
+    const { clearProjects } = await import('../src/project-state.js');
+    await clearProjects();
     if (originalArgv) {
       process.argv = originalArgv;
     }
@@ -129,8 +77,15 @@ describe('get_symbol_references MCP tool', () => {
       params: { name: 'get_indexing_status', arguments: {} }
     });
     expect(JSON.parse(ready.content[0].text)).toMatchObject({ status: 'ready' });
-    await fs.unlink(sourcePath);
-    await fs.mkdir(sourcePath);
+    // Replace the source after the gate admits the read. An earlier unlink can
+    // legitimately reach the watcher first and trigger a refresh instead.
+    const references = await import('../src/core/symbol-references.js');
+    const find = references.findSymbolReferences;
+    vi.spyOn(references, 'findSymbolReferences').mockImplementationOnce(async (...args) => {
+      await fs.unlink(sourcePath);
+      await fs.mkdir(sourcePath);
+      return find(...args);
+    });
 
     const response = await callTool({
       jsonrpc: '2.0',
@@ -153,64 +108,11 @@ describe('get_symbol_references MCP tool', () => {
       throw new Error('tempRoot not initialized');
     }
 
-    const contextDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
-    await fs.mkdir(contextDir, { recursive: true });
-
-    const buildId = 'test-build-symbol-refs';
-    const generatedAt = new Date().toISOString();
-
-    await fs.mkdir(path.join(contextDir, 'index'), { recursive: true });
-    await fs.writeFile(
-      path.join(contextDir, 'index', 'index-build.json'),
-      JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION }),
-      'utf-8'
-    );
-
     const sourceA = 'export function alpha() {\n  return beta(alpha);\n}\n';
     const sourceB = 'const beta = alpha + 1;\n';
-    const filePathA = await writeProjectSource(tempRoot, 'src/a.ts', sourceA);
-    const filePathB = await writeProjectSource(tempRoot, 'src/b.ts', sourceB);
-    const chunks = [
-      {
-        content: sourceA,
-        startLine: 10,
-        relativePath: 'src/a.ts',
-        filePath: filePathA
-      },
-      {
-        content: sourceB,
-        startLine: 2,
-        relativePath: 'src/b.ts',
-        filePath: filePathB
-      }
-    ];
-
-    await fs.writeFile(
-      path.join(contextDir, KEYWORD_INDEX_FILENAME),
-      JSON.stringify({ header: { buildId, formatVersion: INDEX_FORMAT_VERSION }, chunks }),
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(contextDir, INDEX_META_FILENAME),
-      JSON.stringify(
-        {
-          metaVersion: INDEX_META_VERSION,
-          formatVersion: INDEX_FORMAT_VERSION,
-          buildId,
-          generatedAt,
-          toolVersion: 'test',
-          artifacts: {
-            keywordIndex: { path: KEYWORD_INDEX_FILENAME },
-            vectorDb: { path: 'index', provider: 'lancedb' }
-          }
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
-    await writeReferenceManifest(tempRoot, buildId, ['src/a.ts', 'src/b.ts']);
+    await writeProjectSource(tempRoot, 'src/a.ts', sourceA);
+    await writeProjectSource(tempRoot, 'src/b.ts', sourceB);
+    await buildSearchFixture(tempRoot);
 
     const { server } = await import('../src/index.js');
     const handler = getToolCallHandler(server);
@@ -253,40 +155,28 @@ describe('get_symbol_references MCP tool', () => {
       throw new Error('tempRoot not initialized');
     }
 
-    const contextDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
-    await fs.mkdir(contextDir, { recursive: true });
-    const buildId = 'test-build-symbol-refs-missing-manifest';
-    await fs.mkdir(path.join(contextDir, 'index'), { recursive: true });
-    await fs.writeFile(
-      path.join(contextDir, 'index', 'index-build.json'),
-      JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION }),
-      'utf8'
-    );
-    await fs.writeFile(
-      path.join(contextDir, KEYWORD_INDEX_FILENAME),
-      JSON.stringify({
-        header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
-        chunks: []
-      }),
-      'utf8'
-    );
-    await fs.writeFile(
-      path.join(contextDir, INDEX_META_FILENAME),
-      JSON.stringify({
-        metaVersion: INDEX_META_VERSION,
-        formatVersion: INDEX_FORMAT_VERSION,
-        buildId,
-        generatedAt: new Date().toISOString(),
-        toolVersion: 'test',
-        artifacts: {
-          keywordIndex: { path: KEYWORD_INDEX_FILENAME },
-          vectorDb: { path: 'index', provider: 'test' },
-          manifest: { path: MANIFEST_FILENAME }
-        }
-      }),
-      'utf8'
-    );
+    const { ctxDir } = await buildSearchFixture(tempRoot);
+    await fs.unlink(path.join(ctxDir, MANIFEST_FILENAME));
 
+    const { handle } = await import('../src/tools/get-symbol-references.js');
+    const { makePaths } = await import('../src/project-state.js');
+    const direct = await handle(
+      { symbol: 'alpha' },
+      {
+        rootPath: tempRoot,
+        paths: makePaths(tempRoot),
+        indexState: { status: 'ready' },
+        performIndexing: () => undefined
+      }
+    );
+    expect(direct.isError).toBe(true);
+    const reason = /full reindex.*codebase-context reindex without --incremental/i;
+    expect(JSON.parse(direct.content?.[0].text ?? '{}')).toMatchObject({
+      status: 'error',
+      message: expect.stringMatching(reason)
+    });
+
+    // The server detects this same failure before dispatch and starts the repair.
     const { server } = await import('../src/index.js');
     const handler = getToolCallHandler(server);
     const response = await handler({
@@ -296,32 +186,27 @@ describe('get_symbol_references MCP tool', () => {
       params: { name: 'get_symbol_references', arguments: { symbol: 'alpha' } }
     });
 
-    expect(response.isError).toBe(true);
-    const payload = JSON.parse(response.content[0].text) as { status: string; message: string };
-    expect(payload.status).toBe('error');
-    expect(payload.message).toMatch(
-      /full reindex.*codebase-context reindex without --incremental/i
-    );
+    expect(JSON.parse(response.content[0].text)).toMatchObject({
+      status: 'indexing',
+      index: { action: 'rebuild-started', reason: expect.stringMatching(reason) }
+    });
+    await expect
+      .poll(async () => {
+        const status = await handler({
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'get_indexing_status', arguments: {} }
+        });
+        return JSON.parse(status.content[0].text).status;
+      })
+      .toBe('ready');
   });
 
   it('excludes comment and string matches when file exists and Tree-sitter is supported', async () => {
     if (!tempRoot) {
       throw new Error('tempRoot not initialized');
     }
-
-    const contextDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
-    await fs.rm(contextDir, { recursive: true, force: true });
-    await fs.mkdir(contextDir, { recursive: true });
-
-    const buildId = 'test-build-symbol-refs-treesitter';
-    const generatedAt = new Date().toISOString();
-
-    await fs.mkdir(path.join(contextDir, 'index'), { recursive: true });
-    await fs.writeFile(
-      path.join(contextDir, 'index', 'index-build.json'),
-      JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION }),
-      'utf-8'
-    );
 
     const srcDir = path.join(tempRoot, 'src');
     await fs.mkdir(srcDir, { recursive: true });
@@ -334,41 +219,7 @@ describe('get_symbol_references MCP tool', () => {
     ].join('\n');
     await fs.writeFile(filePath, fileContent, 'utf-8');
 
-    const chunks = [
-      {
-        content: fileContent,
-        startLine: 1,
-        relativePath: 'src/example.ts',
-        filePath
-      }
-    ];
-
-    await fs.writeFile(
-      path.join(contextDir, KEYWORD_INDEX_FILENAME),
-      JSON.stringify({ header: { buildId, formatVersion: INDEX_FORMAT_VERSION }, chunks }),
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(contextDir, INDEX_META_FILENAME),
-      JSON.stringify(
-        {
-          metaVersion: INDEX_META_VERSION,
-          formatVersion: INDEX_FORMAT_VERSION,
-          buildId,
-          generatedAt,
-          toolVersion: 'test',
-          artifacts: {
-            keywordIndex: { path: KEYWORD_INDEX_FILENAME },
-            vectorDb: { path: 'index', provider: 'lancedb' }
-          }
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
-    await writeReferenceManifest(tempRoot, buildId, ['src/example.ts']);
+    await buildSearchFixture(tempRoot);
 
     const { server } = await import('../src/index.js');
     const handler = getToolCallHandler(server);
@@ -404,56 +255,9 @@ describe('get_symbol_references MCP tool', () => {
       throw new Error('tempRoot not initialized');
     }
 
-    const contextDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
-    await fs.mkdir(contextDir, { recursive: true });
-
-    const buildId = 'test-build-isComplete-true';
-    const generatedAt = new Date().toISOString();
-
-    await fs.mkdir(path.join(contextDir, 'index'), { recursive: true });
-    await fs.writeFile(
-      path.join(contextDir, 'index', 'index-build.json'),
-      JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION }),
-      'utf-8'
-    );
-
     const source = 'export function alpha() {\n  return alpha;\n}\n';
-    const filePath = await writeProjectSource(tempRoot, 'src/test.ts', source);
-    const chunks = [
-      {
-        content: source,
-        startLine: 1,
-        relativePath: 'src/test.ts',
-        filePath
-      }
-    ];
-
-    await fs.writeFile(
-      path.join(contextDir, KEYWORD_INDEX_FILENAME),
-      JSON.stringify({ header: { buildId, formatVersion: INDEX_FORMAT_VERSION }, chunks }),
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(contextDir, INDEX_META_FILENAME),
-      JSON.stringify(
-        {
-          metaVersion: INDEX_META_VERSION,
-          formatVersion: INDEX_FORMAT_VERSION,
-          buildId,
-          generatedAt,
-          toolVersion: 'test',
-          artifacts: {
-            keywordIndex: { path: KEYWORD_INDEX_FILENAME },
-            vectorDb: { path: 'index', provider: 'lancedb' }
-          }
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
-    await writeReferenceManifest(tempRoot, buildId, ['src/test.ts']);
+    await writeProjectSource(tempRoot, 'src/test.ts', source);
+    await buildSearchFixture(tempRoot);
 
     const { server } = await import('../src/index.js');
     const handler = getToolCallHandler(server);
@@ -482,60 +286,10 @@ describe('get_symbol_references MCP tool', () => {
       throw new Error('tempRoot not initialized');
     }
 
-    const contextDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
-
-    // Clear previous test data
-    await fs.rm(contextDir, { recursive: true, force: true });
-    await fs.mkdir(contextDir, { recursive: true });
-
-    const buildId = 'test-build-isComplete-false';
-    const generatedAt = new Date().toISOString();
-
-    await fs.mkdir(path.join(contextDir, 'index'), { recursive: true });
-    await fs.writeFile(
-      path.join(contextDir, 'index', 'index-build.json'),
-      JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION }),
-      'utf-8'
-    );
-
     // Create a chunk with many matches
     const content = 'foo foo foo foo foo foo foo foo foo foo foo';
-    const filePath = await writeProjectSource(tempRoot, 'src/test.ts', content);
-    const chunks = [
-      {
-        content,
-        startLine: 1,
-        relativePath: 'src/test.ts',
-        filePath
-      }
-    ];
-
-    await fs.writeFile(
-      path.join(contextDir, KEYWORD_INDEX_FILENAME),
-      JSON.stringify({ header: { buildId, formatVersion: INDEX_FORMAT_VERSION }, chunks }),
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(contextDir, INDEX_META_FILENAME),
-      JSON.stringify(
-        {
-          metaVersion: INDEX_META_VERSION,
-          formatVersion: INDEX_FORMAT_VERSION,
-          buildId,
-          generatedAt,
-          toolVersion: 'test',
-          artifacts: {
-            keywordIndex: { path: KEYWORD_INDEX_FILENAME },
-            vectorDb: { path: 'index', provider: 'lancedb' }
-          }
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
-    await writeReferenceManifest(tempRoot, buildId, ['src/test.ts']);
+    await writeProjectSource(tempRoot, 'src/test.ts', content);
+    await buildSearchFixture(tempRoot);
 
     const { server } = await import('../src/index.js');
     const handler = getToolCallHandler(server);

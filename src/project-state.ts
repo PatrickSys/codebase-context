@@ -8,8 +8,7 @@ import {
   KEYWORD_INDEX_FILENAME,
   VECTOR_DB_DIRNAME
 } from './constants/codebase-context.js';
-import { createAutoRefreshController } from './core/auto-refresh.js';
-import type { AutoRefreshController } from './core/auto-refresh.js';
+import { AutoRefreshController } from './core/auto-refresh.js';
 import { IndexFreshness, type IndexState } from './core/index-freshness.js';
 import type { ProjectConfig } from './server/config.js';
 import type { ToolPaths } from './tools/types.js';
@@ -90,7 +89,7 @@ export function createProjectState(rootPath: string): ProjectState {
     rootPath,
     paths: makePaths(rootPath),
     indexState: { status: 'idle' },
-    autoRefresh: createAutoRefreshController(),
+    autoRefresh: new AutoRefreshController(),
     indexFreshness: new IndexFreshness(),
     runtimeOverrides: {}
   };

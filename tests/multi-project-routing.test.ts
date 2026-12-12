@@ -79,6 +79,10 @@ vi.mock('../src/core/indexer.js', () => {
   class CodebaseIndexer {
     constructor(_options: unknown) {}
 
+    async hasStoredInputChanges() {
+      return false;
+    }
+
     getProgress() {
       return { phase: 'complete', percentage: 100 };
     }

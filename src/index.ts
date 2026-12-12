@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { resolveIndexArtifact } from './core/index-generation.js';
 
 /**
  * MCP Server for Codebase Context
@@ -13,31 +12,19 @@ import { fileURLToPath } from 'url';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { ProjectConfig } from './server/config.js';
 import type { Resource } from '@modelcontextprotocol/sdk/types.js';
-import {
-  CodebaseIndexer,
-  formatIndexingCompleteLine,
-  type IndexerOptions
-} from './core/indexer.js';
-
 import { analyzerRegistry } from './core/analyzer-registry.js';
 import { AngularAnalyzer } from './analyzers/angular/index.js';
 import { NextJsAnalyzer } from './analyzers/nextjs/index.js';
 import { NestJsAnalyzer } from './analyzers/nestjs/index.js';
 import { ReactAnalyzer } from './analyzers/react/index.js';
 import { GenericAnalyzer } from './analyzers/generic/index.js';
-import { IndexSignalSchema, type IndexSignal } from './core/index-signal.js';
+import { IndexSignalSchema } from './core/index-signal.js';
 export type { IndexSignal } from './core/index-signal.js';
-import { appendMemoryFile } from './memory/store.js';
 import { handleCliCommand, httpPortFlagOrExit, isCliCommand } from './cli.js';
 import { PKG_VERSION } from './package-version.js';
 import { startFileWatcher } from './core/file-watcher.js';
-import {
-  ensureValidIndexOrAutoHeal,
-  indexRebuildMessage,
-  requireLiveWatcher,
-  type IndexBlock
-} from './core/index-freshness.js';
-import { parseGitLogLineToMemory } from './memory/git-memory.js';
+import type { IndexDecision } from './core/index-freshness.js';
+import { createProjectIndexing } from './server/project-index.js';
 import {
   CONTEXT_RESOURCE_URI,
   FULL_CONTEXT_RESOURCE_URI,
@@ -52,23 +39,20 @@ import {
   generateCodebaseIntelligence,
   generateFullCodebaseIntelligence
 } from './resources/codebase-intelligence.js';
-import { EXCLUDED_GLOB_PATTERNS } from './constants/codebase-context.js';
 import {
   discoverProjectsWithinRoot,
   findNearestProjectBoundary,
   isPathWithin
 } from './utils/project-discovery.js';
-import { hasCommittedIndex } from './core/index-meta.js';
 import { TOOLS, dispatchTool, type ToolContext, type ToolResponse } from './tools/index.js';
 import { finalizeRelationshipPayload } from './tools/get-code-relationships.js';
 import { finalizeSearchPayloadText } from './tools/search-payload-budget.js';
-import type { ProjectDescriptor, ToolPaths } from './tools/types.js';
+import type { ProjectDescriptor } from './tools/types.js';
 import {
   getOrCreateProject,
   getAllProjects,
   getProject,
   makePaths,
-  makeLegacyPaths,
   normalizeRootKey,
   removeProject,
   stopProjectWatcher,
@@ -146,6 +130,9 @@ const bootstrapSkipEmbedding = process.argv.includes('--no-embeddings')
   : process.argv.includes('--embeddings')
     ? false
     : undefined;
+
+const { ensureProjectInitialized, performIndexing, withProjectSnapshot } =
+  createProjectIndexing(bootstrapSkipEmbedding);
 
 // Resolve optional bootstrap root with validation handled later in main().
 function resolveRootPath(): string | undefined {
@@ -681,7 +668,7 @@ function createToolContext(project: ProjectState, consumesIndex: boolean): ToolC
     rootPath: project.rootPath,
     project: buildProjectDescriptor(project.rootPath),
     performIndexing: (incrementalOnly, _reason, skipEmbedding) => {
-      if (consumesIndex) project.indexFreshness.recordRecoveryAttempt(project.rootPath);
+      if (consumesIndex) project.indexFreshness.recordAttempt(project, 'reader');
       return performIndexing(project, incrementalOnly, skipEmbedding);
     },
     listProjects: () => listProjectDescriptors(),
@@ -850,73 +837,6 @@ async function resolveProjectSelector(selector: string): Promise<ProjectResoluti
   };
 }
 
-/**
- * Check if file/directory exists
- */
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    await fs.access(filePath);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Migrate legacy file structure to .codebase-context/ folder.
- * Idempotent, fail-safe. Rollback compatibility is not required.
- */
-async function migrateToNewStructure(
-  paths: ToolPaths,
-  legacyPaths: ReturnType<typeof makeLegacyPaths>
-): Promise<boolean> {
-  let migrated = false;
-
-  try {
-    await fs.mkdir(paths.baseDir, { recursive: true });
-
-    // intelligence.json
-    if (!(await fileExists(paths.intelligence))) {
-      if (await fileExists(legacyPaths.intelligence)) {
-        await fs.copyFile(legacyPaths.intelligence, paths.intelligence);
-        migrated = true;
-        if (process.env.CODEBASE_CONTEXT_DEBUG) {
-          console.error('[DEBUG] Migrated intelligence.json');
-        }
-      }
-    }
-
-    // index.json (keyword index)
-    if (!(await fileExists(paths.keywordIndex))) {
-      if (await fileExists(legacyPaths.keywordIndex)) {
-        await fs.copyFile(legacyPaths.keywordIndex, paths.keywordIndex);
-        migrated = true;
-        if (process.env.CODEBASE_CONTEXT_DEBUG) {
-          console.error('[DEBUG] Migrated index.json');
-        }
-      }
-    }
-
-    // Vector DB directory
-    if (!(await fileExists(paths.vectorDb))) {
-      if (await fileExists(legacyPaths.vectorDb)) {
-        await fs.rename(legacyPaths.vectorDb, paths.vectorDb);
-        migrated = true;
-        if (process.env.CODEBASE_CONTEXT_DEBUG) {
-          console.error('[DEBUG] Migrated vector database');
-        }
-      }
-    }
-
-    return migrated;
-  } catch (error) {
-    if (process.env.CODEBASE_CONTEXT_DEBUG) {
-      console.error('[DEBUG] Migration error:', error);
-    }
-    return false;
-  }
-}
-
 export type { IndexState } from './tools/types.js';
 
 /**
@@ -1032,7 +952,8 @@ export function registerHandlers(target: Server): void {
 
         const project = projectResolution.project;
         const consumesIndex = (INDEX_CONSUMING_TOOL_NAMES as readonly string[]).includes(name);
-        return await withProjectIndex(project, async (blocked) => {
+        const invoke = async (decision?: IndexDecision): Promise<ToolResponse> => {
+          const blocked = decision?.status === 'ready' ? undefined : decision;
           if (blocked && consumesIndex) {
             return {
               ...(blocked.status === 'error' ? { isError: true } : {}),
@@ -1052,93 +973,33 @@ export function registerHandlers(target: Server): void {
               ]
             };
           }
-          // Gate INDEX_CONSUMING tools on a valid, healthy index
-          let indexSignal: IndexSignal | undefined;
-          if (consumesIndex) {
-            if (
-              project.indexState.status === 'indexing' &&
-              !(await hasCommittedIndex(project.rootPath))
-            ) {
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify({
-                      status: 'indexing',
-                      message: 'Index build in progress. Check indexing status, then retry.'
-                    })
-                  }
-                ]
-              };
-            }
-            if (
-              project.indexState.status === 'error' &&
-              !(await hasCommittedIndex(project.rootPath))
-            ) {
-              return {
-                isError: true,
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify({
-                      status: 'error',
-                      message: `Indexer error: ${project.indexState.error}`
-                    })
-                  }
-                ]
-              };
-            }
-            indexSignal = await ensureValidIndexOrAutoHeal(project, {
-              requestedSkipEmbedding: () =>
-                project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding,
-              rebuild: () => {
-                project.indexFreshness.recordRecoveryAttempt(project.rootPath);
-                void performIndexing(project);
-              }
-            });
-            if (indexSignal.action === 'rebuild-started') {
-              return {
-                content: [
-                  {
-                    type: 'text',
-                    text: JSON.stringify({
-                      status: 'indexing',
-                      message: indexRebuildMessage,
-                      index: indexSignal
-                    })
-                  }
-                ]
-              };
-            }
-          }
-
+          const indexSignal = consumesIndex ? decision?.index : undefined;
           const ctx = createToolContext(project, consumesIndex);
-          if (blocked && name === 'get_indexing_status') {
+          if (name === 'get_indexing_status') {
             ctx.indexState = {
               ...ctx.indexState,
-              status: blocked.status,
-              ...(blocked.status === 'error' ? { error: blocked.message } : {})
+              ...(blocked && { status: blocked.status }),
+              ...(blocked?.status === 'error' && { error: blocked.message })
             };
           }
           const result = await dispatchTool(name, normalizedArgs, ctx);
 
-          // Inject routing/index metadata into JSON responses so agents can reuse the resolved project safely.
-          if (indexSignal !== undefined && result.content?.[0]) {
-            try {
-              const parsed = JSON.parse(result.content[0].text);
-              const lateSignal = IndexSignalSchema.safeParse(parsed.index);
-              let finalSignal =
-                lateSignal.success && lateSignal.data.status === parsed.status
-                  ? lateSignal.data
-                  : indexSignal;
+          // Keep the tool's late recovery signal when it supersedes the pin check.
+          if (!result.content?.[0]) return result;
+          try {
+            const parsed = JSON.parse(result.content[0].text);
+            if (indexSignal) {
+              const late = IndexSignalSchema.safeParse(parsed.index);
+              parsed.index =
+                late.success && late.data.status === parsed.status ? late.data : indexSignal;
               if (
-                lateSignal.success &&
-                lateSignal.data.action.startsWith('rebuild-') &&
+                late.success &&
+                late.data.action.startsWith('rebuild-') &&
                 project.indexState.status === 'error'
               ) {
                 parsed.status = 'error';
                 parsed.message = `Index recovery failed: ${project.indexState.error ?? 'unknown error'}`;
-                finalSignal = {
+                parsed.index = {
                   status: 'error',
                   confidence: 'low',
                   action: 'rebuild-failed',
@@ -1146,45 +1007,22 @@ export function registerHandlers(target: Server): void {
                 };
                 result.isError = true;
               }
-              result.content[0] = {
-                type: 'text',
-                text: finalizeJsonTextPayload(
-                  {
-                    ...parsed,
-                    index: finalSignal,
-                    project: buildProjectDescriptor(project.rootPath)
-                  },
-                  name === 'get_code_relationships'
-                )
-              };
-            } catch {
-              /* response wasn't JSON, skip injection */
             }
-          } else if (result.content?.[0]) {
-            try {
-              const parsed = JSON.parse(result.content[0].text);
-              result.content[0] = {
-                type: 'text',
-                text: finalizeJsonTextPayload(
-                  {
-                    ...parsed,
-                    project: {
-                      ...buildProjectDescriptor(project.rootPath),
-                      ...(name === 'get_indexing_status' && blocked
-                        ? { indexStatus: blocked.status }
-                        : {})
-                    }
-                  },
-                  name === 'get_code_relationships'
-                )
-              };
-            } catch {
-              /* response wasn't JSON, skip injection */
-            }
+            parsed.project = buildProjectDescriptor(project.rootPath);
+            if (name === 'get_indexing_status') parsed.project.indexStatus = parsed.status;
+            result.content[0] = {
+              type: 'text',
+              text: finalizeJsonTextPayload(parsed, name === 'get_code_relationships')
+            };
+          } catch {
+            // Preserve a non-JSON tool response.
           }
 
           return result;
-        });
+        };
+        return await (consumesIndex || name === 'get_indexing_status'
+          ? withProjectIndex(project, invoke, consumesIndex ? 'read' : 'status')
+          : invoke());
       } catch (error) {
         return {
           content: [
@@ -1270,167 +1108,6 @@ function buildProjectSelectionMessage(): string {
   lines.push('');
   lines.push('Recommended flow: retry the tool call with `project`.');
   return lines.join('\n');
-}
-
-/**
- * Extract memories from conventional git commits (refactor:, migrate:, fix:, revert:).
- * Scans last 90 days. Deduplicates via content hash. Zero friction alternative to manual memory.
- */
-async function extractGitMemories(rootPath: string, memoryPath: string): Promise<number> {
-  // Quick check: skip if not a git repo
-  if (!(await fileExists(path.join(rootPath, '.git')))) return 0;
-
-  const { execSync } = await import('child_process');
-
-  let log: string;
-  try {
-    // Format: ISO-date<TAB>hash subject  (e.g. "2026-01-15T10:00:00+00:00\tabc1234 fix: race condition")
-    log = execSync('git log --format="%aI\t%h %s" --since="90 days ago" --no-merges', {
-      cwd: rootPath,
-      encoding: 'utf-8',
-      timeout: 5000
-    }).trim();
-  } catch {
-    // Git not available or command failed — silently skip
-    return 0;
-  }
-
-  if (!log) return 0;
-
-  const lines = log.split('\n').filter(Boolean);
-  let added = 0;
-
-  for (const line of lines) {
-    const parsedMemory = parseGitLogLineToMemory(line);
-    if (!parsedMemory) continue;
-
-    const result = await appendMemoryFile(memoryPath, parsedMemory);
-    if (result.status === 'added') added++;
-  }
-
-  return added;
-}
-
-function createProjectIndexer(
-  project: ProjectState,
-  options: Pick<IndexerOptions, 'incrementalOnly' | 'onProgress'> = {}
-): CodebaseIndexer {
-  const { runtimeOverrides } = project;
-  const skipEmbedding = runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding;
-  return new CodebaseIndexer({
-    rootPath: project.rootPath,
-    config: {
-      ...(runtimeOverrides.extraExcludePatterns?.length
-        ? { exclude: [...EXCLUDED_GLOB_PATTERNS, ...runtimeOverrides.extraExcludePatterns] }
-        : {}),
-      ...(runtimeOverrides.parsing ? { parsing: runtimeOverrides.parsing } : {}),
-      ...(skipEmbedding !== undefined ? { skipEmbedding } : {})
-    },
-    projectOptions: {
-      preferredAnalyzer: runtimeOverrides.preferredAnalyzer,
-      extraFileExtensions: runtimeOverrides.extraSourceExtensions
-    },
-    ...options
-  });
-}
-
-async function performIndexingOnce(
-  project: ProjectState,
-  incrementalOnly?: boolean
-): Promise<'ready' | 'error'> {
-  project.indexState.status = 'indexing';
-  delete project.indexState.error;
-  const mode = incrementalOnly ? 'incremental' : 'full';
-  console.error(`Indexing (${mode}): ${project.rootPath}`);
-
-  try {
-    let lastLoggedProgress = { phase: '', percentage: -1 };
-    const indexer = createProjectIndexer(project, {
-      incrementalOnly,
-      onProgress: (progress) => {
-        // Only log when phase or percentage actually changes (prevents duplicate logs)
-        const shouldLog =
-          progress.phase !== lastLoggedProgress.phase ||
-          (progress.percentage % 10 === 0 && progress.percentage !== lastLoggedProgress.percentage);
-
-        if (shouldLog) {
-          console.error(`[${progress.phase}] ${progress.percentage}%`);
-          lastLoggedProgress = { phase: progress.phase, percentage: progress.percentage };
-        }
-      }
-    });
-
-    project.indexState.indexer = indexer;
-    const stats = await indexer.index();
-
-    project.indexState.lastIndexed = new Date();
-    project.indexState.stats = stats;
-    project.indexFreshness.recordBuild(stats.buildId);
-
-    console.error(formatIndexingCompleteLine(stats));
-    return 'ready';
-  } catch (error) {
-    project.indexState.status = 'error';
-    project.indexState.error = error instanceof Error ? error.message : String(error);
-    console.error('Indexing failed:', project.indexState.error);
-    return 'error';
-  }
-}
-
-async function performIndexing(
-  project: ProjectState,
-  incrementalOnly?: boolean,
-  skipEmbedding?: boolean,
-  reconcileSources = false
-): Promise<void> {
-  const previousSkipEmbedding = project.runtimeOverrides.skipEmbedding;
-  if (skipEmbedding !== undefined) project.runtimeOverrides.skipEmbedding = skipEmbedding;
-  let nextMode = incrementalOnly;
-  for (;;) {
-    const changeRevision = project.autoRefresh.changeRevision;
-    const result = await performIndexingOnce(project, nextMode);
-
-    if (project.indexState.status === 'error' && skipEmbedding !== undefined) {
-      if (previousSkipEmbedding === undefined) {
-        delete project.runtimeOverrides.skipEmbedding;
-      } else {
-        project.runtimeOverrides.skipEmbedding = previousSkipEmbedding;
-      }
-    }
-
-    if (result === 'error' || changeRevision === project.autoRefresh.changeRevision) {
-      if (result === 'ready') project.autoRefresh.reset();
-      project.indexState.status = result;
-      if (result === 'ready' && !reconcileSources) {
-        // Git memory extraction is optional and does not affect the index status.
-        try {
-          const gitMemories = await extractGitMemories(project.rootPath, project.paths.memory);
-          if (gitMemories > 0) {
-            console.error(
-              `[git-memory] Extracted ${gitMemories} new memor${gitMemories === 1 ? 'y' : 'ies'} from git history`
-            );
-          }
-        } catch {
-          // Ignore failures in optional git memory extraction.
-        }
-      }
-      return;
-    }
-
-    if (process.env.CODEBASE_CONTEXT_DEBUG) {
-      console.error('[file-watcher] Running queued auto-refresh');
-    }
-    nextMode = true;
-  }
-}
-
-async function shouldReindex(paths: ToolPaths): Promise<boolean> {
-  try {
-    await fs.access(await resolveIndexArtifact(path.dirname(paths.baseDir), 'index.json'));
-    return false;
-  } catch {
-    return true;
-  }
 }
 
 async function refreshDiscoveredProjectsForKnownRoots(): Promise<void> {
@@ -1587,65 +1264,35 @@ function resolveProjectForResource(): ProjectState | undefined {
 }
 
 async function readProjectContext(project: ProjectState, full: boolean): Promise<string> {
-  return withProjectIndex(project, async (blocked) => {
-    if (blocked) return `# Codebase Intelligence\n\n${blocked.message}`;
+  return withProjectIndex(project, async (decision) => {
+    if (decision.status !== 'ready') return `# Codebase Intelligence\n\n${decision.message}`;
     return full ? generateFullCodebaseIntelligence(project) : generateCodebaseIntelligence(project);
   });
 }
 
-/** The handshake may build an index, but only a request can verify it for serving. */
-async function ensureProjectInitialized(project: ProjectState): Promise<void> {
-  if (project.initPromise) return project.initPromise;
-  if (project.indexState.status !== 'idle') return;
-
-  project.initPromise = (async () => {
-    // Migrate legacy structure
-    try {
-      const legacyPaths = makeLegacyPaths(project.rootPath);
-      const migrated = await migrateToNewStructure(project.paths, legacyPaths);
-      if (migrated && process.env.CODEBASE_CONTEXT_DEBUG) {
-        console.error(`[DEBUG] Migrated to .codebase-context/ structure: ${project.rootPath}`);
-      }
-    } catch {
-      // Non-fatal
-    }
-
-    if (await shouldReindex(project.paths)) {
-      void performIndexing(project);
-    }
-  })();
-  await project.initPromise;
-}
-
 async function withProjectIndex<T>(
   project: ProjectState,
-  operation: (blocked: IndexBlock | undefined) => Promise<T>
+  operation: (result: IndexDecision) => Promise<T>,
+  request: 'read' | 'status' = 'read'
 ): Promise<T> {
   rememberProjectPath(project.rootPath);
   await ensureProjectInitialized(project);
-  const watcher = await ensureProjectWatcher(project, watcherDebounceMs);
-  return project.indexFreshness.withSnapshot(
-    project,
-    watcher,
-    {
-      hasStoredInputChanges: (meta) => createProjectIndexer(project).hasStoredInputChanges(meta),
-      refresh: () => void performIndexing(project, true, undefined, true),
-      recover: () => void performIndexing(project)
-    },
-    operation
-  );
+  const watcher = await ensureProjectWatcher(project, watcherDebounceMs).catch((error: unknown) => {
+    console.error('[file-watcher] Could not start watcher:', error);
+    return undefined;
+  });
+  return withProjectSnapshot(project, watcher, operation, request);
 }
 
 async function ensureProjectWatcher(
   project: ProjectState,
   debounceMs: number
-): Promise<() => Promise<void>> {
+): Promise<(() => Promise<void>) | undefined> {
   while (project.watcherClosePromise) await project.watcherClosePromise;
   const existing = project.stopWatcher;
   if (existing) {
     await project.watcherReady;
-    requireLiveWatcher(project, existing);
-    return existing;
+    return project.stopWatcher === existing ? existing : undefined;
   }
 
   let markReady!: () => void;
@@ -1661,17 +1308,15 @@ async function ensureProjectWatcher(
       if (project.stopWatcher === stopWatcher) void stopProjectWatcher(project);
     },
     onChangeDetected: () => {
-      if (project.stopWatcher === stopWatcher) project.autoRefresh.onFileChange(true);
+      if (project.stopWatcher === stopWatcher) project.autoRefresh.onFileChange();
     },
-    onChanged: () => {
+    onChanged: (defer) => {
       if (project.stopWatcher !== stopWatcher) return;
-      if (!project.indexFreshness.takeQueuedRefresh(project)) return;
-      if (process.env.CODEBASE_CONTEXT_DEBUG) {
-        console.error(
-          `[file-watcher] Changes detected - incremental reindex starting: ${project.rootPath}`
+      project.indexFreshness.refreshPending(project, defer, () => {
+        void withProjectSnapshot(project, stopWatcher, async () => undefined, 'watcher').catch(
+          (error: unknown) => console.error('[file-watcher] Refresh failed:', error)
         );
-      }
-      void performIndexing(project, true);
+      });
     }
   });
   const stopWatcher = () => {
@@ -1697,7 +1342,8 @@ async function ensureProjectWatcher(
   }
 
   await ready;
-  requireLiveWatcher(project, stopWatcher);
+  if (project.stopWatcher !== stopWatcher) return undefined;
+  delete project.watcherReady;
   return stopWatcher;
 }
 
@@ -1976,8 +1622,9 @@ async function main() {
 }
 
 // Export server components for programmatic use
-export { server, refreshKnownRootsFromClient, resolveRootPath, shouldReindex, TOOLS, PKG_VERSION };
+export { server, refreshKnownRootsFromClient, resolveRootPath, TOOLS, PKG_VERSION };
 export { performIndexing };
+export { shouldReindex } from './server/project-index.js';
 
 /**
  * Start the server in HTTP mode.

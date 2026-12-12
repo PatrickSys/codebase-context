@@ -511,24 +511,11 @@ export class CodebaseIndexer {
     const scan = await this.scanFiles(false);
     const { selected } = selectFilesForIndex(scan.files);
     const hashes = await computeFileHashes(selected, this.rootPath);
+    if (Object.keys(hashes).length !== selected.length) return true;
     const diff = diffManifest(manifest, hashes);
-    if (diff.added.length || diff.changed.length) return true;
-    if (!diff.deleted.length) return false;
-
-    const selectedPaths = new Set(selected);
-    for (const relativePath of diff.deleted) {
-      const sourcePath = path.join(this.rootPath, relativePath);
-      try {
-        const stats = await fs.lstat(sourcePath);
-        // A selected regular file may have failed hashing. Exclusions and non-file replacements
-        // both remove the path from the indexed inputs.
-        if (!stats.isFile() || !selectedPaths.has(sourcePath)) return true;
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR') return true;
-      }
-    }
-    return false;
+    // A missing hash cannot vouch for a previously indexed file. Use the
+    // writer's diff for unreadable files, exclusions and deletions alike.
+    return diff.added.length + diff.changed.length + diff.deleted.length > 0;
   }
 
   async index(): Promise<IndexingStats> {
@@ -657,6 +644,12 @@ export class CodebaseIndexer {
 
         if (!previousManifest) {
           console.error('Previous index manifest is missing or unreadable; forcing full rebuild');
+          diff = null;
+        }
+
+        if (Object.keys(currentHashes).length !== files.length) {
+          // A partial inventory cannot prove a no-op or authorize chunk reuse.
+          console.error('Incomplete file hashes; forcing full rebuild');
           diff = null;
         }
 

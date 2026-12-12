@@ -1,11 +1,13 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   CODEBASE_CONTEXT_DIRNAME,
@@ -249,10 +251,22 @@ it.each([
       run(root, [entrypoint, 'reindex', '--no-embeddings', '--json'], env);
     if (rejectReplacement) {
       run(root, [modeFixture, root, 'semantic'], env);
-      expect(await search()).toMatchObject({
-        status: 'error',
-        message: expect.stringContaining('@lancedb/lancedb')
-      });
+      // A semantic replacement now selects the configured keyword rebuild
+      // even without LanceDB. Block its writer to exercise a real rejection.
+      const writers = path.join(root, CODEBASE_CONTEXT_DIRNAME, '.writers');
+      await fs.rmdir(writers);
+      await fs.writeFile(writers, 'blocked');
+      try {
+        expect(await search()).toMatchObject({
+          status: 'indexing',
+          index: { action: 'rebuild-started' }
+        });
+        await expect
+          .poll(() => call(connected, 'get_indexing_status', { project: root }), { timeout: 15000 })
+          .toMatchObject({ status: 'error', error: expect.stringContaining('.writers') });
+      } finally {
+        await fs.unlink(writers);
+      }
       if (repairing) {
         // Free the superseded build so metadata recovery has room to publish.
         await fs.rm(path.dirname(await resolveIndexArtifact(root, 'index.json', original)), {
@@ -531,3 +545,560 @@ it.each([
   },
   60000
 );
+
+// Observe delivery, not the time the test issued a write. The hooks below never
+// synthesize events. The optional barrier holds analysis until a delayed event arrives.
+const observeWatcher = `data:text/javascript,${encodeURIComponent(`
+  import chokidar from ${JSON.stringify(import.meta.resolve('chokidar'))};
+  import { promises as fs } from 'node:fs';
+  import { basename } from 'node:path';
+  const changed = Promise.withResolvers();
+  const watch = chokidar.watch;
+  chokidar.watch = (...args) => watch(...args).on('all', (event, file) => {
+    console.error('Delivered', event, basename(file));
+    if (basename(file) === 'catalog.ts') changed.resolve();
+  });
+  const access = fs.access;
+  fs.access = async (file, ...args) => {
+    await access(file, ...args);
+    if (basename(file) === 'index.json') setImmediate(() => console.error('Checked stored index'));
+  };
+  if (process.env.WAIT_FOR_CHANGE) {
+    const read = fs.readFile;
+    fs.readFile = async (file, ...args) => {
+      const result = await read(file, ...args);
+      if (typeof file === 'string' && basename(file) === 'catalog.ts' && !args.length) {
+        await changed.promise;
+      }
+      return result;
+    };
+  }
+`)}`;
+const needsPermissions = process.platform === 'win32' || process.getuid?.() === 0;
+const poll = { timeout: 15000 };
+
+describe('publication lifecycle', { timeout: 60000 }, () => {
+  let root: string;
+  let dir: string;
+  let pointer: string;
+  let catalog: string;
+  let routes: string;
+  let env: Record<string, string>;
+
+  beforeEach(async () => {
+    fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-publication-'));
+    root = await fs.realpath(await createProject('app'));
+    dir = path.join(root, CODEBASE_CONTEXT_DIRNAME);
+    pointer = path.join(dir, INDEX_META_FILENAME);
+    catalog = path.join(root, 'catalog.ts');
+    routes = path.join(root, 'routes.py');
+    const home = path.join(fixture, 'home');
+    await fs.mkdir(home);
+    env = {
+      ...process.env,
+      CODEBASE_CONTEXT_CONFIG_PATH: path.join(fixture, 'config.json'),
+      CODEBASE_CONTEXT_DEBOUNCE_MS: '1500',
+      EMBEDDING_PROVIDER: 'transformers',
+      HOME: home,
+      USERPROFILE: home,
+      HF_HOME: path.join(home, 'models')
+    };
+  });
+
+  const publish = () =>
+    new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
+  const semantic = () => run(root, [modeFixture, root, 'semantic'], env);
+  const edit = (value: number) => fs.writeFile(catalog, `export const catalogLookup = ${value};\n`);
+  async function flatten() {
+    const generation = path.dirname(await resolveIndexArtifact(root, 'index.json'));
+    await fs.cp(generation, dir, { recursive: true });
+    expect((await readIndexMeta(root)).artifacts.keywordIndex.path).toBe('index.json');
+  }
+  async function open(options: { preserveMode?: boolean; evict?: boolean } = {}) {
+    const roots = [root];
+    if (options.evict) {
+      for (let i = 0; i < 5; i++) {
+        const other = await createProject(`other-${i}`);
+        await new CodebaseIndexer({ rootPath: other, config: { skipEmbedding: true } }).index();
+        roots.push(other);
+      }
+    }
+    const projects = roots.map((root) => ({
+      root,
+      skipEmbedding: options.preserveMode ? undefined : true
+    }));
+    await fs.writeFile(env.CODEBASE_CONTEXT_CONFIG_PATH, JSON.stringify({ projects }));
+    const { connected, stderr } = await connect(roots, env, [observeWatcher, withoutLanceDb]);
+    const tool = (name: string, args = {}) => call(connected, name, { project: root, ...args });
+    const status = () => tool('get_indexing_status');
+    const patterns = () => tool('get_team_patterns', { category: 'di' });
+    const context = async (uri = 'codebase://context') =>
+      (await connected.readResource({ uri })).contents[0].text;
+    const ready = () =>
+      expect
+        .poll(status, poll)
+        .toMatchObject({ status: 'ready', project: { indexStatus: 'ready' } });
+    const wait = (text: string) => expect.poll(stderr, poll).toContain(text);
+    const evict = async () => {
+      for (const project of roots.slice(1)) {
+        await expect
+          .poll(() => tool('get_indexing_status', { project }), poll)
+          .toMatchObject({ status: 'ready' });
+      }
+    };
+    return { connected, tool, status, patterns, context, ready, wait, stderr, evict };
+  }
+
+  it.for(['flat ignore', 'offline flat deletion', 'failed hash'])(
+    'removes a stale example after %s',
+    async (scenario, { skip }) => {
+      if (scenario === 'failed hash' && needsPermissions) skip();
+      const original = await publish();
+      if (scenario !== 'failed hash') await flatten();
+      if (scenario === 'offline flat deletion') await fs.unlink(routes);
+      const s = await open();
+      if (scenario !== 'offline flat deletion') {
+        expect(JSON.stringify(await s.patterns())).toContain(snippet);
+        if (scenario === 'flat ignore') {
+          await fs.writeFile(path.join(root, '.gitignore'), '/routes.py\n');
+          await s.wait('Delivered add .gitignore');
+        } else {
+          await fs.writeFile(routes, 'count = 9\n');
+          await fs.chmod(routes, 0);
+          await expect.poll(s.stderr, poll).toMatch(/Delivered \w+ routes\.py/);
+        }
+      }
+      expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+      await s.ready();
+      expect((await readIndexMeta(root)).buildId).not.toBe(original.buildId);
+      const result = await s.patterns();
+      expect(result).toMatchObject({ status: 'success', index: served });
+      expect(JSON.stringify(result)).not.toContain(snippet);
+    }
+  );
+
+  it.skipIf(needsPermissions)(
+    'rechecks a newly included file whose hash could not be read',
+    async () => {
+      const ignore = path.join(root, '.gitignore');
+      await fs.writeFile(ignore, '/routes.py\n');
+      await fs.chmod(routes, 0);
+      const original = await publish();
+      const s = await open();
+      await s.ready();
+      await fs.writeFile(ignore, '');
+      await s.wait('Delivered change .gitignore');
+      expect(await s.patterns()).toMatchObject({ status: 'indexing' });
+      await s.ready();
+      expect((await readIndexMeta(root)).buildId).not.toBe(original.buildId);
+      expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+    }
+  );
+
+  it.skipIf(needsPermissions).each(['initial', 'automatic', 'broken manifest', 'evicted manual'])(
+    'retries a failed %s build on the next event without a reader',
+    async (scenario) => {
+      const writers = path.join(dir, '.writers');
+      const first = scenario === 'initial';
+      const manual = scenario === 'evicted manual';
+      if (first) {
+        await fs.mkdir(dir);
+        await fs.mkdir(writers, { mode: 0o555 });
+      } else await publish();
+      env.CODEBASE_CONTEXT_DEBOUNCE_MS = '300';
+      const s = await open({ evict: manual });
+      if (!first) {
+        await s.ready();
+        await fs.chmod(writers, 0o555);
+        if (manual) await s.tool('refresh_index', { skipEmbedding: true });
+        else await edit(2);
+      }
+      try {
+        await s.wait('Indexing failed:');
+        expect(await s.status()).toMatchObject({
+          status: 'error',
+          error: expect.stringContaining('EACCES')
+        });
+      } finally {
+        await fs.chmod(writers, 0o755);
+      }
+      if (manual) {
+        await s.evict();
+        await s.patterns();
+      }
+      if (scenario === 'broken manifest')
+        await fs.writeFile(await resolveIndexArtifact(root, 'manifest.json'), '{');
+      const start = s.stderr().length;
+      if (manual || scenario === 'broken manifest') await fs.unlink(routes);
+      else await edit(first ? 4 : 3);
+      await expect.poll(() => s.stderr().slice(start), poll).toContain('Delivered ');
+      await expect.poll(() => s.stderr().slice(start), poll).toContain('Complete:');
+      await s.ready();
+      if (manual || scenario === 'broken manifest')
+        expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+      else
+        expect(
+          JSON.stringify(
+            await s.tool('search_codebase', {
+              query: 'catalogLookup',
+              mode: 'full',
+              includeSnippets: true
+            })
+          )
+        ).toContain(`catalogLookup = ${first ? 4 : 3}`);
+    }
+  );
+
+  it.skipIf(needsPermissions)(
+    'retries when an early status refresh fails before debounce',
+    async () => {
+      await publish();
+      env.CODEBASE_CONTEXT_DEBOUNCE_MS = '3000';
+      const s = await open();
+      await s.ready();
+      const writers = path.join(dir, '.writers');
+      await fs.chmod(writers, 0o555);
+      try {
+        await edit(3);
+        await s.wait('Delivered change catalog.ts');
+        expect(await s.status()).toMatchObject({ status: 'indexing' });
+        await s.wait('Indexing failed:');
+      } finally {
+        await fs.chmod(writers, 0o755);
+      }
+      await s.wait('Complete:');
+      expect(s.stderr().match(/Indexing \(incremental\)/g)).toHaveLength(2);
+      await s.ready();
+    }
+  );
+
+  it('can retry a stale external repair without a new source event', async () => {
+    const removeInputs = async () => {
+      const meta = await readIndexMeta(root);
+      delete meta.indexingInputs;
+      await fs.writeFile(pointer, JSON.stringify(meta));
+    };
+    semantic();
+    await removeInputs();
+    const s = await open({ preserveMode: true });
+    await expect
+      .poll(s.status, poll)
+      .toMatchObject({ status: 'error', error: expect.stringContaining('@lancedb/lancedb') });
+    const replacement = await publish();
+    await removeInputs();
+    expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+    await s.ready();
+    expect((await readIndexMeta(root)).buildId).not.toBe(replacement.buildId);
+    expect(await s.patterns()).toMatchObject({ status: 'success', index: served });
+  });
+
+  it('lets the pending event finish a stale external repair', async () => {
+    semantic();
+    const meta = await readIndexMeta(root);
+    delete meta.indexingInputs;
+    await fs.writeFile(pointer, JSON.stringify(meta));
+    const s = await open({ preserveMode: true });
+    await expect
+      .poll(s.status, poll)
+      .toMatchObject({ status: 'error', error: expect.stringContaining('@lancedb/lancedb') });
+    const repair = await publish();
+    await fs.unlink(routes);
+    await s.wait('Delivered unlink routes.py');
+    expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+    await s.wait('Complete:');
+    await s.ready();
+    expect((await readIndexMeta(root)).buildId).not.toBe(repair.buildId);
+    expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+  });
+
+  it.each(['directory', 'pointer', 'malformed pointer', 'keyword file'])(
+    'repairs a lost %s between handshake and first use',
+    async (damage) => {
+      await fs.writeFile(catalog, 'export interface CatalogEntry { id: number }\n');
+      const original = await publish();
+      const s = await open();
+      await s.wait('Checked stored index');
+      if (damage === 'directory') await fs.rm(dir, { recursive: true });
+      if (damage === 'pointer') await fs.unlink(pointer);
+      if (damage === 'malformed pointer') await fs.writeFile(pointer, '{');
+      if (damage === 'keyword file')
+        await fs.unlink(await resolveIndexArtifact(root, 'index.json'));
+      const first = await s.status();
+      expect(first).toMatchObject({ status: 'indexing', project: { indexStatus: 'indexing' } });
+      await s.context();
+      await s.ready();
+      expect((await readIndexMeta(root)).buildId).not.toBe(original.buildId);
+      expect(await s.context()).toContain('CatalogEntry');
+      expect(s.stderr().match(/Indexing \(full\)/g)).toHaveLength(1);
+    }
+  );
+
+  it.skipIf(needsPermissions)(
+    'keeps memory and manual repair available when watching fails',
+    async () => {
+      const old = await publish();
+      const s = await open();
+      await s.ready();
+      const closed = path.join(root, 'closed');
+      await fs.mkdir(closed, { mode: 0 });
+      try {
+        await s.wait('[file-watcher] error:');
+        await fs.unlink(routes);
+        expect(await s.tool('get_memory')).toMatchObject({ status: 'success' });
+        expect(await s.tool('refresh_index', { skipEmbedding: true })).toMatchObject({
+          status: 'started',
+          mode: 'full'
+        });
+        await s.wait('Complete:');
+        expect((await readIndexMeta(root)).buildId).not.toBe(old.buildId);
+        expect(await s.patterns()).toMatchObject({
+          status: 'error',
+          project: { indexStatus: 'error' }
+        });
+        expect(await s.status()).toMatchObject({
+          status: 'error',
+          project: { indexStatus: 'error' }
+        });
+      } finally {
+        await fs.chmod(closed, 0o755);
+      }
+      await s.ready();
+      expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+    }
+  );
+
+  it.skipIf(needsPermissions)('accepts HTTP initialize after a real watcher failure', async () => {
+    await publish();
+    const closed = path.join(root, 'closed');
+    await fs.mkdir(closed, { mode: 0 });
+    const socket = createServer().listen(0, '127.0.0.1');
+    await once(socket, 'listening');
+    const address = socket.address();
+    if (!address || typeof address === 'string') throw new Error('No loopback port');
+    socket.close();
+    await once(socket, 'close');
+    const child = spawn(
+      process.execPath,
+      ['--import', tsx, entrypoint, root, '--http', '--port', String(address.port)],
+      { cwd: root, env, stdio: ['ignore', 'ignore', 'pipe'] }
+    );
+    let stderr = '';
+    child.stderr.on('data', (bytes) => {
+      stderr += String(bytes);
+    });
+    try {
+      await expect.poll(() => stderr, poll).toContain('EACCES');
+      const response = await fetch(`http://127.0.0.1:${address.port}/mcp`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream'
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-03-26',
+            capabilities: {},
+            clientInfo: { name: 'watcher-test', version: '1' }
+          }
+        })
+      });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('serverInfo');
+      expect(stderr).not.toContain('Fatal:');
+    } finally {
+      if (child.exitCode === null) {
+        child.kill();
+        await once(child, 'exit');
+      }
+      await fs.chmod(closed, 0o755);
+    }
+  });
+
+  it.each(['explicit keyword', 'evicted keyword', 'implicit semantic', 'flat'])(
+    'classifies a replacement with %s mode',
+    async (scenario) => {
+      await publish();
+      const s = await open({
+        preserveMode: scenario === 'implicit semantic',
+        evict: scenario === 'evicted keyword'
+      });
+      expect(await s.patterns()).toMatchObject({ status: 'success' });
+      await s.evict();
+      if (scenario === 'flat') {
+        await publish();
+        await flatten();
+      } else semantic();
+      const replacement = await readIndexMeta(root);
+      const first = await s.patterns();
+      if (scenario.endsWith('keyword')) {
+        expect(first).toMatchObject({ status: 'indexing', index: { action: 'rebuild-started' } });
+        await s.ready();
+        expect((await readIndexMeta(root)).artifacts.vectorDb.embeddingEnabled).toBe(false);
+      } else {
+        expect(first).toMatchObject({ status: 'success', index: served });
+        expect(await readIndexMeta(root)).toEqual(replacement);
+        expect(s.stderr()).not.toContain('Indexing (');
+      }
+      expect(await s.patterns()).toMatchObject({
+        status: 'success',
+        project: { indexStatus: 'ready' }
+      });
+    }
+  );
+
+  it.each(['index.json', 'manifest.json', 'crossed index'])(
+    'checks a warmed replacement for %s damage on context reads',
+    async (artifact) => {
+      await fs.writeFile(catalog, 'export interface BeforeReplacement { name: string }\n');
+      await publish();
+      const old = await resolveIndexArtifact(root, 'index.json');
+      const s = await open();
+      expect(await s.context()).toContain('BeforeReplacement');
+      await fs.writeFile(catalog, 'export interface AfterReplacement { rev: number }\n');
+      await s.wait('Delivered change catalog.ts');
+      const replacement = await publish();
+      expect(await s.context()).toContain('AfterReplacement');
+      if (artifact === 'crossed index')
+        await fs.copyFile(old, await resolveIndexArtifact(root, 'index.json'));
+      else await fs.writeFile(await resolveIndexArtifact(root, artifact), '{');
+      const uris = ['codebase://context', 'codebase://context/full'].flatMap((uri) => [
+        uri,
+        uri + '/project/' + encodeURIComponent(root)
+      ]);
+      const maps = await Promise.all(uris.map(s.context));
+      expect(maps.join('\n')).not.toContain('BeforeReplacement');
+      expect(maps.join('\n')).toMatch(/rebuild|build in progress/i);
+      await s.ready();
+      expect((await readIndexMeta(root)).buildId).not.toBe(replacement.buildId);
+      expect(await s.context()).toContain('AfterReplacement');
+      await fs.unlink(routes);
+      await s.wait('Delivered unlink routes.py');
+      expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+      await s.ready();
+    }
+  );
+
+  it.each(['keyword', 'semantic'])(
+    'honors manual full refresh during %s debounce',
+    async (mode) => {
+      if (mode === 'semantic') semantic();
+      else await publish();
+      env.CODEBASE_CONTEXT_DEBOUNCE_MS = '60000';
+      const s = await open({ preserveMode: true });
+      expect(JSON.stringify(await s.patterns())).toContain(snippet);
+      await fs.unlink(routes);
+      await s.wait('Delivered unlink routes.py');
+      expect(await s.tool('refresh_index', { skipEmbedding: true })).toMatchObject({
+        status: 'started',
+        mode: 'full'
+      });
+      await s.ready();
+      expect((await readIndexMeta(root)).artifacts.vectorDb.embeddingEnabled).toBe(false);
+      expect(s.stderr()).not.toContain('Indexing (incremental)');
+      expect(JSON.stringify(await s.patterns())).not.toContain(snippet);
+    }
+  );
+
+  it('accepts restored bytes under the same build ID after repair failed', async () => {
+    await publish();
+    const s = await open();
+    await s.ready();
+    const replacement = await publish();
+    expect(await s.patterns()).toMatchObject({ status: 'success', index: served });
+    const target = await resolveIndexArtifact(root, 'index.json');
+    const original = await fs.readFile(target);
+    const writers = path.join(dir, '.writers');
+    await fs.rmdir(writers);
+    await fs.writeFile(writers, 'blocked');
+    await fs.writeFile(target, '{');
+    expect(
+      await readToolPayload(s.connected, 'get_team_patterns', { category: 'di' })
+    ).toMatchObject({ status: 'indexing' });
+    await s.wait('Indexing failed:');
+    await fs.unlink(writers);
+    await fs.writeFile(target, original);
+    expect(await s.patterns()).toMatchObject({
+      status: 'success',
+      index: served,
+      project: { indexStatus: 'ready' }
+    });
+    expect((await readIndexMeta(root)).buildId).toBe(replacement.buildId);
+  });
+
+  it('lets memory read through missing metadata and reports the repair consistently', async () => {
+    await publish();
+    const s = await open();
+    await s.ready();
+    await fs.unlink(pointer);
+    expect(await s.tool('get_memory')).toMatchObject({ status: 'success' });
+    expect(s.stderr()).not.toContain('Indexing (');
+    expect(await s.status()).toMatchObject({
+      status: 'indexing',
+      project: { indexStatus: 'indexing' }
+    });
+    await s.ready();
+    expect(await s.tool('get_memory')).toMatchObject({
+      status: 'success',
+      project: { indexStatus: 'ready' }
+    });
+    expect(await s.patterns()).toMatchObject({ status: 'success', index: served });
+  });
+
+  it('extracts Git memories when status starts the pending refresh', async () => {
+    const subject = 'fix: preserve the local catalog convention';
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        subject
+      ],
+      { cwd: root }
+    );
+    await publish();
+    const s = await open();
+    await s.ready();
+    await edit(3);
+    await s.wait('Delivered change catalog.ts');
+    expect(await s.status()).toMatchObject({
+      status: 'indexing',
+      project: { indexStatus: 'indexing' }
+    });
+    await s.ready();
+    await expect
+      .poll(async () => JSON.stringify(await s.tool('get_memory')), poll)
+      .toContain(subject);
+  });
+
+  it('checks a delayed notification against the replacement before starting another writer', async () => {
+    await publish();
+    env.CODEBASE_CONTEXT_DEBOUNCE_MS = '60000';
+    env.WAIT_FOR_CHANGE = '1';
+    const s = await open();
+    await s.ready();
+    await publish();
+    await edit(2);
+    expect(await s.patterns()).toMatchObject({ status: 'indexing' });
+    await s.wait('Delivered change catalog.ts');
+    await s.ready();
+    expect(s.stderr().match(/Indexing \(incremental\)/g)).toHaveLength(1);
+    expect(
+      JSON.stringify(
+        await s.tool('search_codebase', {
+          query: 'catalogLookup',
+          mode: 'full',
+          includeSnippets: true
+        })
+      )
+    ).toContain('catalogLookup = 2');
+  });
+});

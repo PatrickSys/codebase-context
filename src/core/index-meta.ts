@@ -286,6 +286,8 @@ export async function resolveSkipEmbedding(
 }
 
 export async function validateIndexArtifacts(rootDir: string, meta: IndexMeta): Promise<void> {
+  const pin = currentIndexSnapshot(rootDir);
+  if (pin?.meta === meta && pin.validated) return;
   const keywordPath = await resolveIndexArtifact(rootDir, KEYWORD_INDEX_FILENAME, meta);
   const vectorDir = await resolveIndexArtifact(rootDir, VECTOR_DB_DIRNAME, meta);
   const vectorBuildPath = path.join(vectorDir, 'index-build.json');
@@ -333,7 +335,8 @@ export async function validateIndexArtifacts(rootDir: string, meta: IndexMeta): 
 
   // Optional intelligence artifact: validate if present, but do not require.
   const intelligencePath = await resolveIndexArtifact(rootDir, INTELLIGENCE_FILENAME, meta);
-  if (await pathExists(intelligencePath)) {
+  const hasIntelligence = await pathExists(intelligencePath);
+  if (hasIntelligence) {
     try {
       const raw = await fs.readFile(intelligencePath, 'utf-8');
       const json = JSON.parse(raw);
@@ -420,6 +423,7 @@ export async function validateIndexArtifacts(rootDir: string, meta: IndexMeta): 
       throw asIndexCorrupted('Health sidecar corrupted (rebuild required)', error);
     }
   }
+  if (pin?.meta === meta) pin.validated = { hasIntelligence };
 }
 
 /** A refresh may serve the last complete build, including after a failed refresh. */

@@ -15,7 +15,7 @@ export interface FileWatcherOptions {
   /** Called for every tracked change as soon as chokidar reports it */
   onChangeDetected?: () => void;
   /** Called once the debounce window expires after the last detected change */
-  onChanged: () => void;
+  onChanged: (defer: () => void) => void;
 }
 
 const TRACKED_METADATA_FILES = new Set(['.gitignore']);
@@ -49,15 +49,19 @@ export function startFileWatcher(opts: FileWatcherOptions): () => Promise<void> 
   let stopped = false;
   let closePromise: Promise<void> | undefined;
 
-  const trigger = (filePath: string) => {
+  const schedule = () => {
     if (stopped) return;
-    if (!isTrackedSourcePath(filePath, trackedExtensions)) return;
-    onChangeDetected?.();
     if (debounceTimer !== undefined) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;
-      onChanged();
+      onChanged(schedule);
     }, debounceMs);
+  };
+
+  const trigger = (filePath: string) => {
+    if (stopped || !isTrackedSourcePath(filePath, trackedExtensions)) return;
+    onChangeDetected?.();
+    schedule();
   };
 
   const watcher = chokidar.watch(rootPath, {

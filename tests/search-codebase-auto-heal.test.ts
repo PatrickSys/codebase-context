@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
+import { getToolCallHandler } from './test-helpers.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
   INDEX_FORMAT_VERSION,
@@ -19,21 +20,6 @@ const searchMocks = vi.hoisted(() => ({
 const indexerMocks = vi.hoisted(() => ({
   index: vi.fn()
 }));
-
-function getToolsCallHandler(server: unknown) {
-  const handlers = (
-    server as {
-      _requestHandlers: {
-        get(
-          name: string
-        ): ((request: unknown) => Promise<{ content: Array<{ text: string }> }>) | undefined;
-      };
-    }
-  )._requestHandlers;
-  const handler = handlers.get('tools/call');
-  if (!handler) throw new Error('tools/call handler not registered');
-  return handler;
-}
 
 vi.mock('../src/core/search.js', async () => {
   class CodebaseSearcher {
@@ -57,6 +43,10 @@ vi.mock('../src/core/search.js', async () => {
 vi.mock('../src/core/indexer.js', () => {
   class CodebaseIndexer {
     constructor(_options: unknown) {}
+
+    async hasStoredInputChanges() {
+      return false;
+    }
 
     getProgress() {
       return { phase: 'complete', percentage: 100 };
@@ -182,7 +172,7 @@ describe('search_codebase auto-heal', () => {
       indexerMocks.index.mockImplementationOnce(() => releaseIndexing.promise);
 
       const { server } = await import('../src/index.js');
-      const handler = (server as any)._requestHandlers.get('tools/call');
+      const handler = getToolCallHandler(server);
 
       let response;
       try {
@@ -255,7 +245,7 @@ describe('search_codebase auto-heal', () => {
   it('rebuilds an existing semantic index before search when startup explicitly requests model-free mode', async () => {
     process.argv.push('--no-embeddings');
     const { server } = await import('../src/index.js');
-    const handler = getToolsCallHandler(server);
+    const handler = getToolCallHandler(server);
     const response = await handler({
       jsonrpc: '2.0',
       id: 2,
@@ -271,7 +261,7 @@ describe('search_codebase auto-heal', () => {
 
   it('returns invalid_params when search_codebase query is missing', async () => {
     const { server } = await import('../src/index.js');
-    const handler = getToolsCallHandler(server);
+    const handler = getToolCallHandler(server);
 
     const response = await handler({
       jsonrpc: '2.0',
@@ -311,7 +301,7 @@ describe('search_codebase auto-heal', () => {
     );
 
     const { server } = await import('../src/index.js');
-    const handler = getToolsCallHandler(server);
+    const handler = getToolCallHandler(server);
 
     const response = await handler({
       jsonrpc: '2.0',

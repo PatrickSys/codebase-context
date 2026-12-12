@@ -92,7 +92,11 @@ export async function readReferenceManifest(
   rootPath: string,
   meta: IndexMeta
 ): Promise<FileManifest> {
-  return readBuildManifest(rootPath, meta, false);
+  const pin = currentIndexSnapshot(rootPath);
+  if (pin?.meta === meta && pin.manifest) return pin.manifest;
+  const manifest = await readBuildManifest(rootPath, meta, false);
+  if (pin?.meta === meta) pin.manifest = manifest;
+  return manifest;
 }
 
 /** Indexing can compare legacy hashes for a no-op even if the build header is absent. */

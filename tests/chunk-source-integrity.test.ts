@@ -124,6 +124,37 @@ export function CustomerForm() {
   });
 });
 
+it('indexes normalizePostalCode on line 9 after a default Angular component', async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-angular-helper-'));
+  analyzerRegistry.register(new AngularAnalyzer());
+  const source =
+    "import { Component } from '@angular/core';\n@Component({selector:'app-foo', template:''})\nexport default class FooComponent {}\n\n\n\n\n\nexport function normalizePostalCode() { return 'X'; }";
+  await fs.writeFile(
+    path.join(root, 'package.json'),
+    JSON.stringify({ dependencies: { '@angular/core': '^19.0.0' } })
+  );
+  await fs.mkdir(path.join(root, 'src'));
+  await fs.writeFile(path.join(root, 'src', 'foo.component.ts'), source);
+  await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
+  const index: { chunks: CodeChunk[] } = JSON.parse(
+    await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf8')
+  );
+  const chunks = index.chunks.filter((item) => item.relativePath === 'src/foo.component.ts');
+  const helper = chunks.find((item) => item.content.includes('normalizePostalCode'));
+  expect(helper).toMatchObject({
+    framework: 'angular',
+    startLine: 9,
+    endLine: 9,
+    content: "export function normalizePostalCode() { return 'X'; }"
+  });
+  expect(helper?.metadata.componentName).toBeUndefined();
+  expect(chunks.find((item) => item.metadata.componentName === 'FooComponent')).toMatchObject({
+    startLine: 1,
+    endLine: 8
+  });
+  expect(chunks.map((item) => item.content).join('\n')).toBe(source);
+});
+
 it('keeps uncovered code between and after React components with correct line offsets', async () => {
   const lines = [
     'export const First = () => <input />;',

@@ -328,7 +328,8 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         statePattern,
         dependencies,
         modernPatterns
-      }
+      },
+      { includeUncoveredLines: true }
     );
 
     // Build detected patterns for the indexer to forward

@@ -69,3 +69,43 @@ it('withholds confidence when only a different path matches the symbol', async (
     expect((await search('Packet.ts parsePacket')).searchQuality.status).toBe('low_confidence');
   }
 });
+
+const stores = `export const cacheStore = {
+  token() { return "a"; },
+  refresh() { return "b"; }
+};
+export const sessionStore = {
+  token() { return "c"; },
+  refresh() { return "d"; }
+};
+`;
+
+it('selects the qualified method before collapsing sibling hits in one file', async () => {
+  await index({ 'cache.js': stores });
+  const full = await search('sessionStore.refresh');
+  expect(full.results[0]).toMatchObject({
+    file: expect.stringMatching(/cache\.js:7-7$/),
+    scope: 'sessionStore.refresh',
+    snippet: expect.stringContaining('return "d"')
+  });
+  expect(full.searchQuality.status).toBe('ok');
+  expect((await search('sessionStore.refresh', 'compact')).results[0]).toMatchObject({
+    scope: 'sessionStore.refresh',
+    signaturePreview: expect.stringContaining('return "d"')
+  });
+  expect((await search('cacheStore.refresh')).results[0].snippet).toContain('return "b"');
+});
+
+it('prefers the qualified declaration over a mention and rejects a wrong qualifier', async () => {
+  await index({
+    'cache.js': stores,
+    'sessionStore.js': 'export const operation = "sessionStore.refresh";'
+  });
+  expect((await search('sessionStore.refresh')).results[0].scope).toBe('sessionStore.refresh');
+  expect((await search('src/cache.js sessionStore.refresh')).results[0].scope).toBe(
+    'sessionStore.refresh'
+  );
+  expect((await search('src/cache.js missingStore.refresh')).searchQuality.status).toBe(
+    'low_confidence'
+  );
+});

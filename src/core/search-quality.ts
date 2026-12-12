@@ -1,4 +1,4 @@
-import { pathMatchStrength, queryPathTokens } from './search-query.js';
+import { matchesQualifiedSymbol, pathMatchStrength, queryPathTokens } from './search-query.js';
 import { isCodeFile } from '../utils/language-detection.js';
 import type { SearchResult } from '../types/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
@@ -51,6 +51,24 @@ export function assessSearchQuality(
       confidence: 0,
       signals: ['top result does not match the requested file'],
       nextSteps: ['Check the requested path and its spelling, including letter case.']
+    };
+  }
+
+  // Dotted identifiers can look like filenames. Accept an exact filename or
+  // an indexed scope, never just a sibling with the same leaf name.
+  const qualified = tokens.filter(
+    (token) => !token.includes('/') && token.includes('.') && !isCodeFile(token)
+  );
+  if (
+    qualified.length &&
+    !matchesQualifiedSymbol(results[0].metadata, qualified) &&
+    pathMatchStrength(results[0].filePath, qualified, rootPath) < 2
+  ) {
+    return {
+      status: 'low_confidence',
+      confidence: 0,
+      signals: ['top result does not match the requested qualified name'],
+      nextSteps: ['Check the enclosing name or search for the unqualified symbol.']
     };
   }
 

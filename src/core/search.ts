@@ -21,7 +21,7 @@ import { VectorStorageProvider, getStorageProvider } from '../storage/index.js';
 import { analyzerRegistry } from './analyzer-registry.js';
 import { IndexCorruptedError, OptionalDependencyError } from '../errors/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
-import { pathMatchStrength, queryPathTokens } from './search-query.js';
+import { matchesQualifiedSymbol, pathMatchStrength, queryPathTokens } from './search-query.js';
 import { assessSearchQuality } from './search-quality.js';
 import { rerank } from './reranker.js';
 import { type IndexMeta, readIndexMeta, validateIndexArtifacts } from './index-meta.js';
@@ -1362,6 +1362,24 @@ export class CodebaseSearcher {
     );
   }
 
+  // Apply the same ordering before each file deduplication and after reranking.
+  // An explicit file takes precedence, then a qualified declaration, then loose path hints.
+  private compareQueryTargets(
+    a: Pick<SearchResult, 'filePath' | 'metadata'>,
+    b: Pick<SearchResult, 'filePath' | 'metadata'>,
+    tokens: string[]
+  ): number {
+    if (!tokens.length) return 0;
+    const left = pathMatchStrength(a.filePath, tokens, this.rootPath);
+    const right = pathMatchStrength(b.filePath, tokens, this.rootPath);
+    if (left !== right && (left >= 2 || right >= 2)) return right - left;
+    return (
+      Number(matchesQualifiedSymbol(b.metadata, tokens)) -
+        Number(matchesQualifiedSymbol(a.metadata, tokens)) ||
+      right - left
+    );
+  }
+
   private scoreAndSortResults(
     query: string,
     limit: number,
@@ -1579,11 +1597,7 @@ export class CodebaseSearcher {
 
     const pathTokens = queryPathTokens(query);
     if (pathTokens.length > 0) {
-      scoredResults.sort(
-        (a, b) =>
-          pathMatchStrength(b.filePath, pathTokens, this.rootPath) -
-          pathMatchStrength(a.filePath, pathTokens, this.rootPath)
-      );
+      scoredResults.sort((a, b) => this.compareQueryTargets(a, b, pathTokens));
     }
 
     // File-level deduplication
@@ -1941,11 +1955,7 @@ export class CodebaseSearcher {
 
     const pathTokens = queryPathTokens(query);
     if (pathTokens.length > 0) {
-      bestResults.sort(
-        (a, b) =>
-          pathMatchStrength(b.filePath, pathTokens, this.rootPath) -
-          pathMatchStrength(a.filePath, pathTokens, this.rootPath)
-      );
+      bestResults.sort((a, b) => this.compareQueryTargets(a, b, pathTokens));
     }
 
     const results = bestResults.map((result) => {
@@ -2140,16 +2150,13 @@ export class CodebaseSearcher {
     }
 
     const pathTokens = queryPathTokens(query);
-    const pathRescue: FuseResult<CodeChunk>[] = this.matchChunksByPathTokens(
-      pathTokens,
-      filters
-    ).map((chunk, refIndex) => ({ item: chunk, refIndex, score: 1 }));
+    const targets = this.matchQueryTargets(pathTokens, filters);
     let rescue: FuseResult<CodeChunk>[] = [];
     if (fuseResults.length === 0 || (fuseResults[0].score ?? 0) > KEYWORD_FUSE_OPTIONS.threshold!) {
       rescue = await this.rescueKeywordMatches(query, limit, filters, validation);
     }
     const seen = new Set<string>();
-    fuseResults = [...rescue, ...fuseResults, ...pathRescue]
+    fuseResults = [...rescue, ...fuseResults, ...targets]
       .sort((a, b) => (a.score ?? 0) - (b.score ?? 0))
       .filter(({ item }) => {
         if (seen.has(item.id)) return false;
@@ -2197,8 +2204,7 @@ export class CodebaseSearcher {
       })
       .sort(
         (a, b) =>
-          pathMatchStrength(b.chunk.relativePath, pathTokens) -
-            pathMatchStrength(a.chunk.relativePath, pathTokens) ||
+          this.compareQueryTargets(a.chunk, b.chunk, pathTokens) ||
           Number(this.hasExactQueryDeclaration(b.chunk, query)) -
             Number(this.hasExactQueryDeclaration(a.chunk, query)) ||
           b.score - a.score
@@ -2237,16 +2243,20 @@ export class CodebaseSearcher {
     return current;
   }
 
-  private matchChunksByPathTokens(tokens: string[], filters?: SearchFilters): CodeChunk[] {
-    if (tokens.length === 0) {
-      return [];
-    }
-    return this.chunks.filter((item) => {
-      if (!this.matchesSearchFilters(item, filters)) {
-        return false;
+  private matchQueryTargets(tokens: string[], filters?: SearchFilters): FuseResult<CodeChunk>[] {
+    if (!tokens.length) return [];
+    const matches: FuseResult<CodeChunk>[] = [];
+    this.chunks.forEach((item, refIndex) => {
+      if (!this.matchesSearchFilters(item, filters)) return;
+      // The enclosing symbol can be outside the chunk body. A literal metadata
+      // match has zero Fuse distance even when the body contains only the leaf.
+      if (matchesQualifiedSymbol(item.metadata, tokens)) {
+        matches.push({ item, refIndex, score: 0 });
+      } else if (pathMatchStrength(item.relativePath, tokens) > 0) {
+        matches.push({ item, refIndex, score: 1 });
       }
-      return pathMatchStrength(item.relativePath, tokens) > 0;
     });
+    return matches;
   }
 
   private generateRelevanceReason(chunk: CodeChunk, query: string): string {

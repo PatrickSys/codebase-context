@@ -981,6 +981,23 @@ describe('publication lifecycle', { timeout: 60000 }, () => {
     }
   );
 
+  it('auto-refreshes edits after a first-call manual build', async () => {
+    await publish();
+    const s = await open();
+    expect(await s.tool('refresh_index', { skipEmbedding: true })).toMatchObject({
+      status: 'started',
+      mode: 'full'
+    });
+    await s.wait('Complete:');
+    const manualBuild = (await readIndexMeta(root)).buildId;
+
+    await edit(3);
+    await expect.poll(async () => (await readIndexMeta(root)).buildId, poll).not.toBe(manualBuild);
+    expect(await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf-8')).toContain(
+      'export const catalogLookup = 3;'
+    );
+  });
+
   it.each(['keyword', 'semantic'])(
     'honors manual full refresh during %s debounce',
     async (mode) => {

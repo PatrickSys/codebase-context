@@ -155,17 +155,23 @@ export function createProjectIndexing(bootstrapSkipEmbedding?: boolean) {
   async function performIndexing(
     project: ProjectState,
     incrementalOnly?: boolean,
-    skipEmbedding?: boolean
+    skipEmbedding?: boolean,
+    watchForManualRefresh?: () => Promise<ProjectState['stopWatcher']>
   ): Promise<void> {
     if (project.indexState.status === 'indexing') return;
-    const revision = project.autoRefresh.changeRevision;
-    const watcher = project.watcherReady ? undefined : project.stopWatcher;
     project.indexState.status = 'indexing';
     delete project.indexState.error;
     const mode = incrementalOnly ? 'incremental' : 'full';
     console.error(`Indexing (${mode}): ${project.rootPath}`);
 
     try {
+      // The manual request owns the writer slot while the watcher starts.
+      const watcher = watchForManualRefresh
+        ? await watchForManualRefresh()
+        : project.watcherReady
+          ? undefined
+          : project.stopWatcher;
+      const revision = project.autoRefresh.changeRevision;
       let lastLoggedProgress = { phase: '', percentage: -1 };
       const indexer = createProjectIndexer(
         project,

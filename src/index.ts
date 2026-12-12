@@ -661,7 +661,11 @@ function buildProjectSelectionError(
   };
 }
 
-function createToolContext(project: ProjectState, consumesIndex: boolean): ToolContext {
+function createToolContext(
+  project: ProjectState,
+  name: string,
+  consumesIndex: boolean
+): ToolContext {
   return {
     indexState: project.indexState,
     paths: project.paths,
@@ -669,7 +673,12 @@ function createToolContext(project: ProjectState, consumesIndex: boolean): ToolC
     project: buildProjectDescriptor(project.rootPath),
     performIndexing: (incrementalOnly, _reason, skipEmbedding) => {
       if (consumesIndex) project.indexFreshness.recordAttempt(project, 'reader');
-      return performIndexing(project, incrementalOnly, skipEmbedding);
+      return performIndexing(
+        project,
+        incrementalOnly,
+        skipEmbedding,
+        name === 'refresh_index' ? () => watchProject(project) : undefined
+      );
     },
     listProjects: () => listProjectDescriptors(),
     getActiveProject: () => getActiveProjectDescriptor()
@@ -974,7 +983,7 @@ export function registerHandlers(target: Server): void {
             };
           }
           const indexSignal = consumesIndex ? decision?.index : undefined;
-          const ctx = createToolContext(project, consumesIndex);
+          const ctx = createToolContext(project, name, consumesIndex);
           if (name === 'get_indexing_status') {
             ctx.indexState = {
               ...ctx.indexState,
@@ -1275,13 +1284,16 @@ async function withProjectIndex<T>(
   operation: (result: IndexDecision) => Promise<T>,
   request: 'read' | 'status' = 'read'
 ): Promise<T> {
-  rememberProjectPath(project.rootPath);
   await ensureProjectInitialized(project);
-  const watcher = await ensureProjectWatcher(project, watcherDebounceMs).catch((error: unknown) => {
+  return withProjectSnapshot(project, await watchProject(project), operation, request);
+}
+
+function watchProject(project: ProjectState): Promise<ProjectState['stopWatcher']> {
+  rememberProjectPath(project.rootPath);
+  return ensureProjectWatcher(project, watcherDebounceMs).catch((error: unknown) => {
     console.error('[file-watcher] Could not start watcher:', error);
     return undefined;
   });
-  return withProjectSnapshot(project, watcher, operation, request);
 }
 
 async function ensureProjectWatcher(

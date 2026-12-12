@@ -199,7 +199,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
 
         // Extract class declarations with decorators
         if (
-          node.type === 'ExportNamedDeclaration' &&
+          (node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration') &&
           node.declaration?.type === 'ClassDeclaration'
         ) {
           const classNode = node.declaration;
@@ -303,31 +303,27 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
       detectedPatterns.push({ category: 'reactivity', name: 'Computed' });
     }
 
-    // Component Style pattern detection
-    // Logic: explicit standalone: true → Standalone
-    //        explicit standalone: false → NgModule-based
-    //        no explicit flag + uses modern patterns (inject, signals) → likely Standalone (Angular v19+ default)
-    //        no explicit flag + no modern patterns → ambiguous, don't classify
-    const hasExplicitStandalone = content.includes('standalone: true');
-    const hasExplicitNgModule = content.includes('standalone: false');
+    // Read the parsed flag before applying the existing inference for omitted flags.
+    const explicitStandalone = components
+      .flatMap((component) => component.decorators ?? [])
+      .filter(({ name }) => ['Component', 'Directive', 'Pipe'].includes(name))
+      .map(({ properties }) => properties?.standalone)
+      .find((flag): flag is boolean => typeof flag === 'boolean');
     const usesModernPatterns =
       modernPatterns.includes('injectFunction') ||
       modernPatterns.some((p) => p.startsWith('signal'));
+    const isStandalone = explicitStandalone ?? usesModernPatterns;
 
     if (
-      relativePath.endsWith('component.ts') ||
-      relativePath.endsWith('directive.ts') ||
-      relativePath.endsWith('pipe.ts')
+      (explicitStandalone !== undefined || usesModernPatterns) &&
+      (relativePath.endsWith('component.ts') ||
+        relativePath.endsWith('directive.ts') ||
+        relativePath.endsWith('pipe.ts'))
     ) {
-      if (hasExplicitStandalone) {
-        detectedPatterns.push({ category: 'componentStyle', name: 'Standalone' });
-      } else if (hasExplicitNgModule) {
-        detectedPatterns.push({ category: 'componentStyle', name: 'NgModule-based' });
-      } else if (usesModernPatterns) {
-        // No explicit flag but uses modern patterns → likely v19+ standalone default
-        detectedPatterns.push({ category: 'componentStyle', name: 'Standalone' });
-      }
-      // If no explicit flag and no modern patterns, don't classify (ambiguous)
+      detectedPatterns.push({
+        category: 'componentStyle',
+        name: isStandalone ? 'Standalone' : 'NgModule-based'
+      });
     }
 
     // Input style pattern
@@ -354,12 +350,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         layer,
         statePattern,
         modernPatterns,
-        // isStandalone: true if explicit standalone: true, or if uses modern patterns (implying v19+ default)
-        isStandalone:
-          content.includes('standalone: true') ||
-          (!content.includes('standalone: false') &&
-            (modernPatterns.includes('injectFunction') ||
-              modernPatterns.some((p) => p.startsWith('signal')))),
+        isStandalone,
         hasRoutes: content.includes('RouterModule') || content.includes('routes'),
         usesSignals:
           modernPatterns.length > 0 && modernPatterns.some((p) => p.startsWith('signal')),

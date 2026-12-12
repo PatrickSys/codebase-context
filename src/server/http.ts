@@ -12,6 +12,7 @@ import {
   type IncomingMessage,
   type ServerResponse
 } from 'node:http';
+import { isIPv6 } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -62,6 +63,7 @@ export type HttpServerHandle = {
 export async function startHttpServer(options: HttpServerOptions): Promise<HttpServerHandle> {
   const host = options.host ?? '127.0.0.1';
   const port = options.port ?? 3100;
+  const origin = `http://${isIPv6(host) ? `[${host}]` : host}:${port}`;
   const maxRequestBodySize = options.maxRequestBodySize ?? DEFAULT_MAX_REQUEST_BODY_SIZE;
   if (!Number.isSafeInteger(maxRequestBodySize) || maxRequestBodySize <= 0) {
     throw new RangeError('maxRequestBodySize must be a positive safe integer of bytes');
@@ -106,7 +108,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<HttpS
 
   const httpServer = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     try {
-      const url = new URL(req.url ?? '/', `http://${host}:${port}`);
+      const url = new URL(req.url ?? '/', origin);
 
       // Health check on root
       if (url.pathname === '/' && req.method === 'GET') {
@@ -242,7 +244,7 @@ export async function startHttpServer(options: HttpServerOptions): Promise<HttpS
 
   return new Promise<HttpServerHandle>((resolve) => {
     httpServer.listen(port, host, () => {
-      console.error(`Codebase Context MCP server listening on http://${host}:${port}/mcp`);
+      console.error(`Codebase Context MCP server listening on ${origin}/mcp`);
 
       const handle: HttpServerHandle = {
         close: async () => {

@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { ReactAnalyzer } from '../src/analyzers/react/index';
+import { analyzerRegistry } from '../src/core/analyzer-registry.js';
+import { CodebaseIndexer } from '../src/core/indexer.js';
+import { resolveProjectPaths } from '../src/project-state.js';
+import { handle as searchCodebase } from '../src/tools/search-codebase.js';
 
 const REACT_CONTEXT_DI = { category: 'dependencyInjection', name: 'React Context' };
 
@@ -209,6 +213,49 @@ export function plainControl(value: number) { return value + 1; }
     ['src/example.cts', '/* React.createElement("div") */ export const value = 2;']
   ])('ignores React lookalikes in strings and comments in %s', (file, code) => {
     expect(new ReactAnalyzer().canAnalyze(file, code)).toBe(false);
+  });
+
+  it('keeps useCounter in React-filtered search for a TypeScript require import', async () => {
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-import-'));
+    try {
+      analyzerRegistry.register(new ReactAnalyzer());
+      await writeFile(
+        path.join(rootPath, 'package.json'),
+        JSON.stringify({ dependencies: { react: '^19.0.0' } })
+      );
+      await mkdir(path.join(rootPath, 'src'));
+      await writeFile(
+        path.join(rootPath, 'src', 'useCounter.ts'),
+        'import React = require("react"); export function useCounter() { return React.useState(0); }'
+      );
+      await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
+      const response = await searchCodebase(
+        { query: 'useCounter', filters: { framework: 'react' } },
+        {
+          rootPath,
+          paths: await resolveProjectPaths(rootPath),
+          indexState: { status: 'ready' },
+          performIndexing: () => undefined
+        }
+      );
+      expect(JSON.parse(response.content![0].text).results).toMatchObject([
+        { file: `${path.join(rootPath, 'src', 'useCounter.ts')}:1-1` }
+      ]);
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['import R = require("react"); export { R };', true],
+    ['export import R = require("react");', true],
+    ['export { useState as state } from "react";', true],
+    ['export * from "react";', true],
+    ['import React = require("other"); React.createElement("div");', false],
+    ['function load(require) { return require("react"); }', false],
+    ['function render(React) { return React.createElement("div"); }', false]
+  ])('checks the module and local bindings for %s', (source, expected) => {
+    expect(new ReactAnalyzer().canAnalyze('src/module.cts', source)).toBe(expected);
   });
 
   it('recognizes and parses real JSX in JavaScript without a React import', async () => {

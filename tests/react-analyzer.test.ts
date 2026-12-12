@@ -261,20 +261,27 @@ export function plainControl(value: number) { return value + 1; }
       'useCounter.cjs',
       'useCounter',
       'const React = module.require("react"); exports.useCounter = function useCounter() { return React.useState(0); };'
+    ],
+    [
+      'card.js',
+      'renderCard',
+      "import { React } from './vendor.js'; export function renderCard() { return React.createElement('div'); }",
+      "export * as React from 'react';"
     ]
-  ])('keeps %s in React-filtered search', async (file, query, source) => {
+  ])('keeps %s in React-filtered search', async (file, query, source, vendor?: string) => {
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-loader-'));
     try {
       const analyzer = new ReactAnalyzer();
       const filePath = path.join(rootPath, 'src', file);
-      expect.soft(analyzer.canAnalyze(filePath, source)).toBe(true);
       analyzerRegistry.register(analyzer);
       await writeFile(
         path.join(rootPath, 'package.json'),
         JSON.stringify({ dependencies: { react: '^19.0.0' } })
       );
       await mkdir(path.dirname(filePath));
+      if (vendor) await writeFile(path.join(path.dirname(filePath), 'vendor.js'), vendor);
       await writeFile(filePath, source);
+      expect.soft(analyzer.canAnalyze(filePath, source)).toBe(true);
       await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
       const response = await searchCodebase(
         { query, filters: { framework: 'react' } },
@@ -290,6 +297,23 @@ export function plainControl(value: number) { return value + 1; }
       ]);
     } finally {
       await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves relative React imports by export origin', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-barrel-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      const file = path.join(root, 'card.js');
+      const source =
+        "import { UI } from './vendor.js'; export const card = UI.createElement('div');";
+      const barrel = path.join(root, 'vendor.js');
+      await writeFile(barrel, "export * as UI from 'react';");
+      expect.soft(analyzer.canAnalyze(file, source)).toBe(true);
+      await writeFile(barrel, 'export const UI = { createElement: (tag) => tag };');
+      expect(analyzer.canAnalyze(file, source)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   });
 

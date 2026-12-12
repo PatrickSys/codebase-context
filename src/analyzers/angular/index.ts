@@ -9,7 +9,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
 import { createLexicalScope, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
-import { createCoreImportResolver, importedName } from './core-imports.js';
+import { createModuleExportResolver, importedName } from '../shared/module-exports.js';
 import {
   FrameworkAnalyzer,
   AnalysisResult,
@@ -74,7 +74,9 @@ function getClassDeclaration(statement: TSESTree.Statement): TSESTree.ClassDecla
 
 function collectCoreBindings(program: TSESTree.Program, filePath: string) {
   const bindings = new Map<TSESTree.Identifier, string>();
-  const resolveImport = createCoreImportResolver(filePath, program);
+  const resolveImport = createModuleExportResolver(filePath, program, '@angular/core', (name) =>
+    name === 'default' ? undefined : name
+  );
   // Only imports create local names, including when their values are re-exported elsewhere.
   for (const node of program.body) {
     const required = requireImport(node);

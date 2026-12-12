@@ -16,6 +16,7 @@ import {
   unwrapExpression,
   walkAst
 } from '../shared/lexical-scope.js';
+import { createModuleExportResolver, importedName } from '../shared/module-exports.js';
 import { createChunksFromCode } from '../../utils/chunking.js';
 import { categorizeDependency } from '../../utils/dependency-detection.js';
 import {
@@ -192,7 +193,7 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
 
     const jsx = supportsJsx(extension);
     // Cheap negative screen only. Strings and comments are not framework evidence.
-    if (!/\b(?:react|React)\b/.test(content) && !(jsx && content.includes('<'))) {
+    if (!/\b(?:react|React|import)\b/.test(content) && !(jsx && content.includes('<'))) {
       return false;
     }
 
@@ -205,7 +206,25 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       walkAst(program, (node) => {
         found ||= isReactSyntax(node, getScope);
       });
-      return found;
+      if (found) return true;
+
+      // Local import names need not contain the package name or use any JSX.
+      let resolveImport: ReturnType<typeof createModuleExportResolver> | undefined;
+      return program.body.some((node) => {
+        if (
+          node.type !== 'ImportDeclaration' ||
+          node.importKind === 'type' ||
+          !/^\.\.?\//.test(node.source.value)
+        ) {
+          return false;
+        }
+        const resolve = (resolveImport ??= createModuleExportResolver(filePath, program, 'react'));
+        return node.specifiers.some(
+          (specifier) =>
+            (specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type') &&
+            resolve(node.source.value, importedName(specifier)) !== undefined
+        );
+      });
     } catch {
       return false;
     }

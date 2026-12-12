@@ -1,9 +1,8 @@
 import path from 'path';
 import ts from 'typescript';
 import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
-import { createLexicalScope } from '../shared/lexical-scope.js';
+import { createLexicalScope } from './lexical-scope.js';
 
-const CORE_MODULE = '@angular/core';
 const compilerOptions = {
   module: ts.ModuleKind.Preserve,
   moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -19,10 +18,15 @@ export function importedName(specifier: TSESTree.ImportClause): string {
   return specifier.type === 'ImportNamespaceSpecifier' ? '*' : exportName(specifier.imported);
 }
 
-// undefined means there is no value export; null means we cannot attribute it to Angular.
+// undefined means there is no value export; null means its origin is unresolved or different.
 type Origin = string | null | undefined;
 
-export function createCoreImportResolver(filePath: string, program: TSESTree.Program) {
+export function createModuleExportResolver(
+  filePath: string,
+  program: TSESTree.Program,
+  targetModule: string,
+  targetExport: (name: string) => string | undefined = (name) => name
+) {
   const entry = path.resolve(filePath);
   const programs = new Map<string, TSESTree.Program | undefined>([[entry, program]]);
   const scopes = new WeakMap<TSESTree.Program, ReturnType<typeof createLexicalScope>>();
@@ -40,7 +44,7 @@ export function createCoreImportResolver(filePath: string, program: TSESTree.Pro
           file,
           source === undefined
             ? undefined
-            : parse(source, { filePath: file, jsx: /\.[jt]sx$/i.test(file) })
+            : parse(source, { filePath: file, jsx: !/\.[cm]?ts$/i.test(file) })
         );
       } catch {
         programs.set(file, undefined);
@@ -59,7 +63,7 @@ export function createCoreImportResolver(filePath: string, program: TSESTree.Pro
   }
 
   function resolve(from: string, source: string, name: string, active: Set<string>): Origin {
-    if (source === CORE_MODULE) return name === 'default' ? undefined : name;
+    if (source === targetModule) return targetExport(name);
     if (!/^\.\.?\//.test(source) || name === '*') return null;
     const resolved = ts.resolveModuleName(source, from, compilerOptions, ts.sys, modules)
       .resolvedModule?.resolvedFileName;

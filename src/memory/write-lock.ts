@@ -22,6 +22,13 @@ function isTransientLockError(error: unknown): boolean {
   return isErrno(error, 'EPERM') || isErrno(error, 'EACCES') || isErrno(error, 'EBUSY');
 }
 
+function hardLinkError(cause: unknown): Error {
+  return new Error(
+    'Cannot create the memory lock. Use a writable filesystem that supports hard links.',
+    { cause }
+  );
+}
+
 async function unlinkLock(lockPath: string, deadline?: number): Promise<void> {
   for (let backoff = 10; ; backoff *= 2) {
     try {
@@ -105,17 +112,25 @@ export async function withMemoryWriteLock<T>(
   }
 
   async function acquire(target: string): Promise<void> {
+    let linkDenied: unknown;
     while (performance.now() < deadline) {
+      linkDenied = undefined;
       try {
         // A hard link publishes the complete owner record exclusively. A crash
         // cannot leave an empty lock between creating it and writing the PID.
         await fs.link(candidate, target);
       } catch (error) {
+        if (isErrno(error, 'ENOTSUP') || isErrno(error, 'EOPNOTSUPP') || isErrno(error, 'ENOSYS')) {
+          throw hardLinkError(error);
+        }
         const alreadyExists = isErrno(error, 'EEXIST');
         if (!alreadyExists && !isTransientLockError(error)) throw error;
 
         const previous = await readLockOwner(target);
         if (previous === undefined && alreadyExists) continue;
+        // EPERM can also be a temporary sharing violation. Retry until the
+        // deadline and only diagnose a denied link if the target is absent.
+        if (previous === undefined && isErrno(error, 'EPERM')) linkDenied = error;
         if (previous && canReap(target, previous)) {
           // Serialize removal of this specific owner. A delayed reaper must
           // recheck the token once inside, since a writer may have replaced it.
@@ -144,6 +159,7 @@ export async function withMemoryWriteLock<T>(
       await release(target);
       break;
     }
+    if (linkDenied) throw hardLinkError(linkDenied);
     throw new Error(LOCK_BUSY);
   }
 

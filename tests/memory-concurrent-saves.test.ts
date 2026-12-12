@@ -183,6 +183,45 @@ it('retries sharing errors when linking the memory lock', async () => {
   });
 });
 
+it.each(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS'])(
+  'explains the hard link requirement when link keeps returning %s without a lock',
+  async (code) => {
+    await withMemoryProject(async (_root, memoryPath) => {
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+      const link = vi.spyOn(fs, 'link').mockImplementation(async () => {
+        if (link.mock.calls.length === 3) clock.mockReturnValue(5_001);
+        throw sharingError(code);
+      });
+
+      await expect(appendMemoryFile(memoryPath, testMemory)).rejects.toThrow(
+        'Use a writable filesystem that supports hard links.'
+      );
+      expect(link).toHaveBeenCalledTimes(code === 'EPERM' ? 3 : 1);
+      expect(await readdir(`${memoryPath}.locks`)).toEqual([]);
+      await expect(readFile(`${memoryPath}.lock`, 'utf8')).rejects.toMatchObject({
+        code: 'ENOENT'
+      });
+      await expect(readFile(memoryPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  }
+);
+
+it('reports busy when link returns EPERM against a live lock', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const lockPath = `${memoryPath}.lock`;
+    const owner = JSON.stringify({ pid: process.pid, id: randomUUID() });
+    await writeFile(lockPath, owner);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    vi.spyOn(fs, 'link').mockImplementation(async () => {
+      clock.mockReturnValue(5_001);
+      throw sharingError('EPERM');
+    });
+
+    await expect(appendMemoryFile(memoryPath, testMemory)).rejects.toThrow('Memory store is busy');
+    expect(await readFile(lockPath, 'utf8')).toBe(owner);
+  });
+});
+
 it('retries sharing errors when reading and rechecking the memory lock owner', async () => {
   await withMemoryProject(async (_root, memoryPath) => {
     const { stdout } = await exec(process.execPath, ['-p', 'process.pid']);

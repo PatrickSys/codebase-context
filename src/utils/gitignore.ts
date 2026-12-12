@@ -60,6 +60,11 @@ async function configVersion(file: string): Promise<string> {
   return stat ? `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}` : '';
 }
 
+async function hasIncludes(file: string): Promise<boolean> {
+  const contents = await fs.readFile(file, 'utf8').catch(() => '');
+  return /^\s*\[include(?:if\b|\])/im.test(contents);
+}
+
 async function projectIgnoreCase(root: string, gitFile: boolean): Promise<boolean> {
   let gitDir = path.join(root, '.git');
   let common = '';
@@ -80,7 +85,11 @@ async function projectIgnoreCase(root: string, gitFile: boolean): Promise<boolea
   if (cached?.version === version) return cached.value;
 
   const value = gitIgnoresCase(root, config, worktreeConfig);
-  caseSettings.set(root, { version, value });
+  // Included files and includeIf conditions can change without either config
+  // changing. Share those results only within the current scan.
+  if (!(await hasIncludes(config)) && !(await hasIncludes(worktreeConfig))) {
+    caseSettings.set(root, { version, value });
+  }
   return value;
 }
 

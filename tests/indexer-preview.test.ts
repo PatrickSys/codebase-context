@@ -197,6 +197,21 @@ describe('index preview enumeration', () => {
     });
   });
 
+  it('refreshes core.ignorecase when only an included Git config changes', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-include-'));
+    execFileSync('git', ['init', '--quiet'], { cwd: root });
+    await fs.writeFile(path.join(root, '.git/config'), '[include]\npath=case.inc\n');
+    const included = path.join(root, '.git/case.inc');
+    await fs.writeFile(included, '[core]\nignorecase=false\n');
+    await fs.writeFile(path.join(root, '.gitignore'), 'Generated.ts\n');
+    await fs.writeFile(path.join(root, 'generated.ts'), 'export const value = 1;');
+    const indexer = new CodebaseIndexer({ rootPath: root });
+    expect((await indexer.previewFiles()).eligibleFiles).toEqual(['generated.ts']);
+
+    await fs.writeFile(included, '[core]\nignorecase=true\n');
+    expect((await indexer.previewFiles()).eligibleFiles).toEqual([]);
+  });
+
   it.each([
     { setting: 'true', eligible: [] },
     { setting: 'false', eligible: ['generated.ts'] },

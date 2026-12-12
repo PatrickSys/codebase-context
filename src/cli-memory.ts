@@ -312,11 +312,10 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       date: new Date().toISOString(),
       ...(scope && { scope })
     };
-    const result = await appendMemoryFile(memoryPath, newMemory).catch((error: unknown) =>
-      exitWithUsageError(
-        `Error adding memory: ${error instanceof Error ? error.message : String(error)}`
-      )
-    );
+    const result = await appendMemoryFile(memoryPath, newMemory).catch((error: unknown) => {
+      if (!useJson || !(error instanceof SyntaxError)) throw error;
+      return exitWithUsageError(`Error adding memory: ${error.message}`);
+    });
 
     if (useJson) {
       console.log(JSON.stringify(result, null, 2));

@@ -71,7 +71,8 @@ export function normalizeMemory(raw: unknown): Memory | null {
   const reason = typeof m.reason === 'string' ? m.reason : undefined;
   const date = typeof m.date === 'string' ? m.date : undefined;
 
-  if (!id || !category || !memory || !reason || !date) return null;
+  // Older writers acknowledged empty strings. Keep those records on later rewrites.
+  if (!id || !category || memory === undefined || reason === undefined || !date) return null;
 
   const source = m.source === 'git' ? ('git' as const) : undefined;
   const scope = normalizeMemoryScope(m.scope);
@@ -145,6 +146,13 @@ export async function appendMemoryFile(
   memoryPath: string,
   memory: Memory
 ): Promise<{ status: 'added' | 'duplicate'; memory: Memory }> {
+  for (const field of ['id', 'type', 'category', 'memory', 'reason', 'date'] as const) {
+    const value = memory[field];
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error(`Memory field "${field}" must be a non-blank string.`);
+    }
+  }
+
   return mutateMemoryFile(memoryPath, async () => {
     const existing = await loadMemoriesFile(memoryPath);
     const found = existing.find((m) => m.id === memory.id);

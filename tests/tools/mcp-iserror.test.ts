@@ -58,6 +58,57 @@ describe('MCP tool error flags', () => {
     expectToolSuccess(await dispatchTool('remember', memory, ctx));
   });
 
+  it('rejects an empty reason before writing and accepts the next valid memory', async () => {
+    const invalid = {
+      type: 'decision',
+      category: 'tooling',
+      memory: 'Use pnpm for all package installs',
+      reason: ''
+    };
+    const result = await dispatchTool('remember', invalid, ctx);
+    expectToolError(result, 'Failed to record memory.');
+    expect(result.content?.[0].text).toContain('reason');
+    await expect(fs.stat(ctx.paths.memory)).rejects.toMatchObject({ code: 'ENOENT' });
+    const read = await dispatchTool('get_memory', {}, ctx);
+    expect(JSON.parse(read.content?.[0].text ?? '{}')).toMatchObject({ count: 0 });
+
+    const next = { ...invalid, memory: 'Run lint before local commits', reason: 'Avoid drift' };
+    expectToolSuccess(await dispatchTool('remember', next, ctx));
+    const saved = await dispatchTool('get_memory', {}, ctx);
+    expect(JSON.parse(saved.content?.[0].text ?? '{}')).toMatchObject({
+      count: 1,
+      memories: [next]
+    });
+  });
+
+  it.each([{ reason: '  ' }, { memory: '' }, { memory: 42 }, { reason: null }])(
+    'rejects invalid memory fields before saving %j',
+    async (fields) => {
+      const result = await dispatchTool('remember', { ...memory, ...fields }, ctx);
+      expectToolError(result, 'Failed to record memory.');
+      await expect(fs.stat(ctx.paths.memory)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  );
+
+  it('preserves a previously acknowledged empty reason across a later write', async () => {
+    const previous = {
+      id: 'existing',
+      type: 'decision',
+      category: 'tooling',
+      memory: 'Use pnpm for all package installs',
+      reason: '',
+      date: '2026-01-02'
+    };
+    await fs.writeFile(ctx.paths.memory, JSON.stringify([previous]));
+    const read = await dispatchTool('get_memory', {}, ctx);
+    expect(JSON.parse(read.content?.[0].text ?? '{}')).toMatchObject({ memories: [previous] });
+    expectToolSuccess(await dispatchTool('remember', memory, ctx));
+    expect(JSON.parse(await fs.readFile(ctx.paths.memory, 'utf8'))).toMatchObject([
+      previous,
+      memory
+    ]);
+  });
+
   it('flags a get_memory retrieval failure', async () => {
     // The store treats ordinary file read errors as empty memory.
     vi.spyOn(memoryStore, 'readMemoriesFile').mockRejectedValueOnce(new Error('read failed'));

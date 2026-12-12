@@ -38,10 +38,12 @@ export const definition: Tool = {
       },
       memory: {
         type: 'string',
+        pattern: '\\S',
         description: 'What to remember (concise)'
       },
       reason: {
         type: 'string',
+        pattern: '\\S',
         description: 'Why this matters or what breaks otherwise'
       },
       scope: {

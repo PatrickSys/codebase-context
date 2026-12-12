@@ -86,6 +86,64 @@ it('merges a legal contiguous interval while retaining imports, exports and depe
     tags: ['left', 'right']
   });
 });
+it('indexes normalizePostalCode before the padded CustomerForm range', async () => {
+  root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-helper-'));
+  analyzerRegistry.register(new ReactAnalyzer());
+  const source = `import { useState } from "react";
+
+export function normalizePostalCode(code: string) {
+  return code.trim().toUpperCase();
+}
+
+export const shippingOptions = [
+  "ground",
+  "express",
+  "priority",
+  "overnight"
+];
+
+export function CustomerForm() {
+  const [name, setName] = useState("");
+  return <input value={name} onChange={event => setName(event.target.value)} />;
+}
+`;
+  await fs.mkdir(path.join(root, 'src'));
+  await fs.writeFile(path.join(root, 'src', 'Customer.tsx'), source);
+  await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
+  const index: { chunks: CodeChunk[] } = JSON.parse(
+    await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf8')
+  );
+  const chunks = index.chunks.filter((item) => item.relativePath === 'src/Customer.tsx');
+  const helper = chunks.find((item) => item.content.includes('normalizePostalCode'));
+  expect(helper).toMatchObject({ framework: 'react', startLine: 1, endLine: 8 });
+  expect(helper?.content).toBe(source.split('\n').slice(0, 8).join('\n'));
+  expect(helper?.metadata.componentName).toBeUndefined();
+  expect(chunks.find((item) => item.metadata.componentName === 'CustomerForm')).toMatchObject({
+    startLine: 9,
+    endLine: 18
+  });
+});
+
+it('keeps uncovered code between and after React components with correct line offsets', async () => {
+  const lines = [
+    'export const First = () => <input />;',
+    ...Array(6).fill(''),
+    'export const between = 1;',
+    ...Array(6).fill(''),
+    'export const Last = () => <button />;',
+    ...Array(6).fill(''),
+    'export const after = 2;'
+  ];
+  const result = await new ReactAnalyzer().analyze('src/form.tsx', lines.join('\n'));
+  for (const line of [8, 22]) {
+    const matches = result.chunks.filter((item) => item.content.includes(lines[line - 1]));
+    expect(matches).toHaveLength(1);
+    const [item] = matches;
+    expect(item.content).toBe(lines.slice(item.startLine - 1, item.endLine).join('\n'));
+    expect(item.metadata.componentName).toBeUndefined();
+  }
+});
+
 it('persists actual React TSX chunks whose bodies and intervals match the analyzed file', async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-react-source-integrity-'));
   analyzerRegistry.register(new ReactAnalyzer());

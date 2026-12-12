@@ -243,7 +243,8 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       {
         framework: 'react',
         detectedPatterns
-      }
+      },
+      { includeUncoveredLines: true }
     );
 
     return {

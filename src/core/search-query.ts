@@ -7,10 +7,11 @@ import type { ChunkMetadata } from '../types/index.js';
 export function queryPathTokens(query: string): string[] {
   const tokens = new Set<string>();
   // Capture an absolute prefix at a token boundary, including drive and UNC paths.
+  // Keep trailing dollar signs in dotted identifiers.
   for (const match of query
     .replace(/\\/g, '/')
     .matchAll(
-      /(?:(?<![\w./:-])(?:[a-z]:)?\/{1,2}|\b)(?:[a-z0-9_.-]+\/)*[a-z0-9_][a-z0-9_.$-]*\.[a-z_$][a-z0-9_$]*\b/gi
+      /(?:(?<![\w./:-])(?:[a-z]:)?\/{1,2}|\b)(?:[a-z0-9_.-]+\/)*[a-z0-9_][a-z0-9_.$-]*\.[a-z_$][a-z0-9_$]*(?![\w$])/gi
     )) {
     tokens.add(match[0]);
   }

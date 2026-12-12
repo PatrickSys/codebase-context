@@ -57,6 +57,19 @@ describe('assessSearchQuality', () => {
     }
   });
 
+  it('keeps confidence for a qualified method ending in a dollar sign', () => {
+    const hit = makeResult('src/sessionStore.js', 0.6);
+    hit.startLine = hit.endLine = 2;
+    hit.metadata.symbolPath = ['sessionStore', 'refresh$'];
+    expect(assessSearchQuality('sessionStore.refresh$', [hit])).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+
+    hit.metadata.symbolPath = ['sessionStore', 'refresh'];
+    expect(assessSearchQuality('sessionStore.refresh$', [hit]).status).toBe('low_confidence');
+  });
+
   it('returns low confidence when no results are returned', () => {
     const quality = assessSearchQuality('find authentication flow', []);
 

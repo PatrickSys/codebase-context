@@ -9,6 +9,7 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
 import { createVisibilityCheck, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
+import { createCoreImportResolver, importedName } from './core-imports.js';
 import {
   FrameworkAnalyzer,
   AnalysisResult,
@@ -61,6 +62,34 @@ function requireImport(statement: TSESTree.Statement) {
 }
 
 type CoreName = (expression: TSESTree.Node) => string | undefined;
+const CLASS_DECORATORS = new Set(['Component', 'Directive', 'Pipe', 'NgModule', 'Injectable']);
+
+function getClassDeclaration(statement: TSESTree.Statement): TSESTree.ClassDeclaration | undefined {
+  const declaration =
+    statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+      ? statement.declaration
+      : statement;
+  return declaration?.type === 'ClassDeclaration' ? declaration : undefined;
+}
+
+function collectCoreBindings(program: TSESTree.Program, filePath: string): Map<string, string> {
+  const bindings = new Map<string, string>();
+  const resolveImport = createCoreImportResolver(filePath, program);
+  // Only imports create local names, including when their values are re-exported elsewhere.
+  for (const node of program.body) {
+    const required = requireImport(node);
+    if (required?.source === '@angular/core' && !required.typeOnly) {
+      bindings.set(required.local, '*');
+    }
+    if (node.type !== 'ImportDeclaration' || node.importKind === 'type') continue;
+    for (const specifier of node.specifiers) {
+      if (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type') continue;
+      const name = resolveImport(node.source.value, importedName(specifier));
+      if (name) bindings.set(specifier.local.name, name);
+    }
+  }
+  return bindings;
+}
 
 function memberName(node: TSESTree.MemberExpression): string | undefined {
   if (!node.computed && node.property.type === 'Identifier') return node.property.name;
@@ -161,7 +190,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     if (ext === '.ts' && content) {
       try {
         const ast = parse(content);
-        return ast.body.some((node) => {
+        const hasFrameworkImport = ast.body.some((node) => {
           const source =
             node.type === 'ImportDeclaration' ||
             node.type === 'ExportAllDeclaration' ||
@@ -170,6 +199,14 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
               : requireImport(node)?.source;
           return source?.startsWith('@angular/');
         });
+        if (hasFrameworkImport) return true;
+
+        const decorators = ast.body.flatMap((node) => getClassDeclaration(node)?.decorators ?? []);
+        if (!decorators.length) return false;
+        const resolve = createCoreResolver(ast, collectCoreBindings(ast, filePath));
+        return decorators.some((decorator) =>
+          CLASS_DECORATORS.has(resolveDecorator(decorator, resolve) ?? '')
+        );
       } catch {
         return false;
       }
@@ -220,7 +257,6 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     const imports: ImportStatement[] = [];
     const exports: ExportStatement[] = [];
     const dependencies: string[] = [];
-    const coreBindings = new Map<string, string>();
     const coreCalls = new Set<string>();
 
     try {
@@ -230,13 +266,10 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         comment: true
       });
 
-      // Imports bind throughout the module. Re-exports alone introduce no local name.
+      const coreBindings = collectCoreBindings(ast, filePath);
       for (const node of ast.body) {
         const required = requireImport(node);
         if (required) {
-          if (required.source === '@angular/core' && !required.typeOnly) {
-            coreBindings.set(required.local, '*');
-          }
           imports.push({
             source: required.source,
             imports: ['*'],
@@ -248,23 +281,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
           const source = node.source.value;
           imports.push({
             source,
-            imports: node.specifiers.map((s) => {
-              if (s.type === 'ImportDefaultSpecifier') return 'default';
-              const name =
-                s.type === 'ImportNamespaceSpecifier'
-                  ? '*'
-                  : s.imported.type === 'Identifier'
-                    ? s.imported.name
-                    : s.imported.value;
-              if (
-                source === '@angular/core' &&
-                node.importKind !== 'type' &&
-                (s.type !== 'ImportSpecifier' || s.importKind !== 'type')
-              ) {
-                coreBindings.set(s.local.name, name);
-              }
-              return name;
-            }),
+            imports: node.specifiers.map(importedName),
             isDefault: node.specifiers.some(
               (s: TSESTree.ImportClause) => s.type === 'ImportDefaultSpecifier'
             ),
@@ -282,11 +299,8 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
 
       const resolve = createCoreResolver(ast, coreBindings);
       for (const node of ast.body) {
-        const declaration =
-          node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration'
-            ? node.declaration
-            : node;
-        if (declaration?.type === 'ClassDeclaration') {
+        const declaration = getClassDeclaration(node);
+        if (declaration) {
           const component = this.extractAngularComponent(declaration, content, resolve);
           if (component) components.push(component);
         }
@@ -480,10 +494,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
 
     const match = classNode.decorators
       .map((decorator) => ({ decorator, name: resolveDecorator(decorator, resolve) }))
-      .find(
-        ({ name }) =>
-          name && ['Component', 'Directive', 'Pipe', 'NgModule', 'Injectable'].includes(name)
-      );
+      .find(({ name }) => name && CLASS_DECORATORS.has(name));
     if (!match?.name) return null;
     const { decorator, name: decoratorName } = match;
 

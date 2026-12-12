@@ -1,0 +1,153 @@
+import path from 'path';
+import ts from 'typescript';
+import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
+import { createLexicalScope } from '../shared/lexical-scope.js';
+
+const CORE_MODULE = '@angular/core';
+const compilerOptions = {
+  module: ts.ModuleKind.Preserve,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  allowJs: true
+};
+
+function exportName(node: TSESTree.Identifier | TSESTree.StringLiteral): string {
+  return node.type === 'Identifier' ? node.name : node.value;
+}
+
+export function importedName(specifier: TSESTree.ImportClause): string {
+  if (specifier.type === 'ImportDefaultSpecifier') return 'default';
+  return specifier.type === 'ImportNamespaceSpecifier' ? '*' : exportName(specifier.imported);
+}
+
+// undefined means there is no value export; null means we cannot attribute it to Angular.
+type Origin = string | null | undefined;
+
+export function createCoreImportResolver(filePath: string, program: TSESTree.Program) {
+  const entry = path.resolve(filePath);
+  const programs = new Map<string, TSESTree.Program | undefined>([[entry, program]]);
+  const scopes = new WeakMap<TSESTree.Program, ReturnType<typeof createLexicalScope>>();
+  const modules = ts.createModuleResolutionCache(
+    path.dirname(entry),
+    (name) => name,
+    compilerOptions
+  );
+
+  function getProgram(file: string) {
+    if (!programs.has(file)) {
+      try {
+        const source = ts.sys.readFile(file);
+        programs.set(
+          file,
+          source === undefined
+            ? undefined
+            : parse(source, { filePath: file, jsx: /\.[jt]sx$/i.test(file) })
+        );
+      } catch {
+        programs.set(file, undefined);
+      }
+    }
+    return programs.get(file);
+  }
+
+  function getScope(ast: TSESTree.Program) {
+    let scope = scopes.get(ast);
+    if (!scope) {
+      scope = createLexicalScope(ast);
+      scopes.set(ast, scope);
+    }
+    return scope;
+  }
+
+  function resolve(from: string, source: string, name: string, active: Set<string>): Origin {
+    if (source === CORE_MODULE) return name === 'default' ? undefined : name;
+    if (!/^\.\.?\//.test(source) || name === '*') return null;
+    const resolved = ts.resolveModuleName(source, from, compilerOptions, ts.sys, modules)
+      .resolvedModule?.resolvedFileName;
+    if (!resolved || /\.d\.[cm]?ts$/i.test(resolved)) return null;
+    const file = path.resolve(resolved);
+    const key = JSON.stringify([file, name]);
+    if (active.has(key)) return undefined;
+    const ast = getProgram(file);
+    if (!ast) return null;
+    active.add(key);
+    try {
+      return findExport(file, ast, name, active);
+    } finally {
+      active.delete(key);
+    }
+  }
+
+  function findExport(
+    file: string,
+    ast: TSESTree.Program,
+    name: string,
+    active: Set<string>
+  ): Origin {
+    const follow = (source: string, imported: string) => resolve(file, source, imported, active);
+    function followLocal(local: TSESTree.Node): Origin {
+      if (local.type !== 'Identifier') return null;
+      const scope = getScope(ast);
+      const binding = scope.resolve(local, local.name);
+      const specifier = binding && scope.parentOf(binding);
+      if (
+        specifier?.type !== 'ImportSpecifier' &&
+        specifier?.type !== 'ImportDefaultSpecifier' &&
+        specifier?.type !== 'ImportNamespaceSpecifier'
+      ) {
+        return null;
+      }
+      const declaration = scope.parentOf(specifier);
+      if (
+        declaration?.type !== 'ImportDeclaration' ||
+        declaration.importKind === 'type' ||
+        (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type')
+      ) {
+        return null;
+      }
+      return follow(declaration.source.value, importedName(specifier));
+    }
+
+    const stars: TSESTree.ExportAllDeclaration[] = [];
+    let valueDeclaration: TSESTree.ExportNamedDeclaration | undefined;
+    for (const statement of ast.body) {
+      if (statement.type === 'ExportNamedDeclaration' && statement.exportKind !== 'type') {
+        if (statement.declaration) valueDeclaration = statement;
+        for (const specifier of statement.specifiers) {
+          if (specifier.exportKind !== 'type' && exportName(specifier.exported) === name) {
+            return statement.source
+              ? follow(statement.source.value, exportName(specifier.local))
+              : followLocal(specifier.local);
+          }
+        }
+      } else if (statement.type === 'ExportAllDeclaration' && statement.exportKind !== 'type') {
+        if (!statement.exported) stars.push(statement);
+        else if (exportName(statement.exported) === name)
+          return follow(statement.source.value, '*');
+      } else if (statement.type === 'ExportDefaultDeclaration' && name === 'default') {
+        return followLocal(statement.declaration);
+      }
+    }
+
+    if (name === 'default') return undefined;
+    // An authored value export takes precedence over any star re-exports.
+    if (valueDeclaration) {
+      const scope = getScope(ast);
+      let definition: TSESTree.Node | undefined = scope.resolve(valueDeclaration, name);
+      while (definition) {
+        if (definition.type === 'ExportNamedDeclaration') return null;
+        definition = scope.parentOf(definition);
+      }
+    }
+    let origin: Origin;
+    for (const star of stars) {
+      const candidate = follow(star.source.value, name);
+      if (candidate === undefined) continue;
+      if (candidate === null || (origin !== undefined && origin !== candidate)) return null;
+      origin = candidate;
+    }
+    return origin;
+  }
+
+  return (source: string, name: string): string | undefined =>
+    resolve(entry, source, name, new Set()) ?? undefined;
+}

@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { expect, it } from 'vitest';
 import { AngularAnalyzer } from '../src/analyzers/angular/index.js';
 
@@ -46,6 +49,73 @@ it('honors standalone false on an aliased Component even with inject()', async (
     isStandalone: false,
     usesInject: true
   });
+});
+
+const barrelComponent = `import { Component } from './core'; import { inject, ChangeDetectorRef } from '@angular/core'; @Component({selector:'app-foo', standalone: false, template:''}) export class FooComponent { cdr = inject(ChangeDetectorRef); }`;
+
+it.each([
+  {
+    label: 'a direct named re-export',
+    core: "export { Component } from '@angular/core';",
+    extra: '',
+    source: barrelComponent,
+    isAngularComponent: true
+  },
+  {
+    label: 'an aliased import and re-export through a star barrel',
+    core: "export * from './extra';",
+    extra: "import { Component as C } from '@angular/core'; export { C as Component };",
+    source: `import { Component as C } from './core'; @C({selector:'app-foo', standalone: false, template:''}) export class FooComponent {}`,
+    isAngularComponent: true
+  },
+  {
+    label: 'a local export overriding a star',
+    core: "export * from '@angular/core'; export const Component = () => () => {};",
+    extra: '',
+    source: barrelComponent,
+    isAngularComponent: false
+  },
+  {
+    label: 'conflicting star exports',
+    core: "export * from '@angular/core'; export * from './extra';",
+    extra: 'export const Component = () => () => {};',
+    source: barrelComponent,
+    isAngularComponent: false
+  },
+  {
+    label: 'a type-only re-export',
+    core: "export type { Component } from '@angular/core';",
+    extra: '',
+    source: barrelComponent,
+    isAngularComponent: false
+  }
+])('resolves a Component imported through $label', async (fixture) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-angular-barrel-'));
+  try {
+    await mkdir(path.join(root, 'src'));
+    await writeFile(
+      path.join(root, 'package.json'),
+      JSON.stringify({ dependencies: { '@angular/core': '^19.0.0' } })
+    );
+    await writeFile(path.join(root, 'src', 'core.ts'), fixture.core);
+    await writeFile(path.join(root, 'src', 'extra.ts'), fixture.extra);
+    const file = path.join(root, 'src', 'foo.component.ts');
+    await writeFile(file, fixture.source);
+    const analyzer = new AngularAnalyzer();
+    expect.soft(analyzer.canAnalyze(file, fixture.source)).toBe(true);
+    const result = await analyzer.analyze(file, fixture.source);
+    expect(result.metadata).toMatchObject({
+      componentType: fixture.isAngularComponent ? 'component' : undefined,
+      isStandalone: !fixture.isAngularComponent,
+      usesInject: fixture.source === barrelComponent
+    });
+    expect(result.metadata.detectedPatterns).toContainEqual({
+      category: 'componentStyle',
+      name: fixture.isAngularComponent ? 'NgModule-based' : 'Standalone'
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 it.each([

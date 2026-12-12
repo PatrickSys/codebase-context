@@ -142,6 +142,37 @@ it('does not let a leftover staged owner block a free lock', async () => {
   });
 });
 
+it.each(['free lock', 'abandoned lock', 'stalled writers'])(
+  'appends past twenty recent staged owners (%s)',
+  async (scenario) => {
+    await withMemoryProject(async (_root, memoryPath) => {
+      const pid =
+        scenario === 'stalled writers'
+          ? process.pid
+          : Number((await exec(process.execPath, ['-p', 'process.pid'])).stdout);
+      const lockDir = `${memoryPath}.locks`;
+      const lockPath = `${memoryPath}.lock`;
+      await mkdir(lockDir);
+      const msecs = Date.now() - 1_000;
+      const ids = Array.from({ length: 20 }, () => uuidv7({ msecs })).sort();
+      for (const id of ids) {
+        await writeFile(path.join(lockDir, `${id}.owner`), JSON.stringify({ pid, id }));
+      }
+      if (scenario === 'abandoned lock') {
+        await fs.link(path.join(lockDir, `${ids[0]}.owner`), lockPath);
+      }
+
+      await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+        status: 'added'
+      });
+      expect(JSON.parse(await readFile(memoryPath, 'utf8'))).toEqual([testMemory]);
+      await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      const remaining = scenario === 'abandoned lock' ? ids.slice(1) : ids;
+      expect((await readdir(lockDir)).sort()).toEqual(remaining.map((id) => `${id}.owner`));
+    });
+  }
+);
+
 it('recovers abandoned memory and recovery locks for concurrent CLI writers', async () => {
   await withMemoryProject(async (root, memoryPath) => {
     const { stdout } = await exec(process.execPath, ['-p', 'process.pid']);

@@ -51,8 +51,12 @@ async function unlinkLock(lockPath: string, deadline?: number): Promise<void> {
 
 function canReap(target: string, owner: LockOwner): boolean {
   if (owner.pid === process.pid) return failedReleases.get(target) === owner.id;
+  return ownerHasExited(owner.pid);
+}
+
+function ownerHasExited(pid: number): boolean {
   try {
-    process.kill(owner.pid, 0);
+    process.kill(pid, 0);
     return false;
   } catch (error) {
     // Permission errors cannot establish that the owner exited.
@@ -64,28 +68,33 @@ function canReap(target: string, owner: LockOwner): boolean {
 // to link before a new writer can take the lock between its polls. This is
 // advisory: a stalled candidate or unreadable directory must not prevent linking.
 async function waitForTurn(lockDir: string, id: string, deadline: number): Promise<void> {
-  let cutoff = uuidv7({ msecs: Date.now() - LOCK_WAIT_MS });
-  let head: string | undefined;
-  let turnUntil = 0;
-  while (performance.now() < deadline) {
-    const entries = await fs.readdir(lockDir).catch(() => []);
-    const earlier = entries
-      .filter((name) => name > cutoff && name < id && name.endsWith('.owner'))
-      .sort();
-    if (!earlier.length) return;
-    const first = earlier[0];
-    if (head !== first) {
-      head = first;
-      turnUntil = Math.min(deadline, performance.now() + LOCK_TURN_MS);
+  const cutoff = uuidv7({ msecs: Date.now() - LOCK_WAIT_MS });
+  const entries = await fs.readdir(lockDir).catch(() => []);
+  const earlier = entries
+    .filter((name) => name > cutoff && name < id && name.endsWith('.owner'))
+    .sort();
+
+  // Only an advancing queue earns another turn. A pile of abandoned files
+  // must not use up the acquisition deadline before the first link attempt.
+  let turnUntil = Math.min(deadline, performance.now() + LOCK_TURN_MS);
+  for (const [index, name] of earlier.entries()) {
+    if (performance.now() >= turnUntil) return;
+    const candidate = path.join(lockDir, name);
+    const owner = await readLockOwner(candidate).catch(() => null);
+    if (owner === undefined || (owner && ownerHasExited(owner.pid))) continue;
+
+    const poll = index === earlier.length - 1 ? NEXT_WRITER_POLL_MS : LOCK_POLL_MS;
+    for (;;) {
+      const remaining = turnUntil - performance.now();
+      if (remaining <= 0) return;
+      await delay(Math.min(poll, remaining));
+      const present = await fs.access(candidate).then(
+        () => true,
+        () => false
+      );
+      if (!present) break;
     }
-    const remaining = turnUntil - performance.now();
-    if (remaining <= 0) {
-      // Skip only the stalled owner. Later writers still wait for their turn.
-      cutoff = first;
-      continue;
-    }
-    const poll = earlier.length === 1 ? NEXT_WRITER_POLL_MS : LOCK_POLL_MS;
-    await delay(Math.min(poll, remaining));
+    turnUntil = Math.min(deadline, performance.now() + LOCK_TURN_MS);
   }
 }
 

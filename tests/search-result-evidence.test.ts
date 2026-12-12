@@ -109,3 +109,40 @@ it('prefers the qualified declaration over a mention and rejects a wrong qualifi
     'low_confidence'
   );
 });
+
+const userSource = 'export function lookupUserRecord(id: string) { return id.toUpperCase(); }';
+const settingsSource = 'export function parseTheme(theme: string) { return theme.toLowerCase(); }';
+const themeTest = `import { parseTheme } from "./userSettings";
+test("theme", () => expect(parseTheme("Blue")).toBe("blue"));
+`;
+
+it('does not report a shared filename prefix as test coverage', async () => {
+  await index({
+    'user.ts': userSource,
+    'userSettings.ts': settingsSource,
+    'userSettings.test.ts': themeTest
+  });
+  const user = (await search('lookupUserRecord')).results[0];
+  expect(user.file).toMatch(/[/\\]user\.ts:1-1$/);
+  expect(user.relationships?.hasTests).toBeUndefined();
+  expect(user.hints?.tests).toBeUndefined();
+
+  expect((await search('parseTheme')).results[0]).toMatchObject({
+    relationships: { hasTests: true },
+    hints: { tests: ['src/userSettings.test.ts'] }
+  });
+});
+
+it('links only importing tests even when another test has the exact basename', async () => {
+  await index({
+    'user.ts': userSource,
+    'userSettings.ts': settingsSource,
+    'user.test.ts': themeTest,
+    'records.spec.ts': `import { lookupUserRecord } from "./user";
+test("record", () => expect(lookupUserRecord("a")).toBe("A"));`
+  });
+  expect((await search('lookupUserRecord')).results[0]).toMatchObject({
+    relationships: { hasTests: true },
+    hints: { tests: ['src/records.spec.ts'] }
+  });
+});

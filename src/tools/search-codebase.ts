@@ -666,21 +666,11 @@ async function handlePinned(
       }
     }
 
-    // testedIn: heuristic — same basename with .spec/.test extension
-    const testedIn: string[] = [];
-    const baseName = path.basename(rPathNorm).replace(/\.[^.]+$/, '');
-    const localImportsGraph = getImportsGraph();
-    if (localImportsGraph) {
-      for (const file of Object.keys(localImportsGraph)) {
-        const fileBase = path.basename(file);
-        if (
-          (fileBase.includes('.spec.') || fileBase.includes('.test.')) &&
-          fileBase.startsWith(baseName)
-        ) {
-          testedIn.push(file);
-        }
-      }
-    }
+    // A test hint requires a direct import of this file. Similar names alone
+    // do not establish a relationship or prove that a symbol was exercised.
+    const testedIn = [...importedByMap.keys()].filter((file) =>
+      /\.(?:spec|test)\./i.test(path.basename(normalizeGraphPath(file)))
+    );
 
     // Build condensed relationships
     const condensedRel: Record<string, number | boolean> = {};

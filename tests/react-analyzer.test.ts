@@ -247,6 +247,43 @@ export function plainControl(value: number) { return value + 1; }
   });
 
   it.each([
+    [
+      'card.js',
+      'renderCard',
+      "export async function renderCard() { const React = await import('react'); return React.createElement('div'); }"
+    ]
+  ])('keeps %s in React-filtered search', async (file, query, source) => {
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-loader-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      const filePath = path.join(rootPath, 'src', file);
+      expect.soft(analyzer.canAnalyze(filePath, source)).toBe(true);
+      analyzerRegistry.register(analyzer);
+      await writeFile(
+        path.join(rootPath, 'package.json'),
+        JSON.stringify({ dependencies: { react: '^19.0.0' } })
+      );
+      await mkdir(path.dirname(filePath));
+      await writeFile(filePath, source);
+      await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
+      const response = await searchCodebase(
+        { query, filters: { framework: 'react' } },
+        {
+          rootPath,
+          paths: await resolveProjectPaths(rootPath),
+          indexState: { status: 'ready' },
+          performIndexing: () => undefined
+        }
+      );
+      expect(JSON.parse(response.content![0].text).results).toMatchObject([
+        { file: `${filePath}:1-1` }
+      ]);
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     ['import R = require("react"); export { R };', true],
     ['export import R = require("react");', true],
     ['export { useState as state } from "react";', true],

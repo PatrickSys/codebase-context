@@ -84,6 +84,8 @@ function isReactSyntax(
     case 'ExportNamedDeclaration':
     case 'ExportAllDeclaration':
       return node.source?.value === 'react';
+    case 'ImportExpression':
+      return node.source.type === 'Literal' && node.source.value === 'react';
     case 'TSExternalModuleReference':
       return node.expression.value === 'react';
     case 'JSXElement':

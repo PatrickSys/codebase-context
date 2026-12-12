@@ -110,8 +110,29 @@ describe('MCP tool error flags', () => {
   });
 
   it('flags a get_memory retrieval failure', async () => {
-    // The store treats ordinary file read errors as empty memory.
     vi.spyOn(memoryStore, 'readMemoriesFile').mockRejectedValueOnce(new Error('read failed'));
+    expectToolError(await dispatchTool('get_memory', {}, ctx), 'Failed to retrieve memories.');
+  });
+
+  it.each([
+    ['[{"id":', /invalid JSON/i],
+    ['{}', /array/i],
+    ['[{"id":"incomplete"}]', /invalid entry/i]
+  ] as const)('reports a damaged memory file to get_memory for %s', async (contents, error) => {
+    await fs.writeFile(ctx.paths.memory, contents);
+    const result = await dispatchTool('get_memory', {}, ctx);
+    expectToolError(result, 'Failed to retrieve memories.');
+    expect(JSON.parse(result.content?.[0].text ?? '{}').error).toMatch(error);
+    expectToolError(await dispatchTool('remember', memory, ctx), 'Failed to record memory.');
+    expect(await fs.readFile(ctx.paths.memory, 'utf8')).toBe(contents);
+  });
+
+  it('distinguishes a missing memory file from a read failure', async () => {
+    const empty = await dispatchTool('get_memory', {}, ctx);
+    expectToolSuccess(empty);
+    expect(JSON.parse(empty.content?.[0].text ?? '{}')).toMatchObject({ memories: [], count: 0 });
+
+    await fs.mkdir(ctx.paths.memory);
     expectToolError(await dispatchTool('get_memory', {}, ctx), 'Failed to retrieve memories.');
   });
 

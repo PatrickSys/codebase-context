@@ -518,6 +518,28 @@ describe('CLI', () => {
     expect(errorSpy).toHaveBeenCalled();
   });
 
+  it('memory list --json exits with a parse error only when the store is damaged', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-memory-list-'));
+    const file = path.join(root, '.codebase-context', 'memory.json');
+    process.env.CODEBASE_ROOT = root;
+    try {
+      await handleMemoryCli(['list', '--json']);
+      expect(logSpy).toHaveBeenCalledWith('[]');
+
+      await fs.mkdir(path.dirname(file));
+      await fs.writeFile(file, '[{"id":');
+      logSpy.mockClear();
+      await expect(handleMemoryCli(['list', '--json'])).rejects.toThrow(/process\.exit:1/);
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/invalid JSON/i)
+      });
+      expect(await fs.readFile(file, 'utf8')).toBe('[{"id":');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('memory add and list honor --flag=value options', async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-memory-inline-'));
     const originalEnvRoot = process.env.CODEBASE_ROOT;

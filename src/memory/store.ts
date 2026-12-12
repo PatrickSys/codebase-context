@@ -106,17 +106,25 @@ async function loadMemoriesFile(memoryPath: string): Promise<Memory[]> {
     throw error;
   });
   if (content === undefined) return [];
-  const raw: unknown = JSON.parse(content);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(content);
+  } catch (cause) {
+    throw new SyntaxError('Invalid JSON in memory.json.', { cause });
+  }
   if (!Array.isArray(raw)) throw new Error('Memory file must contain an array.');
-  return normalizeMemories(raw);
+  const memories = normalizeMemories(raw);
+  if (memories.length !== raw.length) throw new Error('Invalid entry in memory.json.');
+  return memories;
 }
 
-export async function readMemoriesFile(memoryPath: string): Promise<Memory[]> {
-  try {
-    return await loadMemoriesFile(memoryPath);
-  } catch {
-    return [];
-  }
+export function readMemoriesFile(
+  memoryPath: string,
+  options?: { strict: boolean }
+): Promise<Memory[]> {
+  // Explicit reads surface errors. Optional memory enrichment can still proceed without a store.
+  const result = loadMemoriesFile(memoryPath);
+  return options?.strict ? result : result.catch(() => []);
 }
 
 function writeMemoryContents(memoryPath: string, memories: Memory[]): Promise<void> {

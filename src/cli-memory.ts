@@ -97,7 +97,6 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
   };
 
   if (subcommand === 'list') {
-    const memories = await readMemoriesFile(memoryPath);
     const opts: { category?: CliMemoryCategory; type?: CliMemoryType; query?: string } = {};
 
     for (let i = 1; i < tokens.length; i++) {
@@ -144,6 +143,11 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       }
     }
 
+    const memories = await readMemoriesFile(memoryPath, { strict: true }).catch((error: unknown) =>
+      exitWithUsageError(
+        `Error reading memories: ${error instanceof Error ? error.message : String(error)}`
+      )
+    );
     const filtered = filterMemories(memories, opts);
     const enriched = withConfidence(filtered);
 

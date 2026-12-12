@@ -1,3 +1,5 @@
+import { pathMatchStrength, queryPathTokens } from './search-query.js';
+import { isCodeFile } from '../utils/language-detection.js';
 import type { SearchResult } from '../types/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
 
@@ -23,7 +25,8 @@ const LOW_CONFIDENCE_HINT =
 
 export function assessSearchQuality(
   query: string,
-  results: SearchResult[]
+  results: SearchResult[],
+  rootPath?: string
 ): SearchQualityAssessment {
   if (results.length === 0) {
     return {
@@ -35,6 +38,19 @@ export function assessSearchQuality(
         'Apply search filters (framework/language/componentType/layer).',
         'Use get_symbol_references to find where a specific symbol is used across the codebase.'
       ]
+    };
+  }
+
+  // A strong symbol match in a different file cannot verify an explicit path.
+  const tokens = queryPathTokens(query);
+  const paths = tokens.filter((token) => token.includes('/'));
+  const files = paths.length ? paths : tokens.filter((token) => isCodeFile(token));
+  if (files.length && pathMatchStrength(results[0].filePath, files, rootPath) < 2) {
+    return {
+      status: 'low_confidence',
+      confidence: 0,
+      signals: ['top result does not match the requested file'],
+      nextSteps: ['Check the requested path and its spelling, including letter case.']
     };
   }
 

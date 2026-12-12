@@ -21,6 +21,7 @@ import { VectorStorageProvider, getStorageProvider } from '../storage/index.js';
 import { analyzerRegistry } from './analyzer-registry.js';
 import { IndexCorruptedError, OptionalDependencyError } from '../errors/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
+import { pathMatchStrength, queryPathTokens } from './search-query.js';
 import { assessSearchQuality } from './search-quality.js';
 import { rerank } from './reranker.js';
 import { type IndexMeta, readIndexMeta, validateIndexArtifacts } from './index-meta.js';
@@ -43,18 +44,7 @@ import {
 
 /** Explicit filenames/relative paths and long hyphenated stems in a query. */
 export function extractQueryPathTokens(query: string): string[] {
-  const tokens = new Set<string>();
-  for (const match of query
-    .replace(/\\/g, '/')
-    .matchAll(/\b(?:[a-z0-9_.-]+\/)*[a-z0-9][a-z0-9_.-]*\.[a-z][a-z0-9]*\b/gi)) {
-    tokens.add(match[0].toLowerCase());
-  }
-  for (const match of query.matchAll(/\b([a-z][a-z0-9-]*(?:-[a-z0-9]+){2,})\b/gi)) {
-    if (match[1].length >= 12) {
-      tokens.add(match[1].toLowerCase());
-    }
-  }
-  return [...tokens];
+  return queryPathTokens(query.toLowerCase());
 }
 
 export interface SearchOptions {
@@ -1587,12 +1577,12 @@ export class CodebaseSearcher {
       );
     }
 
-    const pathTokens = extractQueryPathTokens(query);
+    const pathTokens = queryPathTokens(query);
     if (pathTokens.length > 0) {
       scoredResults.sort(
         (a, b) =>
-          this.pathTokenMatchStrength(b.filePath, pathTokens) -
-          this.pathTokenMatchStrength(a.filePath, pathTokens)
+          pathMatchStrength(b.filePath, pathTokens, this.rootPath) -
+          pathMatchStrength(a.filePath, pathTokens, this.rootPath)
       );
     }
 
@@ -1600,7 +1590,7 @@ export class CodebaseSearcher {
     const seenFiles = new Set<string>();
     const deduped: SearchResult[] = [];
     for (const result of scoredResults) {
-      const normalizedPath = result.filePath.toLowerCase().replace(/\\/g, '/');
+      const normalizedPath = this.indexedFileKey(result.filePath);
       if (seenFiles.has(normalizedPath)) continue;
       seenFiles.add(normalizedPath);
       deduped.push(result);
@@ -1661,8 +1651,8 @@ export class CodebaseSearcher {
     primary: SearchResult[],
     rescue: SearchResult[]
   ): SearchResult[] {
-    const primaryQuality = assessSearchQuality(query, primary);
-    const rescueQuality = assessSearchQuality(query, rescue);
+    const primaryQuality = assessSearchQuality(query, primary, this.rootPath);
+    const rescueQuality = assessSearchQuality(query, rescue, this.rootPath);
 
     if (
       rescueQuality.status === 'ok' &&
@@ -1895,7 +1885,7 @@ export class CodebaseSearcher {
     let bestResults = primaryResults;
 
     if (enableLowConfidenceRescue) {
-      const primaryQuality = assessSearchQuality(query, primaryResults);
+      const primaryQuality = assessSearchQuality(query, primaryResults, this.rootPath);
       if (primaryQuality.status === 'low_confidence') {
         const rescueVariants = this.buildQueryVariants(query, 2).slice(1);
         if (rescueVariants.length > 0) {
@@ -1949,12 +1939,12 @@ export class CodebaseSearcher {
       }
     }
 
-    const pathTokens = extractQueryPathTokens(query);
+    const pathTokens = queryPathTokens(query);
     if (pathTokens.length > 0) {
       bestResults.sort(
         (a, b) =>
-          this.pathTokenMatchStrength(b.filePath, pathTokens) -
-          this.pathTokenMatchStrength(a.filePath, pathTokens)
+          pathMatchStrength(b.filePath, pathTokens, this.rootPath) -
+          pathMatchStrength(a.filePath, pathTokens, this.rootPath)
       );
     }
 
@@ -2149,10 +2139,11 @@ export class CodebaseSearcher {
       fuseResults = fuseResults.filter(({ item }) => this.matchesSearchFilters(item, filters));
     }
 
-    const pathTokens = extractQueryPathTokens(query);
-    const pathRescue: FuseResult<CodeChunk>[] = this.matchChunksByPathTokens(query, filters).map(
-      (chunk, refIndex) => ({ item: chunk, refIndex, score: 1 })
-    );
+    const pathTokens = queryPathTokens(query);
+    const pathRescue: FuseResult<CodeChunk>[] = this.matchChunksByPathTokens(
+      pathTokens,
+      filters
+    ).map((chunk, refIndex) => ({ item: chunk, refIndex, score: 1 }));
     let rescue: FuseResult<CodeChunk>[] = [];
     if (fuseResults.length === 0 || (fuseResults[0].score ?? 0) > KEYWORD_FUSE_OPTIONS.threshold!) {
       rescue = await this.rescueKeywordMatches(query, limit, filters, validation);
@@ -2196,7 +2187,7 @@ export class CodebaseSearcher {
           score = Math.min(1.0, score + 0.1);
         }
 
-        const pathStrength = this.pathTokenMatchStrength(relativePathLower, pathTokens);
+        const pathStrength = pathMatchStrength(chunk.relativePath, pathTokens);
         if (pathStrength > 0) score = Math.min(1.0, score + (pathStrength >= 2 ? 0.45 : 0.25));
 
         return {
@@ -2206,8 +2197,8 @@ export class CodebaseSearcher {
       })
       .sort(
         (a, b) =>
-          this.pathTokenMatchStrength(b.chunk.relativePath, pathTokens) -
-            this.pathTokenMatchStrength(a.chunk.relativePath, pathTokens) ||
+          pathMatchStrength(b.chunk.relativePath, pathTokens) -
+            pathMatchStrength(a.chunk.relativePath, pathTokens) ||
           Number(this.hasExactQueryDeclaration(b.chunk, query)) -
             Number(this.hasExactQueryDeclaration(a.chunk, query)) ||
           b.score - a.score
@@ -2246,32 +2237,7 @@ export class CodebaseSearcher {
     return current;
   }
 
-  private pathTokenMatchStrength(file: string, tokens: string[]): number {
-    const normalizedPath = file.replace(/\\/g, '/').toLowerCase();
-    const relativePath = path.isAbsolute(file)
-      ? path.relative(this.rootPath, file).replace(/\\/g, '/').toLowerCase()
-      : normalizedPath;
-    // A project-relative match outranks a coincidental suffix in a nested tree.
-    if (relativePath.includes('/') && tokens.includes(relativePath)) return 3;
-
-    const base = path.posix.basename(normalizedPath);
-    const stem = base.replace(/\.[^.]+$/, '');
-    let strength = 0;
-    for (const token of tokens) {
-      if (
-        base === token ||
-        normalizedPath.endsWith(`/${token}`) ||
-        (!token.includes('.') && stem === token)
-      )
-        return 2;
-      if (normalizedPath.includes(token) || stem.includes(token.replace(/\.[^.]+$/, '')))
-        strength = 1;
-    }
-    return strength;
-  }
-
-  private matchChunksByPathTokens(query: string, filters?: SearchFilters): CodeChunk[] {
-    const tokens = extractQueryPathTokens(query);
+  private matchChunksByPathTokens(tokens: string[], filters?: SearchFilters): CodeChunk[] {
     if (tokens.length === 0) {
       return [];
     }
@@ -2279,7 +2245,7 @@ export class CodebaseSearcher {
       if (!this.matchesSearchFilters(item, filters)) {
         return false;
       }
-      return this.pathTokenMatchStrength(item.relativePath, tokens) > 0;
+      return pathMatchStrength(item.relativePath, tokens) > 0;
     });
   }
 

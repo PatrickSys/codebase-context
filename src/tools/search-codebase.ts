@@ -877,7 +877,7 @@ async function handlePinned(
     return hops.slice(0, 2);
   }
 
-  const searchQuality = assessSearchQuality(queryStr, results);
+  const searchQuality = assessSearchQuality(queryStr, results, ctx.rootPath);
 
   // Compose preflight card for edit/refactor/migrate intents
   let preflight: DecisionCard | undefined = undefined;

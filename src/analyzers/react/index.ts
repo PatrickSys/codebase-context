@@ -103,9 +103,9 @@ function isNodeRequire(callee: TSESTree.Node, scope: LexicalScope): boolean {
   const binding = scope.resolve(callee, callee.name);
   if (!binding) return callee.name === 'require';
 
-  const initializer = scope.constInitializer(binding);
-  if (!initializer) return false;
-  const call = unwrapExpression(initializer);
+  const constant = scope.constSource(binding);
+  if (!constant || constant.property !== undefined) return false;
+  const call = unwrapExpression(constant.initializer);
   if (call.type !== 'CallExpression') return false;
 
   const factory = unwrapExpression(call.callee);

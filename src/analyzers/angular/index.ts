@@ -131,12 +131,13 @@ function createCoreResolver(
     const imported = bindings.get(binding);
     if (imported) return imported;
 
-    const initializer = scope.constInitializer(binding);
-    if (!initializer || aliases?.has(binding)) return undefined;
+    const constant = scope.constSource(binding);
+    if (!constant || aliases?.has(binding)) return undefined;
     aliases ??= new Set();
     aliases.add(binding);
     // Resolve the initializer where it was declared, with its own lexical bindings.
-    return resolveValue(initializer, aliases);
+    const origin = resolveValue(constant.initializer, aliases);
+    return constant.property === undefined ? origin : resolveMember(origin, constant.property);
   }
 
   return (callee) => {

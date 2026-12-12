@@ -319,6 +319,21 @@ it.each([
     true
   ],
   [
+    'a const destructuring binding in a field initializer',
+    "import * as ng from '@angular/core'; const { inject } = ng; @ng.Injectable() export class Jobs { injector = inject(ng.Injector); }",
+    true
+  ],
+  [
+    'a renamed const destructuring binding',
+    "import * as ng from '@angular/core'; const { ['inject']: get } = ng; export class Jobs { injector = get(ng.Injector); }",
+    true
+  ],
+  [
+    'a destructuring initializer with a shadowed namespace',
+    "import * as ng from '@angular/core'; function run(ng) { const { inject } = ng; return inject(); }",
+    false
+  ],
+  [
     'an alias shadowed at the call site',
     "import { inject as angularInject } from '@angular/core'; const inject = angularInject; export class Jobs { run(inject: () => void) { inject(); } }",
     false

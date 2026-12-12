@@ -335,6 +335,10 @@ export function plainControl(value: number) { return value + 1; }
       false
     ],
     [
+      'import { createRequire } from "node:module"; const { load } = createRequire(import.meta.url); load("react");',
+      false
+    ],
+    [
       'import { createRequire } from "node:module"; function load(createRequire) { const require = createRequire(import.meta.url); return require("react"); }',
       false
     ],

@@ -83,15 +83,34 @@ export function createLexicalScope(program: TSESTree.Program, includeModule = tr
       child = scope;
     }
   };
-  const constInitializer = (binding: TSESTree.Identifier): TSESTree.Expression | undefined => {
-    const declarator = parents.get(binding);
-    if (declarator?.type !== 'VariableDeclarator' || declarator.id !== binding) return undefined;
+  const constSource = (binding: TSESTree.Identifier) => {
+    let pattern: TSESTree.Node = binding;
+    let property: string | undefined;
+    const parent = parents.get(binding);
+    if (parent?.type === 'Property' && parent.value === binding) {
+      const object = parents.get(parent);
+      if (object?.type !== 'ObjectPattern') return undefined;
+      const { key } = parent;
+      if (!parent.computed && key.type === 'Identifier') property = key.name;
+      else if (key.type === 'Literal' && typeof key.value === 'string') property = key.value;
+      else return undefined;
+      pattern = object;
+    }
+
+    const declarator = parents.get(pattern);
+    if (
+      declarator?.type !== 'VariableDeclarator' ||
+      declarator.id !== pattern ||
+      !declarator.init
+    ) {
+      return undefined;
+    }
     const declaration = parents.get(declarator);
     if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
-      return declarator.init ?? undefined;
+      return { initializer: declarator.init, property };
     }
   };
-  return { resolve, constInitializer, parentOf: (node: TSESTree.Node) => parents.get(node) };
+  return { resolve, constSource, parentOf: (node: TSESTree.Node) => parents.get(node) };
 }
 
 function declarationScope(

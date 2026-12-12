@@ -296,3 +296,44 @@ it('reports a persisted save and warns when lock release retries are exhausted',
     });
   });
 });
+
+it('recovers a failed release on the next save in the same process', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const unlink = vi.spyOn(fs, 'unlink');
+    for (let i = 0; i < 5; i++) unlink.mockRejectedValueOnce(sharingError('EPERM'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+      status: 'added'
+    });
+
+    const next = { ...testMemory, id: 'next', memory: 'Write again without restarting' };
+    await expect(appendMemoryFile(memoryPath, next)).resolves.toMatchObject({ status: 'added' });
+    expect(JSON.parse(await readFile(memoryPath, 'utf8'))).toEqual([testMemory, next]);
+    expect(await readdir(`${memoryPath}.locks`)).toEqual([]);
+    await expect(readFile(`${memoryPath}.lock`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+it('preserves a replacement lock from the same PID after a failed release', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const unlink = vi.spyOn(fs, 'unlink').mockRejectedValue(sharingError('EBUSY'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await withMemoryWriteLock(memoryPath, async () => {});
+    unlink.mockRestore();
+
+    const lockPath = `${memoryPath}.lock`;
+    const replacement = JSON.stringify({ pid: process.pid, id: randomUUID() });
+    await writeFile(lockPath, replacement);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    const link = fs.link;
+    const attempts = vi.spyOn(fs, 'link').mockImplementation(async (from, to) => {
+      if (attempts.mock.calls.length === 2) clock.mockReturnValue(5_001);
+      return link(from, to);
+    });
+    const save = vi.fn(async () => {});
+    await expect(withMemoryWriteLock(memoryPath, save)).rejects.toThrow('Memory store is busy');
+    expect(attempts).toHaveBeenNthCalledWith(2, expect.anything(), lockPath);
+    expect(save).not.toHaveBeenCalled();
+    expect(await readFile(lockPath, 'utf8')).toBe(replacement);
+  });
+});

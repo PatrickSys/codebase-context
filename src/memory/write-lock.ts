@@ -11,6 +11,9 @@ const OWNER_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 type LockOwner = { pid: number; id: string };
 
+// A live PID alone cannot distinguish an abandoned lock from another active writer.
+const failedReleases = new Map<string, string>();
+
 function isErrno(error: unknown, code: string): boolean {
   return error instanceof Error && 'code' in error && error.code === code;
 }
@@ -37,9 +40,10 @@ async function unlinkLock(lockPath: string, deadline?: number): Promise<void> {
   }
 }
 
-function ownerHasExited(pid: number): boolean {
+function canReap(target: string, owner: LockOwner): boolean {
+  if (owner.pid === process.pid) return failedReleases.get(target) === owner.id;
   try {
-    process.kill(pid, 0);
+    process.kill(owner.pid, 0);
     return false;
   } catch (error) {
     // Permission errors cannot establish that the owner exited.
@@ -91,6 +95,15 @@ export async function withMemoryWriteLock<T>(
   const candidate = path.join(lockDir, `${owner.id}.owner`);
   const deadline = performance.now() + LOCK_WAIT_MS;
 
+  async function release(target: string, retryUntil?: number): Promise<void> {
+    try {
+      await unlinkLock(target, retryUntil);
+    } catch (error) {
+      failedReleases.set(target, owner.id);
+      throw error;
+    }
+  }
+
   async function acquire(target: string): Promise<void> {
     while (performance.now() < deadline) {
       try {
@@ -103,7 +116,7 @@ export async function withMemoryWriteLock<T>(
 
         const previous = await readLockOwner(target);
         if (previous === undefined && alreadyExists) continue;
-        if (previous && ownerHasExited(previous.pid)) {
+        if (previous && canReap(target, previous)) {
           // Serialize removal of this specific owner. A delayed reaper must
           // recheck the token once inside, since a writer may have replaced it.
           // If a reaper dies, its own lock can be reclaimed the same way.
@@ -111,7 +124,7 @@ export async function withMemoryWriteLock<T>(
           await acquire(reapLock);
           try {
             const current = await readLockOwner(target);
-            if (current?.id === previous.id) {
+            if (current?.id === previous.id && current.pid === previous.pid) {
               await unlinkLock(target, deadline);
               await fs
                 .rm(path.join(lockDir, `${previous.id}.owner`), { force: true })
@@ -119,15 +132,16 @@ export async function withMemoryWriteLock<T>(
             }
             if (current !== null) continue;
           } finally {
-            await unlinkLock(reapLock, deadline);
+            await release(reapLock, deadline);
           }
         }
         await delay(Math.min(LOCK_POLL_MS, Math.max(0, deadline - performance.now())));
         continue;
       }
 
+      failedReleases.delete(target);
       if (performance.now() < deadline) return;
-      await unlinkLock(target);
+      await release(target);
       break;
     }
     throw new Error(LOCK_BUSY);
@@ -147,9 +161,9 @@ export async function withMemoryWriteLock<T>(
     try {
       return await operation();
     } finally {
-      await unlinkLock(lockPath).catch(() => {
+      await release(lockPath).catch(() => {
         console.warn(
-          'Memory lock could not be released. It can be recovered after its owner exits.'
+          'Memory lock could not be released. The next write in this process can retry cleanup.'
         );
       });
     }

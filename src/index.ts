@@ -1,9 +1,5 @@
 #!/usr/bin/env node
-import {
-  currentIndexSnapshot,
-  resolveIndexArtifact,
-  withAvailableIndexSnapshot
-} from './core/index-generation.js';
+import { resolveIndexArtifact } from './core/index-generation.js';
 
 /**
  * MCP Server for Codebase Context
@@ -31,11 +27,15 @@ import { ReactAnalyzer } from './analyzers/react/index.js';
 import { GenericAnalyzer } from './analyzers/generic/index.js';
 import { IndexSignalSchema, type IndexSignal } from './core/index-signal.js';
 export type { IndexSignal } from './core/index-signal.js';
-import { IndexCorruptedError } from './errors/index.js';
 import { appendMemoryFile } from './memory/store.js';
 import { handleCliCommand, httpPortFlagOrExit, isCliCommand } from './cli.js';
 import { PKG_VERSION } from './package-version.js';
 import { startFileWatcher } from './core/file-watcher.js';
+import {
+  ensureValidIndexOrAutoHeal,
+  requireLiveWatcher,
+  type IndexBlock
+} from './core/index-freshness.js';
 import { parseGitLogLineToMemory } from './memory/git-memory.js';
 import {
   CONTEXT_RESOURCE_URI,
@@ -51,20 +51,13 @@ import {
   generateCodebaseIntelligence,
   generateFullCodebaseIntelligence
 } from './resources/codebase-intelligence.js';
-import { EXCLUDED_GLOB_PATTERNS, KEYWORD_INDEX_FILENAME } from './constants/codebase-context.js';
+import { EXCLUDED_GLOB_PATTERNS } from './constants/codebase-context.js';
 import {
   discoverProjectsWithinRoot,
   findNearestProjectBoundary,
   isPathWithin
 } from './utils/project-discovery.js';
-import {
-  readIndexMeta,
-  validateIndexArtifacts,
-  hasCommittedIndex,
-  type IndexMeta
-} from './core/index-meta.js';
-import { assertEmbeddingRuntimeAvailable } from './embeddings/index.js';
-import { assertStorageRuntimeAvailable } from './storage/index.js';
+import { hasCommittedIndex } from './core/index-meta.js';
 import { TOOLS, dispatchTool, type ToolContext, type ToolResponse } from './tools/index.js';
 import { finalizeRelationshipPayload } from './tools/get-code-relationships.js';
 import { finalizeSearchPayloadText } from './tools/search-payload-budget.js';
@@ -721,72 +714,6 @@ export const INDEX_CONSUMING_TOOL_NAMES = [
 
 export const INDEX_CONSUMING_RESOURCE_NAMES = ['Codebase Intelligence'] as const;
 
-async function requireValidIndex(project: ProjectState): Promise<IndexSignal> {
-  const meta = await readIndexMeta(project.rootPath);
-  await validateIndexArtifacts(project.rootPath, meta);
-
-  const requestedSkipEmbedding = project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding;
-  if (
-    requestedSkipEmbedding !== undefined &&
-    (meta.artifacts.vectorDb.embeddingEnabled ?? true) !== !requestedSkipEmbedding
-  ) {
-    const reason = `Index embedding mode differs from explicit configuration; rebuilding ${project.rootPath}`;
-    console.error(`[Index] ${reason}`);
-    void performIndexing(project);
-    return {
-      status: 'indexing',
-      confidence: 'low',
-      action: 'rebuild-started',
-      reason
-    };
-  }
-
-  // Optional artifact presence informs confidence.
-  const hasIntelligence = await fileExists(
-    await resolveIndexArtifact(project.rootPath, 'intelligence.json', meta)
-  );
-
-  return {
-    status: 'ready',
-    confidence: hasIntelligence ? 'high' : 'low',
-    action: 'served',
-    ...(hasIntelligence ? {} : { reason: 'Optional intelligence artifact missing' })
-  };
-}
-
-async function ensureValidIndexOrAutoHeal(project: ProjectState): Promise<IndexSignal> {
-  if (project.indexState.status === 'indexing' && !(await hasCommittedIndex(project.rootPath))) {
-    return {
-      status: 'indexing',
-      confidence: 'low',
-      action: 'served',
-      reason: 'Indexing in progress'
-    };
-  }
-
-  try {
-    return await requireValidIndex(project);
-  } catch (error) {
-    if (error instanceof IndexCorruptedError) {
-      const reason = error.message;
-      console.error(`[Index] ${reason}`);
-      console.error('[Auto-Heal] Triggering background re-index...');
-
-      // Fire-and-forget: don't block the tool call
-      void performIndexing(project);
-
-      return {
-        status: 'indexing',
-        confidence: 'low',
-        action: 'rebuild-started',
-        reason: `Auto-heal triggered: ${reason}`
-      };
-    }
-
-    throw error;
-  }
-}
-
 async function validateResolvedProjectPath(rootPath: string): Promise<ToolResponse | undefined> {
   try {
     const stats = await fs.stat(rootPath);
@@ -1157,7 +1084,11 @@ export function registerHandlers(target: Server): void {
                 ]
               };
             }
-            indexSignal = await ensureValidIndexOrAutoHeal(project);
+            indexSignal = await ensureValidIndexOrAutoHeal(project, {
+              requestedSkipEmbedding: () =>
+                project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding,
+              rebuild: () => void performIndexing(project)
+            });
             if (indexSignal.action === 'rebuild-started') {
               return {
                 content: [
@@ -1427,7 +1358,7 @@ async function performIndexingOnce(
 
     project.indexState.lastIndexed = new Date();
     project.indexState.stats = stats;
-    if (stats.buildId) project.observedBuildId = stats.buildId;
+    project.indexFreshness.recordBuild(stats.buildId);
 
     console.error(formatIndexingCompleteLine(stats));
     return 'ready';
@@ -1679,153 +1610,6 @@ async function ensureProjectInitialized(project: ProjectState): Promise<void> {
   await project.initPromise;
 }
 
-type IndexBlock = { status: 'indexing' | 'error'; message: string };
-const buildingIndex: IndexBlock = {
-  status: 'indexing',
-  message: 'Index build in progress. Check indexing status, then retry.'
-};
-const checkingIndex: IndexBlock = {
-  status: 'indexing',
-  message: 'Checking the stored index against current sources. Check indexing status, then retry.'
-};
-
-function requireLiveWatcher(project: ProjectState, watcher: () => Promise<void>): void {
-  if (project.stopWatcher !== watcher) {
-    throw new Error('Project watcher closed during index verification. Retry the request.');
-  }
-}
-
-function reconnectAfterRepair(reason: string): IndexBlock {
-  return {
-    status: 'error',
-    message: `${reason} Reconnect the MCP client after repairing the index.`
-  };
-}
-
-async function verifyPublishedIndex(
-  project: ProjectState,
-  watcher: () => Promise<void>,
-  meta: IndexMeta
-): Promise<IndexBlock | undefined> {
-  const state = project.indexState;
-  const recovering = state.status === 'error';
-  const replacing =
-    project.observedBuildId !== undefined && project.observedBuildId !== meta.buildId;
-  const legacy = meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME;
-  let verificationPasses = 0;
-  let changeRevision: number;
-  let changedDuringVerification: boolean;
-  let hasInputChanges: boolean;
-  let incremental: boolean;
-  let failure: string | undefined;
-
-  do {
-    verificationPasses++;
-    changeRevision = project.autoRefresh.changeRevision;
-    hasInputChanges = false;
-    incremental = true;
-    failure = undefined;
-    try {
-      if (recovering || replacing) {
-        await validateIndexArtifacts(project.rootPath, meta);
-        if (meta.artifacts.vectorDb.embeddingEnabled !== false) {
-          assertEmbeddingRuntimeAvailable();
-          assertStorageRuntimeAvailable();
-        }
-      }
-
-      // Flat indexes retain their existing reader validation. They cannot establish
-      // freshness for a replacement in a session that already saw a publication.
-      if (legacy && (recovering || replacing)) {
-        failure = 'The replacement index has no generation to verify.';
-      } else if (!legacy) {
-        hasInputChanges = await createProjectIndexer(project).hasStoredInputChanges(meta);
-      }
-    } catch (error) {
-      if (!recovering && !replacing && error instanceof IndexCorruptedError) {
-        hasInputChanges = true;
-        incremental = false;
-      } else {
-        failure = error instanceof Error ? error.message : String(error);
-      }
-    }
-    requireLiveWatcher(project, watcher);
-    changedDuringVerification = changeRevision !== project.autoRefresh.changeRevision;
-  } while (changedDuringVerification && verificationPasses < 3);
-
-  project.observedBuildId = meta.buildId;
-  if (!changedDuringVerification && (failure || (hasInputChanges && recovering))) {
-    const reason = failure ?? 'The replacement index does not match the current project inputs.';
-    const blocked =
-      recovering || replacing
-        ? reconnectAfterRepair(reason)
-        : { status: 'error' as const, message: reason };
-    delete project.verifiedIndex;
-    state.status = 'error';
-    state.error = blocked.message;
-    return blocked;
-  }
-  if (changedDuringVerification || hasInputChanges) {
-    delete project.verifiedIndex;
-    if (state.status !== 'indexing') void performIndexing(project, incremental, undefined, true);
-    return checkingIndex;
-  }
-
-  project.autoRefresh.reset();
-  project.verifiedIndex = { buildId: meta.buildId, watcher, changeRevision };
-  if (state.status !== 'indexing' && (recovering || replacing)) {
-    delete state.error;
-    delete state.indexer;
-    delete state.stats;
-    delete state.lastIndexed;
-  }
-  if (state.status === 'idle' || recovering) state.status = 'ready';
-}
-
-async function reconcileProjectIndex(
-  project: ProjectState,
-  watcher: () => Promise<void>,
-  autoHealUnavailable: boolean
-): Promise<IndexBlock | undefined> {
-  while (project.freshnessCheck) await project.freshnessCheck.catch(() => undefined);
-  requireLiveWatcher(project, watcher);
-
-  const meta = currentIndexSnapshot(project.rootPath)?.meta;
-  const state = project.indexState;
-  if (!meta) {
-    if (state.status === 'indexing') return buildingIndex;
-    // The pinned absence prevents the tool's integrity gate from serving any index.
-    // Let that gate trigger auto-heal while the project can still start a rebuild.
-    if (project.observedBuildId && (!autoHealUnavailable || state.status === 'error')) {
-      return reconnectAfterRepair(state.error ?? 'The published index could not be opened.');
-    }
-    return;
-  }
-
-  const proof = project.verifiedIndex;
-  if (
-    proof?.buildId === meta.buildId &&
-    proof.watcher === watcher &&
-    proof.changeRevision === project.autoRefresh.changeRevision
-  ) {
-    return;
-  }
-  if (project.observedBuildId === meta.buildId) {
-    if (state.status === 'indexing') return checkingIndex;
-    if (state.status === 'error') {
-      return { status: 'error', message: state.error ?? 'Index verification failed.' };
-    }
-  }
-
-  const check = verifyPublishedIndex(project, watcher, meta);
-  project.freshnessCheck = check;
-  try {
-    return await check;
-  } finally {
-    delete project.freshnessCheck;
-  }
-}
-
 async function withProjectIndex<T>(
   project: ProjectState,
   autoHealUnavailable: boolean,
@@ -1834,9 +1618,15 @@ async function withProjectIndex<T>(
   rememberProjectPath(project.rootPath);
   await ensureProjectInitialized(project);
   const watcher = await ensureProjectWatcher(project, watcherDebounceMs);
-  // Read the publication for every request. Verification and readers share this pin.
-  return withAvailableIndexSnapshot(project.rootPath, async () =>
-    operation(await reconcileProjectIndex(project, watcher, autoHealUnavailable))
+  return project.indexFreshness.withSnapshot(
+    project,
+    watcher,
+    {
+      autoHealUnavailable,
+      hasStoredInputChanges: (meta) => createProjectIndexer(project).hasStoredInputChanges(meta),
+      rebuild: (incremental) => void performIndexing(project, incremental, undefined, true)
+    },
+    operation
   );
 }
 
@@ -1869,16 +1659,7 @@ async function ensureProjectWatcher(
     },
     onChanged: () => {
       if (project.stopWatcher !== stopWatcher) return;
-      const { status } = project.indexState;
-      const canRefresh = status === 'ready' || (status === 'error' && project.verifiedIndex);
-      if (
-        !canRefresh ||
-        project.freshnessCheck ||
-        !project.autoRefresh.consumeQueuedRefresh('ready')
-      ) {
-        return;
-      }
-      delete project.verifiedIndex;
+      if (!project.indexFreshness.takeQueuedRefresh(project)) return;
       if (process.env.CODEBASE_CONTEXT_DEBUG) {
         console.error(
           `[file-watcher] Changes detected - incremental reindex starting: ${project.rootPath}`

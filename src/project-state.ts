@@ -10,8 +10,9 @@ import {
 } from './constants/codebase-context.js';
 import { createAutoRefreshController } from './core/auto-refresh.js';
 import type { AutoRefreshController } from './core/auto-refresh.js';
+import { IndexFreshness, type IndexState } from './core/index-freshness.js';
 import type { ProjectConfig } from './server/config.js';
-import type { ToolPaths, IndexState } from './tools/types.js';
+import type { ToolPaths } from './tools/types.js';
 
 export interface ProjectRuntimeOverrides {
   /** Explicit embedding mode; absent preserves the recorded project mode. */
@@ -35,11 +36,7 @@ export interface ProjectState {
   stopWatcher?: () => Promise<void>;
   watcherReady?: Promise<void>;
   watcherClosePromise?: Promise<void>;
-  freshnessCheck?: Promise<unknown>;
-  /** Last publication examined or produced, including a failed reconciliation. */
-  observedBuildId?: string;
-  /** Source inputs verified for this publication after this watcher became live. */
-  verifiedIndex?: { buildId: string; watcher: () => Promise<void>; changeRevision: number };
+  indexFreshness: IndexFreshness;
   runtimeOverrides: ProjectRuntimeOverrides;
 }
 
@@ -94,6 +91,7 @@ export function createProjectState(rootPath: string): ProjectState {
     paths: makePaths(rootPath),
     indexState: { status: 'idle' },
     autoRefresh: createAutoRefreshController(),
+    indexFreshness: new IndexFreshness(),
     runtimeOverrides: {}
   };
 }
@@ -128,7 +126,7 @@ export function stopProjectWatcher(project: ProjectState): Promise<void> {
 
   delete project.stopWatcher;
   delete project.watcherReady;
-  delete project.verifiedIndex;
+  project.indexFreshness.invalidate();
   let closing: Promise<void>;
   try {
     closing = Promise.resolve(stop());

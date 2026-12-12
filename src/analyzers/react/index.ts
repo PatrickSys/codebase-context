@@ -209,7 +209,7 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       if (found) return true;
 
       // Local import names need not contain the package name or use any JSX.
-      let resolveImport: ReturnType<typeof createModuleExportResolver> | undefined;
+      let resolveImport: ReturnType<typeof createModuleExportResolver>['resolveImport'] | undefined;
       return program.body.some((node) => {
         if (
           node.type !== 'ImportDeclaration' ||
@@ -218,11 +218,16 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
         ) {
           return false;
         }
-        const resolve = (resolveImport ??= createModuleExportResolver(filePath, program, 'react'));
+        const resolve = (resolveImport ??= createModuleExportResolver(
+          filePath,
+          program,
+          'react'
+        ).resolveImport);
         return node.specifiers.some(
           (specifier) =>
+            specifier.type !== 'ImportNamespaceSpecifier' &&
             (specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type') &&
-            resolve(node.source.value, importedName(specifier)) !== undefined
+            typeof resolve(node.source.value, importedName(specifier)) === 'string'
         );
       });
     } catch {

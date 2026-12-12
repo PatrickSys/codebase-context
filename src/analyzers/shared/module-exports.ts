@@ -18,8 +18,15 @@ export function importedName(specifier: TSESTree.ImportClause): string {
   return specifier.type === 'ImportNamespaceSpecifier' ? '*' : exportName(specifier.imported);
 }
 
+interface LocalNamespace {
+  file: string;
+  program: TSESTree.Program;
+}
+
+export type ModuleExport = string | LocalNamespace;
+
 // undefined means there is no value export; null means its origin is unresolved or different.
-type Origin = string | null | undefined;
+type Origin = ModuleExport | null | undefined;
 
 export function createModuleExportResolver(
   filePath: string,
@@ -28,7 +35,9 @@ export function createModuleExportResolver(
   targetExport: (name: string) => string | undefined = (name) => name
 ) {
   const entry = path.resolve(filePath);
-  const programs = new Map<string, TSESTree.Program | undefined>([[entry, program]]);
+  const namespaces = new Map<string, LocalNamespace | undefined>([
+    [entry, { file: entry, program }]
+  ]);
   const scopes = new WeakMap<TSESTree.Program, ReturnType<typeof createLexicalScope>>();
   const modules = ts.createModuleResolutionCache(
     path.dirname(entry),
@@ -36,21 +45,21 @@ export function createModuleExportResolver(
     compilerOptions
   );
 
-  function getProgram(file: string) {
-    if (!programs.has(file)) {
+  function getNamespace(file: string) {
+    if (!namespaces.has(file)) {
       try {
         const source = ts.sys.readFile(file);
-        programs.set(
+        namespaces.set(
           file,
           source === undefined
             ? undefined
-            : parse(source, { filePath: file, jsx: !/\.[cm]?ts$/i.test(file) })
+            : { file, program: parse(source, { filePath: file, jsx: !/\.[cm]?ts$/i.test(file) }) }
         );
       } catch {
-        programs.set(file, undefined);
+        namespaces.set(file, undefined);
       }
     }
-    return programs.get(file);
+    return namespaces.get(file);
   }
 
   function getScope(ast: TSESTree.Program) {
@@ -64,18 +73,26 @@ export function createModuleExportResolver(
 
   function resolve(from: string, source: string, name: string, active: Set<string>): Origin {
     if (source === targetModule) return targetExport(name);
-    if (!/^\.\.?\//.test(source) || name === '*') return null;
+    if (!/^\.\.?\//.test(source)) return null;
     const resolved = ts.resolveModuleName(source, from, compilerOptions, ts.sys, modules)
       .resolvedModule?.resolvedFileName;
     if (!resolved || /\.d\.[cm]?ts$/i.test(resolved)) return null;
-    const file = path.resolve(resolved);
+    const namespace = getNamespace(path.resolve(resolved));
+    return namespace ? resolveLocalExport(namespace, name, active) : null;
+  }
+
+  function resolveLocalExport(
+    namespace: LocalNamespace,
+    name: string,
+    active: Set<string>
+  ): Origin {
+    if (name === '*') return namespace;
+    const { file, program } = namespace;
     const key = JSON.stringify([file, name]);
     if (active.has(key)) return undefined;
-    const ast = getProgram(file);
-    if (!ast) return null;
     active.add(key);
     try {
-      return findExport(file, ast, name, active);
+      return findExport(file, program, name, active);
     } finally {
       active.delete(key);
     }
@@ -152,6 +169,17 @@ export function createModuleExportResolver(
     return origin;
   }
 
-  return (source: string, name: string): string | undefined =>
-    resolve(entry, source, name, new Set()) ?? undefined;
+  return {
+    resolveImport: (source: string, name: string): ModuleExport | undefined =>
+      resolve(entry, source, name, new Set()) ?? undefined,
+    resolveMember: (
+      namespace: ModuleExport | undefined,
+      name: string
+    ): ModuleExport | undefined => {
+      if (namespace === '*') return targetExport(name);
+      if (typeof namespace === 'object') {
+        return resolveLocalExport(namespace, name, new Set()) ?? undefined;
+      }
+    }
+  };
 }

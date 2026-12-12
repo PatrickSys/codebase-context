@@ -52,6 +52,7 @@ it('honors standalone false on an aliased Component even with inject()', async (
 });
 
 const barrelComponent = `import { Component } from './core'; import { inject, ChangeDetectorRef } from '@angular/core'; @Component({selector:'app-foo', standalone: false, template:''}) export class FooComponent { cdr = inject(ChangeDetectorRef); }`;
+const namespaceBarrelComponent = `import * as ng from './core'; import { inject, ChangeDetectorRef } from '@angular/core'; @ng.Component({selector:'app-foo', standalone: false, template:''}) export class FooComponent { cdr = inject(ChangeDetectorRef); }`;
 
 it.each([
   {
@@ -60,6 +61,20 @@ it.each([
     extra: '',
     source: barrelComponent,
     isAngularComponent: true
+  },
+  {
+    label: 'a namespace import of a named re-export',
+    core: "export { Component } from '@angular/core';",
+    extra: '',
+    source: namespaceBarrelComponent,
+    isAngularComponent: true
+  },
+  {
+    label: 'a namespace import with a local Component export',
+    core: "export * from '@angular/core'; export const Component = () => () => {};",
+    extra: '',
+    source: namespaceBarrelComponent,
+    isAngularComponent: false
   },
   {
     label: 'an aliased import and re-export through a star barrel',
@@ -107,7 +122,7 @@ it.each([
     expect(result.metadata).toMatchObject({
       componentType: fixture.isAngularComponent ? 'component' : undefined,
       isStandalone: !fixture.isAngularComponent,
-      usesInject: fixture.source === barrelComponent
+      usesInject: fixture.source === barrelComponent || fixture.source === namespaceBarrelComponent
     });
     expect(result.metadata.detectedPatterns).toContainEqual({
       category: 'componentStyle',

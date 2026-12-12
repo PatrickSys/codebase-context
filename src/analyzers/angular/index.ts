@@ -9,7 +9,11 @@ import { promises as fs } from 'fs';
 import path from 'path';
 import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
 import { createLexicalScope, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
-import { createModuleExportResolver, importedName } from '../shared/module-exports.js';
+import {
+  createModuleExportResolver,
+  importedName,
+  type ModuleExport
+} from '../shared/module-exports.js';
 import {
   FrameworkAnalyzer,
   AnalysisResult,
@@ -73,9 +77,12 @@ function getClassDeclaration(statement: TSESTree.Statement): TSESTree.ClassDecla
 }
 
 function collectCoreBindings(program: TSESTree.Program, filePath: string) {
-  const bindings = new Map<TSESTree.Identifier, string>();
-  const resolveImport = createModuleExportResolver(filePath, program, '@angular/core', (name) =>
-    name === 'default' ? undefined : name
+  const bindings = new Map<TSESTree.Identifier, ModuleExport>();
+  const { resolveImport, resolveMember } = createModuleExportResolver(
+    filePath,
+    program,
+    '@angular/core',
+    (name) => (name === 'default' ? undefined : name)
   );
   // Only imports create local names, including when their values are re-exported elsewhere.
   for (const node of program.body) {
@@ -90,7 +97,7 @@ function collectCoreBindings(program: TSESTree.Program, filePath: string) {
       if (name) bindings.set(specifier.local, name);
     }
   }
-  return bindings;
+  return { bindings, resolveMember };
 }
 
 function memberName(node: TSESTree.MemberExpression): string | undefined {
@@ -102,7 +109,7 @@ function memberName(node: TSESTree.MemberExpression): string | undefined {
 
 function createCoreResolver(
   program: TSESTree.Program,
-  bindings: ReadonlyMap<TSESTree.Identifier, string>
+  { bindings, resolveMember }: ReturnType<typeof collectCoreBindings>
 ): CoreName {
   if (!bindings.size) return () => undefined;
   const scope = createLexicalScope(program);
@@ -110,10 +117,13 @@ function createCoreResolver(
   function resolveValue(
     expression: TSESTree.Node,
     aliases?: Set<TSESTree.Identifier>
-  ): string | undefined {
+  ): ModuleExport | undefined {
     const node = unwrapExpression(expression);
     if (node.type === 'MemberExpression') {
-      return resolveValue(node.object, aliases) === '*' ? memberName(node) : undefined;
+      const name = memberName(node);
+      return name === undefined
+        ? undefined
+        : resolveMember(resolveValue(node.object, aliases), name);
     }
     if (node.type !== 'Identifier') return undefined;
     const binding = scope.resolve(node, node.name);
@@ -133,7 +143,8 @@ function createCoreResolver(
     const expression = unwrapExpression(callee);
     const required =
       expression.type === 'MemberExpression' && memberName(expression) === 'required';
-    const name = resolveValue(required ? expression.object : expression);
+    const origin = resolveValue(required ? expression.object : expression);
+    const name = typeof origin === 'string' ? origin : undefined;
     return required && !['input', 'model', 'viewChild', 'contentChild'].includes(name ?? '')
       ? undefined
       : name;
@@ -343,7 +354,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         }
       }
 
-      if (coreBindings.size) {
+      if (coreBindings.bindings.size) {
         walkAst(ast, (node) => {
           if (node.type !== 'CallExpression') return;
           const name = resolve(node.callee);

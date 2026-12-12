@@ -176,6 +176,27 @@ describe('index preview enumeration', () => {
     expect((await indexer.previewFiles()).eligibleFiles).toEqual([]);
   });
 
+  it('refreshes the parent repository case setting when previewing a subdirectory', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-subdirectory-'));
+    execFileSync('git', ['init', '--quiet'], { cwd: root });
+    const src = path.join(root, 'src');
+    await fs.mkdir(src);
+    await fs.writeFile(path.join(src, '.gitignore'), 'Generated.ts\n');
+    await fs.writeFile(path.join(src, 'generated.ts'), 'export const value = 1;');
+    const indexer = new CodebaseIndexer({ rootPath: src });
+
+    execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: root });
+    expect((await indexer.previewFiles()).eligibleFiles).toEqual(['generated.ts']);
+
+    execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: root });
+    const preview = await indexer.previewFiles();
+    expect(preview.eligibleFiles).toEqual([]);
+    expect(preview.skippedFiles).toContainEqual({
+      path: 'generated.ts',
+      reason: 'ignored by .gitignore'
+    });
+  });
+
   it.each([
     { setting: 'true', eligible: [] },
     { setting: 'false', eligible: ['generated.ts'] },

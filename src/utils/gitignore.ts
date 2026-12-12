@@ -116,16 +116,17 @@ export function createGitignoreMatcher(
   const matchers = new Map<string, Ignore | null>();
   const settings = new Map<string, boolean>();
 
-  // Only walk for repository boundaries when there are local rules to compile.
+  // The repository can start above the selected tree. Walk absolute paths for
+  // config discovery only, keeping ignore rules scoped to the selection.
   async function caseFor(directory: string): Promise<boolean> {
     const cached = settings.get(directory);
     if (cached !== undefined) return cached;
-    const root = path.resolve(rootPath, directory);
-    const marker = await fs.lstat(path.join(root, '.git')).catch(() => undefined);
+    const marker = await fs.lstat(path.join(directory, '.git')).catch(() => undefined);
+    const parent = path.dirname(directory);
     const value =
-      !marker && directory !== '.'
-        ? await caseFor(path.posix.dirname(directory))
-        : await projectIgnoreCase(root, marker?.isFile() ?? false);
+      !marker && directory !== parent
+        ? await caseFor(parent)
+        : await projectIgnoreCase(marker ? directory : rootPath, marker?.isFile() ?? false);
     settings.set(directory, value);
     return value;
   }
@@ -144,7 +145,8 @@ export function createGitignoreMatcher(
         const ignoreFile = path.join(rootPath, directory, '.gitignore');
         if ((await fs.lstat(ignoreFile)).isFile()) {
           const contents = await fs.readFile(ignoreFile, 'utf8');
-          const local = ignore.default({ ignoreCase: await caseFor(directory) });
+          const ignoreCase = await caseFor(path.resolve(rootPath, directory));
+          const local = ignore.default({ ignoreCase });
           if (inherited) local.add(inherited);
           matcher = local.add(isRoot ? contents : scopePatterns(contents, directory));
         }

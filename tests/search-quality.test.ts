@@ -106,6 +106,30 @@ describe('assessSearchQuality', () => {
     expect(assessSearchQuality('$sessionStore.refresh', [hit]).status).toBe('low_confidence');
   });
 
+  it('keeps confidence when prose includes a topic that looks like a filename', () => {
+    const hit = makeResult('next.config.js', 0.6);
+    expect(assessSearchQuality('how are Next.js redirects configured', [hit])).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+    expect(assessSearchQuality('how are next.js redirects configured', [hit])).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+  });
+
+  it('still requires explicit filenames to match the top hit', () => {
+    const hit = makeResult('next.config.js', 0.6);
+    for (const query of [
+      'Next.js',
+      'how are `Next.js` redirects configured',
+      'how are docs/Next.js redirects configured',
+      'how are redirects configured in other.config.js'
+    ]) {
+      expect(assessSearchQuality(query, [hit]).status).toBe('low_confidence');
+    }
+  });
+
   it('returns low confidence when no results are returned', () => {
     const quality = assessSearchQuality('find authentication flow', []);
 

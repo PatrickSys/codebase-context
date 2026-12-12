@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
+import { networkInterfaces } from 'node:os';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
@@ -26,6 +27,9 @@ const healthSchema = z.object({
   status: z.literal('ok'),
   sessions: z.number().int().nonnegative()
 });
+const hasIpv6Loopback = Object.values(networkInterfaces()).some((interfaces) =>
+  interfaces?.some(({ address }) => address === '::1')
+);
 
 async function within<T>(promise: Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -54,7 +58,10 @@ type Fixture = {
   closed: ReturnType<typeof vi.fn>;
 };
 
-async function withHttpFixture(run: (fixture: Fixture) => Promise<void>) {
+async function withHttpFixture(
+  run: (fixture: Fixture) => Promise<void>,
+  host: '127.0.0.1' | '::1' = '127.0.0.1'
+) {
   const nativeRequest = globalThis.Request;
   const nativeResponse = globalThis.Response;
   const original = http.createServer;
@@ -108,7 +115,7 @@ async function withHttpFixture(run: (fixture: Fixture) => Promise<void>) {
       startHttpServer({
         name: 'http-test',
         version: '1',
-        host: '127.0.0.1',
+        host,
         port: 0,
         maxRequestBodySize: 512,
         registerHandlers(server) {
@@ -132,10 +139,11 @@ async function withHttpFixture(run: (fixture: Fixture) => Promise<void>) {
     expect(listeners).toHaveLength(1);
     const address = listeners[0].address();
     if (!address || typeof address === 'string') throw new Error('No observed ephemeral address');
-    expect(address.address).toBe('127.0.0.1');
+    expect(address.address).toBe(host);
     expect(address.port).toBeGreaterThan(0);
+    const urlHost = host === '::1' ? '[::1]' : host;
     await run({
-      url: new URL(`http://127.0.0.1:${address.port}/mcp`),
+      url: new URL(`http://${urlHost}:${address.port}/mcp`),
       observed,
       dispatched,
       closed
@@ -239,6 +247,16 @@ async function sessions(url: URL) {
 }
 
 describe.sequential('real CBC HTTP adapter compatibility', () => {
+  it.skipIf(!hasIpv6Loopback)('initializes MCP over an IPv6 loopback bind', async () => {
+    await withHttpFixture(async ({ url }) => {
+      expect(await sessions(url)).toBe(0);
+      const init = await request(url, { body: initializeBody });
+      expect(init.status).toBe(200);
+      expect(typeof init.session).toBe('string');
+      expect(await sessions(url)).toBe(1);
+    }, '::1');
+  });
+
   for (const chunked of [false, true]) {
     it.each([511, 512, 513])(
       'handles %i-byte initialization with chunked=' + chunked,

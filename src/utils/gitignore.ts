@@ -1,6 +1,26 @@
+import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import ignore, { type Ignore } from 'ignore';
+
+const execFileAsync = promisify(execFile);
+
+async function gitIgnoresCase(rootPath: string): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['config', '--bool', '--get', 'core.ignorecase'],
+      {
+        cwd: rootPath
+      }
+    );
+    return stdout.trim() === 'true';
+  } catch {
+    // Git defaults to case-sensitive matching when unset or unavailable.
+    return false;
+  }
+}
 
 function scopePatterns(contents: string, directory: string): string[] {
   // The directory is a literal path even when it contains glob metacharacters.
@@ -32,6 +52,7 @@ export function createGitignoreMatcher(
   rootPath: string
 ): (relativeFile: string) => Promise<boolean> {
   const matchers = new Map<string, Ignore | null>();
+  let ignoreCase: Promise<boolean> | undefined;
 
   async function matcherFor(directory: string): Promise<Ignore | null> {
     const cached = matchers.get(directory);
@@ -47,7 +68,8 @@ export function createGitignoreMatcher(
         const ignoreFile = path.join(rootPath, directory, '.gitignore');
         if ((await fs.lstat(ignoreFile)).isFile()) {
           const contents = await fs.readFile(ignoreFile, 'utf8');
-          const local = ignore.default();
+          ignoreCase ??= gitIgnoresCase(rootPath);
+          const local = ignore.default({ ignoreCase: await ignoreCase });
           if (inherited) local.add(inherited);
           matcher = local.add(isRoot ? contents : scopePatterns(contents, directory));
         }

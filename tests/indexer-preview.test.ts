@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { renameSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
@@ -150,6 +151,29 @@ describe('index preview enumeration', () => {
     const stats = await indexer.index();
 
     expect(stats.totalFiles).toBe(1);
+  });
+
+  it('follows the project core.ignorecase for root and nested gitignore rules on each scan', async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-case-'));
+    execFileSync('git', ['init', '--quiet'], { cwd: root });
+    await fs.mkdir(path.join(root, 'build'));
+    await fs.mkdir(path.join(root, 'src'));
+    await fs.writeFile(path.join(root, '.gitignore'), 'Build/\n');
+    await fs.writeFile(path.join(root, 'src/.gitignore'), 'Generated.ts\nexact.ts\n');
+    for (const file of ['build/main.ts', 'src/generated.ts', 'src/exact.ts']) {
+      await fs.writeFile(path.join(root, file), 'export const value = 1;\n');
+    }
+
+    // Isolate .gitignore from the default exclusion of build directories.
+    const indexer = new CodebaseIndexer({ rootPath: root, config: { exclude: [] } });
+    execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: root });
+    expect((await indexer.previewFiles()).eligibleFiles).toEqual([
+      'build/main.ts',
+      'src/generated.ts'
+    ]);
+
+    execFileSync('git', ['config', 'core.ignorecase', 'true'], { cwd: root });
+    expect((await indexer.previewFiles()).eligibleFiles).toEqual([]);
   });
 
   it('applies package gitignore rules to preview and the installed index', async () => {

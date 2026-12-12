@@ -45,3 +45,24 @@ export function matchesQualifiedSymbol(metadata: ChunkMetadata, tokens: string[]
   const parts = metadata?.symbolPath;
   return Array.isArray(parts) && parts.length > 1 && tokens.includes(parts.join('.'));
 }
+
+/** Keep a contiguous source window around the earliest line with the most query terms. */
+export function queryWindowStart(lines: string[], query: string, limit: number): number {
+  if (lines.length <= limit) return 0;
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = [...new Set(words.filter((word) => word.length > 3 || words.length === 1))];
+  if (!terms.length) return 0;
+
+  let bestLine = 0;
+  let bestCount = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].toLowerCase();
+    const matches = terms.filter((term) => line.includes(term)).length;
+    if (matches > bestCount) {
+      bestLine = i;
+      bestCount = matches;
+      if (matches === terms.length) break;
+    }
+  }
+  return Math.max(0, Math.min(bestLine - Math.floor(limit / 2), lines.length - limit));
+}

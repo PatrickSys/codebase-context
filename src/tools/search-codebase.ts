@@ -20,6 +20,7 @@ import {
   isComplementaryPatternConflict,
   shouldSkipLegacyTestingFrameworkCategory
 } from '../patterns/semantics.js';
+import { queryWindowStart } from '../core/search-query.js';
 import { assessSearchQuality } from '../core/search-quality.js';
 import { getRerankerStatus } from '../core/reranker.js';
 import type { IndexSignal } from '../core/index-signal.js';
@@ -1241,27 +1242,19 @@ async function handlePinned(
   function buildSignaturePreview(snippet: string | undefined): string | undefined {
     if (!snippet) return undefined;
 
-    const lines = snippet.replace(/^\r?\n+/, '').split('\n');
-    const previewTerms = [...new Set(queryTerms.filter((term) => term.length > 3))];
-    const strongestMatch = lines
-      .map((line, index) => ({
-        index,
-        matches: previewTerms.filter((term) => line.toLowerCase().includes(term)).length
-      }))
-      .filter((entry) => entry.matches > 0)
-      .sort((a, b) => b.matches - a.matches || a.index - b.index)[0];
-
-    let previewLines = lines.slice(0, 3);
-    if (strongestMatch) {
-      const windowLength = Math.min(3, lines.length);
-      const windowStart = Math.max(
-        0,
-        Math.min(strongestMatch.index - 1, lines.length - windowLength)
-      );
-      previewLines = lines.slice(windowStart, windowStart + windowLength);
-    }
-
-    return previewLines.join('\n').trim() || undefined;
+    // Exclude truncation notices from both the term match and the three source lines.
+    const lines = snippet
+      .replace(/^\.\.\. \[\d+ earlier lines\]\n/, '')
+      .replace(/\n\n\.\.\. \[\d+ more lines\]$/, '')
+      .replace(/^\r?\n+/, '')
+      .split('\n');
+    const start = queryWindowStart(lines, queryStr, 3);
+    return (
+      lines
+        .slice(start, start + 3)
+        .join('\n')
+        .trim() || undefined
+    );
   }
 
   if (isCompact) {

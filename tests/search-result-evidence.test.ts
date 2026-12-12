@@ -146,3 +146,28 @@ test("record", () => expect(lookupUserRecord("a")).toBe("A"));`
     hints: { tests: ['src/records.spec.ts'] }
   });
 });
+
+const deposit = [
+  'export function computeDeposit(total: number) {',
+  ...Array.from({ length: 35 }, (_, i) => `  total += ${i + 1};`),
+  '  const reserveHoldback = total * 0.02;',
+  '  return total - reserveHoldback;',
+  '}'
+];
+
+it.each(['long.ts', 'long.test.ts'])(
+  'keeps late query evidence in bounded full and compact snippets for %s',
+  async (file) => {
+    await index({ [file]: deposit.join('\n') });
+    const full = (await search('reserveHoldback')).results[0];
+    expect(full.file).toContain(`${file}:1-39`);
+    expect(full.snippet).toContain(deposit[36]);
+    expect(full.snippet).toContain('[19 earlier lines]');
+    expect(full.snippet?.split('\n').slice(-20)).toEqual(deposit.slice(-20));
+    expect(full.snippet).not.toContain(deposit[18]);
+
+    const compact = (await search('reserveHoldback', 'compact')).results[0];
+    expect(compact.file).toBe(full.file);
+    expect(compact.signaturePreview).toBe(deposit.slice(35, 38).join('\n').trim());
+  }
+);

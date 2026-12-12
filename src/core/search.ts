@@ -21,7 +21,12 @@ import { VectorStorageProvider, getStorageProvider } from '../storage/index.js';
 import { analyzerRegistry } from './analyzer-registry.js';
 import { IndexCorruptedError, OptionalDependencyError } from '../errors/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
-import { matchesQualifiedSymbol, pathMatchStrength, queryPathTokens } from './search-query.js';
+import {
+  matchesQualifiedSymbol,
+  pathMatchStrength,
+  queryPathTokens,
+  queryWindowStart
+} from './search-query.js';
 import { assessSearchQuality } from './search-quality.js';
 import { rerank } from './reranker.js';
 import { type IndexMeta, readIndexMeta, validateIndexArtifacts } from './index-meta.js';
@@ -1375,8 +1380,7 @@ export class CodebaseSearcher {
     if (left !== right && (left >= 2 || right >= 2)) return right - left;
     return (
       Number(matchesQualifiedSymbol(b.metadata, tokens)) -
-        Number(matchesQualifiedSymbol(a.metadata, tokens)) ||
-      right - left
+        Number(matchesQualifiedSymbol(a.metadata, tokens)) || right - left
     );
   }
 
@@ -1553,7 +1557,7 @@ export class CodebaseSearcher {
         }
 
         const summary = this.generateSummary(chunk);
-        const snippet = this.generateSnippet(chunk.content ?? '');
+        const snippet = this.generateSnippet(chunk.content ?? '', query);
 
         return {
           summary,
@@ -1633,7 +1637,7 @@ export class CodebaseSearcher {
       if (bestTestChunk) {
         const { trend, warning } = this.detectChunkTrend(bestTestChunk.chunk);
         const summary = this.generateSummary(bestTestChunk.chunk);
-        const snippet = this.generateSnippet(bestTestChunk.chunk.content ?? '');
+        const snippet = this.generateSnippet(bestTestChunk.chunk.content ?? '', query);
 
         finalResults.push({
           summary,
@@ -2041,15 +2045,18 @@ export class CodebaseSearcher {
     return `${langMap[ext] || ext.toUpperCase()} in ${fileName}.`;
   }
 
-  private generateSnippet(content: string, maxLines: number = 20): string {
+  private generateSnippet(content: string, query: string, maxLines = 20): string {
     const lines = content.split('\n');
     if (lines.length <= maxLines) {
       return content;
     }
 
-    const snippet = lines.slice(0, maxLines).join('\n');
-    const remaining = lines.length - maxLines;
-    return `${snippet}\n\n... [${remaining} more lines]`;
+    const start = queryWindowStart(lines, query, maxLines);
+    const snippet = lines.slice(start, start + maxLines).join('\n');
+    const remaining = lines.length - start - maxLines;
+    const prefix = start ? `... [${start} earlier lines]\n` : '';
+    const suffix = remaining ? `\n\n... [${remaining} more lines]` : '';
+    return prefix + snippet + suffix;
   }
 
   private async semanticSearch(

@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
+import { CODEBASE_CONTEXT_DIRNAME } from '../constants/codebase-context.js';
 import type { ChunkMetadata } from '../types/index.js';
 
 /** Retain the requested spelling until path identity has been checked. */
@@ -15,19 +17,42 @@ export function queryPathTokens(query: string): string[] {
   return [...tokens];
 }
 
-/** Exact project paths outrank basenames. Folded and partial matches are discovery hints only. */
-export function pathMatchStrength(file: string, tokens: string[], rootPath?: string): number {
+/** Probe an existing entry inside the project, even when the root is a mount point. */
+export function projectIgnoresCase(rootPath: string): boolean {
+  const options = { bigint: true, throwIfNoEntry: false } as const;
+  try {
+    const alternate = fs.lstatSync(
+      path.join(rootPath, CODEBASE_CONTEXT_DIRNAME.toUpperCase()),
+      options
+    );
+    if (!alternate) return false;
+    // Two distinct entries (or a symlink to the index) do not imply case folding.
+    const index = fs.lstatSync(path.join(rootPath, CODEBASE_CONTEXT_DIRNAME), options);
+    return index?.dev === alternate.dev && index.ino === alternate.ino;
+  } catch {
+    // Preserve distinct paths if the filesystem cannot establish identity.
+    return false;
+  }
+}
+
+/** Exact project paths outrank basenames. Partial matches are discovery hints only. */
+export function pathMatchStrength(
+  file: string,
+  tokens: string[],
+  rootPath?: string,
+  ignoreCase = process.platform === 'win32'
+): number {
   if (!tokens.length) return 0;
   const relative = rootPath && path.isAbsolute(file) ? path.relative(rootPath, file) : file;
   const normalized = relative.replace(/\\/g, '/');
   const folded = normalized.toLowerCase();
-  const key = process.platform === 'win32' ? folded : normalized;
+  const key = ignoreCase ? folded : normalized;
   const base = path.posix.basename(key);
   const stem = base.replace(/\.[^.]+$/, '');
   let strength = 0;
   for (const token of tokens) {
     const lower = token.toLowerCase();
-    const requested = process.platform === 'win32' ? lower : token;
+    const requested = ignoreCase ? lower : token;
     if (key === requested && key.includes('/')) return 3;
     if (base === requested || (!requested.includes('.') && stem === requested)) {
       strength = 2;

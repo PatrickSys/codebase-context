@@ -24,6 +24,7 @@ import { isTestingRelatedQuery } from '../preflight/query-scope.js';
 import {
   matchesQualifiedSymbol,
   pathMatchStrength,
+  projectIgnoresCase,
   queryPathTokens,
   queryWindowStart
 } from './search-query.js';
@@ -213,6 +214,7 @@ const KEYWORD_FUSE_OPTIONS: IFuseOptions<CodeChunk> = {
 
 export class CodebaseSearcher {
   private rootPath: string;
+  private ignorePathCase = false;
   private storagePath: string;
 
   private indexMeta: IndexMeta | null = null;
@@ -311,6 +313,7 @@ export class CodebaseSearcher {
       // Fail closed on version mismatch/corruption before serving any results.
       this.indexMeta = await readIndexMeta(this.rootPath);
       await validateIndexArtifacts(this.rootPath, this.indexMeta);
+      this.ignorePathCase = projectIgnoresCase(this.rootPath);
       this.storagePath = await resolveIndexArtifact(
         this.rootPath,
         VECTOR_DB_DIRNAME,
@@ -831,7 +834,11 @@ export class CodebaseSearcher {
 
   private indexedFileKey(file: string): string {
     const absolute = path.resolve(this.rootPath, file).replace(/\\/g, '/');
-    return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+    return this.ignorePathCase ? absolute.toLowerCase() : absolute;
+  }
+
+  private pathStrength(file: string, tokens: string[]): number {
+    return pathMatchStrength(file, tokens, this.rootPath, this.ignorePathCase);
   }
 
   /**
@@ -1375,8 +1382,8 @@ export class CodebaseSearcher {
     tokens: string[]
   ): number {
     if (!tokens.length) return 0;
-    const left = pathMatchStrength(a.filePath, tokens, this.rootPath);
-    const right = pathMatchStrength(b.filePath, tokens, this.rootPath);
+    const left = this.pathStrength(a.filePath, tokens);
+    const right = this.pathStrength(b.filePath, tokens);
     if (left !== right && (left >= 2 || right >= 2)) return right - left;
     return (
       Number(matchesQualifiedSymbol(b.metadata, tokens)) -
@@ -2201,7 +2208,7 @@ export class CodebaseSearcher {
           score = Math.min(1.0, score + 0.1);
         }
 
-        const pathStrength = pathMatchStrength(chunk.relativePath, pathTokens);
+        const pathStrength = this.pathStrength(chunk.relativePath, pathTokens);
         if (pathStrength > 0) score = Math.min(1.0, score + (pathStrength >= 2 ? 0.45 : 0.25));
 
         return {
@@ -2259,7 +2266,7 @@ export class CodebaseSearcher {
       // match has zero Fuse distance even when the body contains only the leaf.
       if (matchesQualifiedSymbol(item.metadata, tokens)) {
         matches.push({ item, refIndex, score: 0 });
-      } else if (pathMatchStrength(item.relativePath, tokens) > 0) {
+      } else if (this.pathStrength(item.relativePath, tokens) > 0) {
         matches.push({ item, refIndex, score: 1 });
       }
     });

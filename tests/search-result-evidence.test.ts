@@ -1,7 +1,7 @@
-import { promises as fs } from 'node:fs';
+import nodeFs, { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
 import { analyzerRegistry } from '../src/core/analyzer-registry.js';
 import { CodebaseIndexer } from '../src/core/indexer.js';
@@ -17,8 +17,21 @@ beforeEach(async () => {
   await fs.mkdir(path.join(rootPath, 'src'));
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   await fs.rm(rootPath, { recursive: true, force: true });
 });
+
+// On sensitive volumes emulate only the alternate spelling of the index directory.
+function useCaseInsensitiveVolume() {
+  const indexDir = makePaths(rootPath).baseDir;
+  const alternate = path.join(rootPath, path.basename(indexDir).toUpperCase());
+  if (nodeFs.existsSync(alternate)) return;
+  const lstat = nodeFs.lstatSync;
+  vi.spyOn(nodeFs, 'lstatSync').mockImplementation((...args) => {
+    if (args[0] === alternate) args[0] = indexDir;
+    return lstat(...args);
+  });
+}
 
 async function index(files: Record<string, string>) {
   for (const [file, text] of Object.entries(files)) {
@@ -27,9 +40,9 @@ async function index(files: Record<string, string>) {
   await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
 }
 
-async function search(query: string, mode = 'full'): Promise<SearchResponse> {
+async function search(query: string, mode = 'full', limit = 5): Promise<SearchResponse> {
   const response = await handle(
-    { query, limit: 5, mode, includeSnippets: true },
+    { query, limit, mode, includeSnippets: true },
     { rootPath, paths: makePaths(rootPath), indexState: { status: 'ready' }, performIndexing() {} }
   );
   const payload: SearchResponse = JSON.parse(response.content?.[0]?.text ?? '{}');
@@ -38,6 +51,23 @@ async function search(query: string, mode = 'full'): Promise<SearchResponse> {
 }
 
 const lower = 'export function parsePacket(value: string) { return value.toLowerCase(); }';
+
+const reader = 'export function readPacket() { return 1; }';
+const parser = 'export function parsePacket() { return 2; }';
+
+it('ranks the project path above a nested declaration for either spelling on an insensitive volume', async () => {
+  await fs.mkdir(path.join(rootPath, 'nested', 'src'), { recursive: true });
+  await fs.writeFile(path.join(rootPath, 'nested', 'src', 'parsePacket.ts'), parser);
+  await index({ 'parsePacket.ts': reader });
+  useCaseInsensitiveVolume();
+
+  const exact = await search('src/parsePacket.ts', 'full', 1);
+  expect(exact.results).toHaveLength(1);
+  expect(exact.results[0].snippet).toContain(reader);
+  const variant = await search('src/ParsePacket.ts', 'full', 1);
+  expect(variant.results.map((hit) => hit.file)).toEqual(exact.results.map((hit) => hit.file));
+  expect(variant.results[0].snippet).toContain(reader);
+});
 
 it('keeps case-distinct definitions and leads with the requested path', async (ctx) => {
   await fs.writeFile(path.join(rootPath, 'src', 'packet.ts'), lower);

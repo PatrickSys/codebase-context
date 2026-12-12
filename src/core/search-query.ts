@@ -35,7 +35,7 @@ export function projectIgnoresCase(rootPath: string): boolean {
   }
 }
 
-/** Exact project paths outrank basenames. Partial matches are discovery hints only. */
+/** Exact project paths outrank whole-segment suffixes and basenames. */
 export function pathMatchStrength(
   file: string,
   tokens: string[],
@@ -54,7 +54,11 @@ export function pathMatchStrength(
     const lower = token.toLowerCase();
     const requested = ignoreCase ? lower : token;
     if (key === requested && key.includes('/')) return 3;
-    if (base === requested || (!requested.includes('.') && stem === requested)) {
+    if (
+      base === requested ||
+      key.endsWith(`/${requested}`) ||
+      (!requested.includes('.') && stem === requested)
+    ) {
       strength = 2;
     } else if (
       folded.includes(lower) ||

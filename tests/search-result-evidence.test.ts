@@ -70,6 +70,24 @@ it('ranks the project path above a nested declaration for either spelling on an 
   expect(variant.results[0].snippet).toContain(reader);
 });
 
+it('matches a path suffix only at a directory boundary before applying the limit', async () => {
+  await fs.mkdir(path.join(rootPath, 'src', 'api'));
+  await fs.mkdir(path.join(rootPath, 'src', 'notapi'));
+  await index({ 'api/parsePacket.ts': reader, 'notapi/parsePacket.ts': parser });
+
+  const suffix = await search('api/parsePacket.ts', 'full', 1);
+  expect(suffix.results).toHaveLength(1);
+  expect(suffix.results[0].file).toMatch(/[/\\]src[/\\]api[/\\]parsePacket\.ts:1-1$/);
+  expect(suffix.results[0].snippet).toContain(reader);
+  expect(suffix.searchQuality.status).toBe('ok');
+  expect((await search('api\\parsePacket.ts', 'full', 1)).results[0].file).toBe(
+    suffix.results[0].file
+  );
+  expect((await search('pi/parsePacket.ts', 'full', 1)).searchQuality.status).toBe(
+    'low_confidence'
+  );
+});
+
 it('keeps case-distinct definitions and leads with the requested path', async (ctx) => {
   await fs.writeFile(path.join(rootPath, 'src', 'packet.ts'), lower);
   if (await fs.stat(path.join(rootPath, 'src', 'Packet.ts')).catch(() => null)) {

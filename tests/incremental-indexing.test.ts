@@ -25,6 +25,14 @@ describe('Incremental Indexing', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
+  const searchableFiles = async () => {
+    const indexPath = await resolveIndexArtifact(tempDir, KEYWORD_INDEX_FILENAME);
+    const { chunks } = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
+      chunks: { relativePath: string }[];
+    };
+    return chunks.map((chunk) => chunk.relativePath);
+  };
+
   it('should create manifest file after full index', async () => {
     await fs.writeFile(path.join(tempDir, 'index.ts'), 'export const x = 1;');
 
@@ -78,13 +86,6 @@ describe('Incremental Indexing', () => {
         config: { skipEmbedding: true, parsing: { maxChunks: 1 }, include },
         incrementalOnly
       });
-    const searchableFiles = async () => {
-      const indexPath = await resolveIndexArtifact(tempDir, KEYWORD_INDEX_FILENAME);
-      const { chunks } = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
-        chunks: { relativePath: string }[];
-      };
-      return chunks.map((chunk) => chunk.relativePath);
-    };
 
     const before = await indexer(['first.ts', 'second.ts'], false).index();
     expect(await searchableFiles()).toEqual(['first.ts']);
@@ -94,16 +95,15 @@ describe('Incremental Indexing', () => {
   });
 
   it.each([
-    { setting: 'maxChunks', before: { maxChunks: 1 }, after: { maxChunks: 2 }, searchable: 1 },
-    {
-      setting: 'maxFileSize',
-      before: { maxFileSize: 64 },
-      after: { maxFileSize: 128 },
-      searchable: 2
-    }
+    { setting: 'maxChunks', before: { maxChunks: 1 }, after: { maxChunks: 2 } },
+    { setting: 'maxFileSize', before: { maxFileSize: 64 }, after: { maxFileSize: 128 } }
   ])('rebuilds the two-file CLI index when parsing.$setting changes', async (fixture) => {
-    await fs.writeFile(path.join(tempDir, 'first.ts'), 'export const uniqueApples = 1;');
-    await fs.writeFile(path.join(tempDir, 'second.ts'), 'export const uniqueCherries = 2;');
+    const first = 'export const uniqueApples = 1;'.padEnd(63);
+    const second = 'export const uniqueCherries = 2;'.padEnd(65);
+    expect(Buffer.byteLength(first)).toBe(63);
+    expect(Buffer.byteLength(second)).toBe(65);
+    await fs.writeFile(path.join(tempDir, 'first.ts'), first);
+    await fs.writeFile(path.join(tempDir, 'second.ts'), second);
     const configDir = path.join(tempDir, '.profile');
     const configPath = path.join(configDir, 'config.json');
     await fs.mkdir(configDir);
@@ -117,17 +117,15 @@ describe('Incremental Indexing', () => {
       await configure(fixture.before);
       await handleCliCommand(['reindex', '--json']);
       const before = await readIndexMeta(tempDir);
-      const chunks = async () => {
-        const indexPath = await resolveIndexArtifact(tempDir, KEYWORD_INDEX_FILENAME);
-        return (JSON.parse(await fs.readFile(indexPath, 'utf8')) as { chunks: unknown[] }).chunks;
-      };
-      expect(await chunks()).toHaveLength(fixture.searchable);
+      const initialFiles = await searchableFiles();
+      expect(initialFiles).toHaveLength(1);
+      if (fixture.setting === 'maxFileSize') expect(initialFiles).toEqual(['first.ts']);
 
       await configure(fixture.after);
       await handleCliCommand(['reindex', '--incremental', '--json']);
       expect(JSON.parse(stdout.mock.lastCall?.[0])).toMatchObject({ status: 'ready' });
       expect((await readIndexMeta(tempDir)).buildId).not.toBe(before.buildId);
-      expect(await chunks()).toHaveLength(2);
+      expect((await searchableFiles()).sort()).toEqual(['first.ts', 'second.ts']);
       for (const [query, file] of [
         ['uniqueApples', 'first.ts'],
         ['uniqueCherries', 'second.ts']

@@ -474,7 +474,8 @@ async function handlePinned(
   function getMemoryScopeBoost(memory: MemoryWithConfidence): number {
     if (!memory.scope || memory.scope.kind === 'global') return 0;
 
-    const normalizedFile = normalizeGraphPath(memory.scope.file);
+    // Stored memory paths can retain redundant prefixes to preserve their legacy identity.
+    const normalizedFile = normalizeGraphPath(memory.scope.file).replace(/^(?:\.\/)+/, '');
     if (memory.scope.kind === 'file') {
       return resultPathSet.has(normalizedFile) ? 3 : 0;
     }

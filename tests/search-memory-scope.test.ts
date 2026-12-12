@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
+import { handle as remember } from '../src/tools/remember.js';
 import { handle } from '../src/tools/search-codebase.js';
 import type { ToolContext } from '../src/tools/types.js';
 
@@ -92,6 +93,45 @@ describe('search_codebase memory relevance at the tool seam', () => {
 
   afterEach(async () => {
     await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it('matches a file memory saved with repeated relative path prefixes', async () => {
+    await fs.unlink(ctx.paths.memory);
+    const saved = await remember(
+      {
+        type: 'decision',
+        category: 'tooling',
+        memory: 'Run lint before local commits',
+        reason: 'Avoid drift',
+        scope: { kind: 'file', file: './././src/a.ts' }
+      },
+      ctx
+    );
+    expect(JSON.parse(saved.content?.[0]?.text ?? '{}')).toMatchObject({
+      status: 'success',
+      memory: { id: '1994649209a2', scope: { kind: 'file', file: '././src/a.ts' } }
+    });
+    searchMocks.search.mockResolvedValueOnce([
+      {
+        summary: 'WidgetFactory',
+        snippet: 'export class WidgetFactory {}',
+        filePath: 'src/a.ts',
+        startLine: 1,
+        endLine: 1,
+        score: 0.92,
+        language: 'ts',
+        metadata: { symbolName: 'WidgetFactory', symbolKind: 'class' },
+        relevanceReason: 'Matches WidgetFactory'
+      }
+    ]);
+
+    const response = await handle({ query: 'WidgetFactory', mode: 'full' }, ctx);
+    const payload = JSON.parse(response.content?.[0]?.text ?? '{}') as {
+      relatedMemories?: string[];
+    };
+    expect(payload.relatedMemories).toEqual([
+      expect.stringContaining('Run lint before local commits [././src/a.ts]')
+    ]);
   });
 
   it('excludes path-only auth memories while retaining a relevant cross-file decision', async () => {

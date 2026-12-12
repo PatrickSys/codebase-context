@@ -292,6 +292,47 @@ it('resolves aliased Angular input and injection calls without counting shadowed
   expect(result.components[0].metadata.inputs).toEqual(['value']);
 });
 
+it.each([
+  [
+    'a const alias in a field initializer',
+    "import { Injectable, Injector, inject as angularInject } from '@angular/core'; const inject = angularInject; @Injectable() export class Jobs { injector = inject(Injector); }",
+    true
+  ],
+  [
+    'a chain of local and namespace aliases',
+    "import * as ng from '@angular/core'; const core = ng; function run() { const get = core.inject; const inject = get; return inject(ng.Injector); }",
+    true
+  ],
+  [
+    'an alias shadowed at the call site',
+    "import { inject as angularInject } from '@angular/core'; const inject = angularInject; export class Jobs { run(inject: () => void) { inject(); } }",
+    false
+  ],
+  [
+    'an import shadowed at the alias initializer',
+    "import { inject as angularInject } from '@angular/core'; function run(angularInject: () => void) { const inject = angularInject; inject(); }",
+    false
+  ],
+  [
+    'a mutable alias',
+    "import { inject as angularInject } from '@angular/core'; let inject = angularInject; inject = callback; inject();",
+    false
+  ],
+  [
+    'a cyclic alias',
+    "import { Injectable } from '@angular/core'; const inject = get; const get = inject; @Injectable() export class Jobs { injector = inject(Injector); }",
+    false
+  ]
+])('checks Angular injection through %s', async (_label, source, usesInject) => {
+  const result = await new AngularAnalyzer().analyze('src/jobs.service.ts', source);
+  expect.soft(result.metadata.usesInject).toBe(usesInject);
+  const patterns = expect(result.metadata.detectedPatterns);
+  (usesInject ? patterns : patterns.not).toContainEqual({
+    category: 'dependencyInjection',
+    name: 'inject() function'
+  });
+});
+
 it('reads the bound factory and explicit flag through TypeScript assertions', async () => {
   const result = await new AngularAnalyzer().analyze(
     'src/card.component.ts',

@@ -8,7 +8,7 @@ import { resolveIndexArtifact, withAvailableIndexSnapshot } from '../../core/ind
 import { promises as fs } from 'fs';
 import path from 'path';
 import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
-import { createVisibilityCheck, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
+import { createLexicalScope, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
 import { createCoreImportResolver, importedName } from './core-imports.js';
 import {
   FrameworkAnalyzer,
@@ -55,7 +55,7 @@ function requireImport(statement: TSESTree.Statement) {
   ) {
     return {
       source: node.moduleReference.expression.value,
-      local: node.id.name,
+      local: node.id,
       typeOnly: node.importKind === 'type'
     };
   }
@@ -72,8 +72,8 @@ function getClassDeclaration(statement: TSESTree.Statement): TSESTree.ClassDecla
   return declaration?.type === 'ClassDeclaration' ? declaration : undefined;
 }
 
-function collectCoreBindings(program: TSESTree.Program, filePath: string): Map<string, string> {
-  const bindings = new Map<string, string>();
+function collectCoreBindings(program: TSESTree.Program, filePath: string) {
+  const bindings = new Map<TSESTree.Identifier, string>();
   const resolveImport = createCoreImportResolver(filePath, program);
   // Only imports create local names, including when their values are re-exported elsewhere.
   for (const node of program.body) {
@@ -85,7 +85,7 @@ function collectCoreBindings(program: TSESTree.Program, filePath: string): Map<s
     for (const specifier of node.specifiers) {
       if (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type') continue;
       const name = resolveImport(node.source.value, importedName(specifier));
-      if (name) bindings.set(specifier.local.name, name);
+      if (name) bindings.set(specifier.local, name);
     }
   }
   return bindings;
@@ -100,28 +100,41 @@ function memberName(node: TSESTree.MemberExpression): string | undefined {
 
 function createCoreResolver(
   program: TSESTree.Program,
-  bindings: ReadonlyMap<string, string>
+  bindings: ReadonlyMap<TSESTree.Identifier, string>
 ): CoreName {
   if (!bindings.size) return () => undefined;
-  const visible = createVisibilityCheck(program, 'module');
+  const scope = createLexicalScope(program);
+
+  function resolveValue(
+    expression: TSESTree.Node,
+    aliases?: Set<TSESTree.Identifier>
+  ): string | undefined {
+    const node = unwrapExpression(expression);
+    if (node.type === 'MemberExpression') {
+      return resolveValue(node.object, aliases) === '*' ? memberName(node) : undefined;
+    }
+    if (node.type !== 'Identifier') return undefined;
+    const binding = scope.resolve(node, node.name);
+    if (!binding) return undefined;
+    const imported = bindings.get(binding);
+    if (imported) return imported;
+
+    const initializer = scope.constInitializer(binding);
+    if (!initializer || aliases?.has(binding)) return undefined;
+    aliases ??= new Set();
+    aliases.add(binding);
+    // Resolve the initializer where it was declared, with its own lexical bindings.
+    return resolveValue(initializer, aliases);
+  }
+
   return (callee) => {
     const expression = unwrapExpression(callee);
     const required =
       expression.type === 'MemberExpression' && memberName(expression) === 'required';
-    const node = required ? unwrapExpression(expression.object) : expression;
-    const root = node.type === 'MemberExpression' ? unwrapExpression(node.object) : node;
-    if (root.type !== 'Identifier') return undefined;
-    const imported = bindings.get(root.name);
-    if (!imported || !visible(root, root.name)) return undefined;
-
-    let name = imported;
-    if (node.type === 'MemberExpression') {
-      if (imported !== '*') return undefined;
-      name = memberName(node) ?? '';
-    }
-    if (required && !['input', 'model', 'viewChild', 'contentChild'].includes(name))
-      return undefined;
-    return name;
+    const name = resolveValue(required ? expression.object : expression);
+    return required && !['input', 'model', 'viewChild', 'contentChild'].includes(name ?? '')
+      ? undefined
+      : name;
   };
 }
 

@@ -343,7 +343,11 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       return;
     }
 
-    const result = await removeMemory(memoryPath, id);
+    const result = await removeMemory(memoryPath, id, { strict: true }).catch((error: unknown) =>
+      exitWithUsageError(
+        `Error removing memory: ${error instanceof Error ? error.message : String(error)}`
+      )
+    );
     if (result.status === 'not_found') {
       if (useJson) {
         console.log(JSON.stringify({ status: 'not_found', id }, null, 2));

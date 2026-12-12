@@ -607,6 +607,28 @@ describe('CLI', () => {
     }
   });
 
+  it('memory remove --json distinguishes a damaged store from a missing id', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-memory-remove-'));
+    const file = path.join(root, '.codebase-context', 'memory.json');
+    process.env.CODEBASE_ROOT = root;
+    try {
+      const args = ['remove', 'abc', '--json'];
+      await expect(handleMemoryCli(args)).rejects.toThrow(/process\.exit:1/);
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({ status: 'not_found', id: 'abc' });
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, '[{"id":');
+      logSpy.mockClear();
+      await expect(handleMemoryCli(args)).rejects.toThrow(/process\.exit:1/);
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/invalid JSON/i)
+      });
+      expect(await fs.readFile(file, 'utf8')).toBe('[{"id":');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('memory remove never takes its id from an option value', async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-memory-remove-'));
     const originalEnvRoot = process.env.CODEBASE_ROOT;

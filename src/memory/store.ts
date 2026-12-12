@@ -173,10 +173,11 @@ export async function appendMemoryFile(
 
 export async function removeMemory(
   memoryPath: string,
-  id: string
+  id: string,
+  options?: { strict: boolean }
 ): Promise<{ status: 'removed' | 'not_found' }> {
   return mutateMemoryFile(memoryPath, async () => {
-    const existing = await readMemoriesFile(memoryPath);
+    const existing = await readMemoriesFile(memoryPath, options);
     const index = existing.findIndex((m) => m.id === id);
     if (index === -1) return { status: 'not_found' };
     existing.splice(index, 1);

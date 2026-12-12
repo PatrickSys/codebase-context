@@ -46,6 +46,10 @@ const unavailable: IndexBlock = {
   message: 'Project watcher unavailable. Check directory access and retry the request.'
 };
 
+function indexingError(state: IndexState): IndexBlock {
+  return { status: 'error', message: state.error ?? 'Index recovery failed.' };
+}
+
 export type IndexRequest = 'read' | 'status' | 'watcher';
 type Repair = 'damage' | 'mode' | 'inputs' | 'reader';
 
@@ -53,6 +57,7 @@ type Repair = 'damage' | 'mode' | 'inputs' | 'reader';
 export class IndexFreshness {
   private proof?: { buildId: string; watcher: IndexWatcher; revision: number };
   private attempt?: { buildId?: string; revision: number; cause: Repair };
+  private failedManualRefresh?: { previousBuildId: string | undefined };
   private check?: Promise<IndexBlock | undefined>;
 
   invalidate(): void {
@@ -67,6 +72,7 @@ export class IndexFreshness {
     buildId?: string
   ): void {
     this.invalidate();
+    delete this.failedManualRefresh;
     // A handshake build or a build that outlived its watcher still needs comparison.
     if (!watcher || project.stopWatcher !== watcher || !buildId) return;
     this.proof = { buildId, watcher, revision };
@@ -80,6 +86,10 @@ export class IndexFreshness {
       buildId: currentIndexSnapshot(project.rootPath)?.meta.buildId,
       revision: project.autoRefresh.changeRevision
     };
+  }
+
+  recordManualFailure(previousBuildId: string | undefined): void {
+    this.failedManualRefresh = { previousBuildId };
   }
 
   /** Keep a debounce that expires inside a comparison or writer alive. */
@@ -100,23 +110,33 @@ export class IndexFreshness {
     request: IndexRequest
   ): Promise<T> {
     if (!watcher || project.stopWatcher !== watcher) {
-      if (!project.stopWatcher && project.indexState.status !== 'indexing') {
-        project.indexState.status = 'error';
-        project.indexState.error = unavailable.message;
-      }
-      return operation(unavailable);
+      return operation(this.watcherUnavailable(project, request));
     }
     let entered = false;
     try {
       return await withAvailableIndexSnapshot(project.rootPath, async () => {
         entered = true;
         const decision = await this.classify(project, watcher, verification, request);
-        return operation(project.stopWatcher === watcher ? decision : unavailable);
+        return operation(
+          project.stopWatcher === watcher ? decision : this.watcherUnavailable(project, request)
+        );
       });
     } catch (error) {
       if (entered || !(error instanceof IndexCorruptedError)) throw error;
       return operation(this.repair(project, verification, 'damage', error.message));
     }
+  }
+
+  private watcherUnavailable(project: ProjectIndex, request: IndexRequest): IndexBlock {
+    const state = project.indexState;
+    if (state.status === 'error' && this.failedManualRefresh) {
+      return request === 'status' ? indexingError(state) : unavailable;
+    }
+    if (!project.stopWatcher && state.status !== 'indexing') {
+      state.status = 'error';
+      state.error = unavailable.message;
+    }
+    return unavailable;
   }
 
   private sameAttempt(project: ProjectIndex, cause: Repair): boolean {
@@ -157,6 +177,12 @@ export class IndexFreshness {
   ): Promise<IndexDecision> {
     const { rootPath, indexState: state, autoRefresh } = project;
     const pin = currentIndexSnapshot(rootPath);
+    const failedManualRefresh = this.failedManualRefresh;
+    const manualFailedOnPin =
+      state.status === 'error' &&
+      failedManualRefresh !== undefined &&
+      failedManualRefresh.previousBuildId === pin?.meta.buildId;
+    if (request === 'status' && manualFailedOnPin) return indexingError(state);
     if (!pin)
       return this.repair(project, verification, 'damage', 'Index metadata missing or unreadable.');
     const { meta } = pin;
@@ -196,16 +222,10 @@ export class IndexFreshness {
       this.proof?.watcher === watcher &&
       this.proof.buildId === meta.buildId &&
       this.proof.revision === autoRefresh.changeRevision;
-    // Polling a failed manual write or late reader repair must preserve
-    // that error. A replacement, edit or new watcher changes the evidence.
-    if (
-      request === 'status' &&
-      state.status === 'error' &&
-      (proven || this.sameAttempt(project, 'reader'))
-    ) {
-      return { status: 'error', message: state.error ?? 'Index recovery failed.' };
+    if (request === 'status' && state.status === 'error' && this.sameAttempt(project, 'reader')) {
+      return indexingError(state);
     }
-    if (!proven || state.status === 'error') {
+    if (!proven || (state.status === 'error' && !manualFailedOnPin)) {
       if (state.status === 'indexing' && this.attempt)
         return this.attempt.cause === 'inputs' ? checkingIndex : buildingIndex;
       this.check = this.compare(project, watcher, meta, verification, request);
@@ -278,6 +298,10 @@ export class IndexFreshness {
       // The pinned build is still current. Leave the running refresh in charge of its status.
       if (state.status === 'indexing') return;
       delete this.attempt;
+      // Serving an unchanged publication leaves the requested write's result intact.
+      if (state.status === 'error' && this.failedManualRefresh?.previousBuildId === meta.buildId)
+        return;
+      delete this.failedManualRefresh;
       if (state.stats?.buildId !== meta.buildId || state.status === 'error') {
         delete state.indexer;
         delete state.stats;

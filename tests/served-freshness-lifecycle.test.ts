@@ -998,6 +998,46 @@ describe('publication lifecycle', { timeout: 60000 }, () => {
     );
   });
 
+  it.each(['first call', 'warm project with a pattern read'])(
+    'reports a failed manual refresh on a %s until recovery',
+    async (scenario) => {
+      const original = await publish();
+      const s = await open();
+      const warm = scenario !== 'first call';
+      if (warm) await s.ready();
+      const writers = path.join(dir, '.writers');
+      await fs.rmdir(writers);
+      await fs.writeFile(writers, 'blocked');
+
+      expect(await s.tool('refresh_index', { skipEmbedding: true })).toMatchObject({
+        status: 'started',
+        mode: 'full'
+      });
+      await s.wait('Indexing failed:');
+      if (warm) expect(await s.patterns()).toMatchObject({ status: 'success', index: served });
+      const failure = {
+        status: 'error',
+        error: expect.stringContaining('.writers'),
+        project: { indexStatus: 'error' }
+      };
+      expect(await s.status()).toMatchObject(failure);
+      expect((await readIndexMeta(root)).buildId).toBe(original.buildId);
+      await fs.unlink(writers);
+      expect(await s.status()).toMatchObject(failure);
+
+      if (warm) await publish();
+      else {
+        expect(await s.tool('refresh_index', { skipEmbedding: true })).toMatchObject({
+          status: 'started'
+        });
+        await s.wait('Complete:');
+      }
+      await s.ready();
+      expect(await s.status()).not.toHaveProperty('error');
+      expect((await readIndexMeta(root)).buildId).not.toBe(original.buildId);
+    }
+  );
+
   it.each(['keyword', 'semantic'])(
     'honors manual full refresh during %s debounce',
     async (mode) => {

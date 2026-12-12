@@ -3,6 +3,7 @@ import path from 'node:path';
 import { EXCLUDED_GLOB_PATTERNS } from '../constants/codebase-context.js';
 import type { IndexDecision, IndexRequest } from '../core/index-freshness.js';
 import { resolveIndexArtifact } from '../core/index-generation.js';
+import { readIndexMeta } from '../core/index-meta.js';
 import {
   CodebaseIndexer,
   formatIndexingCompleteLine,
@@ -164,7 +165,12 @@ export function createProjectIndexing(bootstrapSkipEmbedding?: boolean) {
     const mode = incrementalOnly ? 'incremental' : 'full';
     console.error(`Indexing (${mode}): ${project.rootPath}`);
 
+    let previousBuildId: string | undefined;
     try {
+      if (watchForManualRefresh) {
+        const previous = await readIndexMeta(project.rootPath).catch(() => undefined);
+        previousBuildId = previous?.buildId;
+      }
       // The manual request owns the writer slot while the watcher starts.
       const watcher = watchForManualRefresh
         ? await watchForManualRefresh()
@@ -204,6 +210,7 @@ export function createProjectIndexing(bootstrapSkipEmbedding?: boolean) {
       project.indexFreshness.recordBuild(project, watcher, revision, stats.buildId);
       project.indexState.status = 'ready';
     } catch (error) {
+      if (watchForManualRefresh) project.indexFreshness.recordManualFailure(previousBuildId);
       project.indexState.status = 'error';
       project.indexState.error = error instanceof Error ? error.message : String(error);
       console.error('Indexing failed:', project.indexState.error);

@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inspectIndexDiskState } from '../src/core/index-generation.js';
 import { appendMemoryFile } from '../src/memory/store.js';
+import { withMemoryWriteLock } from '../src/memory/write-lock.js';
 import { makePaths } from '../src/project-state.js';
 import { handle as getMemory } from '../src/tools/get-memory.js';
 import { handle as remember } from '../src/tools/remember.js';
@@ -220,6 +221,61 @@ it('retries sharing errors when releasing the memory lock', async () => {
     expect(unlink).toHaveBeenCalledTimes(4);
     expect(warn).not.toHaveBeenCalled();
     await expect(readFile(`${memoryPath}.lock`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
+it('keeps reaping after five sharing errors while acquisition time remains', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const { stdout } = await exec(process.execPath, ['-p', 'process.pid']);
+    const lockPath = `${memoryPath}.lock`;
+    await writeFile(lockPath, JSON.stringify({ pid: Number(stdout), id: randomUUID() }));
+    const unlink = vi.spyOn(fs, 'unlink');
+    for (let i = 0; i < 5; i++) unlink.mockRejectedValueOnce(sharingError('EPERM'));
+
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+      status: 'added'
+    });
+    expect(unlink).toHaveBeenNthCalledWith(6, lockPath);
+    expect(await readdir(`${memoryPath}.locks`)).toEqual([]);
+  });
+});
+
+it.each([
+  ['abandoned lock', 'EPERM'],
+  ['reap lock', 'EACCES'],
+  ['late acquisition', 'EBUSY']
+])('reports busy when unlinking the %s keeps failing with %s', async (scenario, code) => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const lockPath = `${memoryPath}.lock`;
+    const id = randomUUID();
+    const blocked =
+      scenario === 'reap lock' ? path.join(`${memoryPath}.locks`, `${id}.reap`) : lockPath;
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+    if (scenario === 'late acquisition') {
+      const link = fs.link;
+      vi.spyOn(fs, 'link').mockImplementationOnce(async (from, to) => {
+        await link(from, to);
+        clock.mockReturnValue(5_001);
+      });
+    } else {
+      const { stdout } = await exec(process.execPath, ['-p', 'process.pid']);
+      await writeFile(lockPath, JSON.stringify({ pid: Number(stdout), id }));
+    }
+
+    const unlink = fs.unlink;
+    let attempts = 0;
+    vi.spyOn(fs, 'unlink').mockImplementation(async (target) => {
+      if (target !== blocked) return unlink(target);
+      if (++attempts === 5) clock.mockReturnValue(5_001);
+      throw sharingError(code);
+    });
+    const save = vi.fn(async () => {});
+
+    await expect(withMemoryWriteLock(memoryPath, save)).rejects.toThrow(
+      'Memory store is busy. Retry the operation.'
+    );
+    expect(attempts).toBeGreaterThan(0);
+    expect(save).not.toHaveBeenCalled();
   });
 });
 

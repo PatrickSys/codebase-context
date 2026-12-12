@@ -6,6 +6,7 @@ import { MEMORY_LOCK_DIR_SUFFIX, MEMORY_LOCK_SUFFIX } from '../constants/codebas
 
 const LOCK_WAIT_MS = 5_000;
 const LOCK_POLL_MS = 25;
+const LOCK_BUSY = 'Memory store is busy. Retry the operation.';
 const OWNER_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 type LockOwner = { pid: number; id: string };
@@ -18,16 +19,21 @@ function isTransientLockError(error: unknown): boolean {
   return isErrno(error, 'EPERM') || isErrno(error, 'EACCES') || isErrno(error, 'EBUSY');
 }
 
-async function unlinkLock(lockPath: string): Promise<void> {
+async function unlinkLock(lockPath: string, deadline?: number): Promise<void> {
   for (let backoff = 10; ; backoff *= 2) {
     try {
       await fs.unlink(lockPath);
       return;
     } catch (error) {
       if (isErrno(error, 'ENOENT')) return;
-      if (!isTransientLockError(error) || backoff > 80) throw error;
+      if (!isTransientLockError(error)) throw error;
+      // Always allow a short release retry, even for a link acquired too late.
+      // Reaping can also use the remaining acquisition budget.
+      if (backoff > 80 && (deadline === undefined || performance.now() >= deadline)) {
+        throw new Error(LOCK_BUSY, { cause: error });
+      }
     }
-    await delay(backoff);
+    await delay(Math.min(backoff, 80));
   }
 }
 
@@ -106,14 +112,14 @@ export async function withMemoryWriteLock<T>(
           try {
             const current = await readLockOwner(target);
             if (current?.id === previous.id) {
-              await unlinkLock(target);
+              await unlinkLock(target, deadline);
               await fs
                 .rm(path.join(lockDir, `${previous.id}.owner`), { force: true })
                 .catch(() => undefined);
             }
             if (current !== null) continue;
           } finally {
-            await unlinkLock(reapLock);
+            await unlinkLock(reapLock, deadline);
           }
         }
         await delay(Math.min(LOCK_POLL_MS, Math.max(0, deadline - performance.now())));
@@ -124,7 +130,7 @@ export async function withMemoryWriteLock<T>(
       await unlinkLock(target);
       break;
     }
-    throw new Error('Memory store is busy. Retry the operation.');
+    throw new Error(LOCK_BUSY);
   }
 
   await fs.mkdir(path.dirname(memoryPath), { recursive: true });

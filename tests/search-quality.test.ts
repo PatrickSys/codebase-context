@@ -44,6 +44,29 @@ describe('assessSearchQuality', () => {
     });
   });
 
+  it('keeps confidence for the full file path through a bracketed directory', () => {
+    const query = 'app/blog/[id]/page.tsx';
+    const root = '/project';
+    expect(
+      assessSearchQuality(query, [makeResult('/project/app/blog/[id]/page.tsx', 0.6)], root)
+    ).toMatchObject({ status: 'ok', confidence: 0.6 });
+    expect(
+      assessSearchQuality(query, [makeResult('/project/app/blog/[slug]/page.tsx', 0.6)], root)
+        .status
+    ).toBe('low_confidence');
+  });
+
+  it('recognizes a bracketed route basename as a requested file', () => {
+    const query = 'pages/blog/[[...slug]].tsx';
+    expect(assessSearchQuality(query, [makeResult(query, 0.6)])).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+    expect(assessSearchQuality(query, [makeResult('pages/blog/page.tsx', 0.6)]).status).toBe(
+      'low_confidence'
+    );
+  });
+
   it('preserves the score of an exact dotted symbol without excusing a wrong file', () => {
     const hit = makeResult('src/sessionStore.js', 0.6);
     hit.startLine = hit.endLine = 2;

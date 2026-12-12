@@ -3,16 +3,18 @@ import path from 'node:path';
 import { CODEBASE_CONTEXT_DIRNAME } from '../constants/codebase-context.js';
 import type { ChunkMetadata } from '../types/index.js';
 
+const bracketedPathSegment = String.raw`(?:\[[\w.-]+\]|\[\[[\w.-]+\]\])`;
+// Capture absolute prefixes and keep bracketed route names within their paths.
+const dottedQueryToken = new RegExp(
+  String.raw`(?:(?<![\w./:-])(?:[a-z]:)?/{1,2}|\b|(?=\[))` +
+    String.raw`(?:[\w.-]+/|${bracketedPathSegment}/)*(?:\w[\w.$-]*|${bracketedPathSegment})\.[a-z_$][\w$]*(?![\w$])`,
+  'gi'
+);
+
 /** Retain the requested spelling until path identity has been checked. */
 export function queryPathTokens(query: string): string[] {
   const tokens = new Set<string>();
-  // Capture an absolute prefix at a token boundary, including drive and UNC paths.
-  // Keep trailing dollar signs in dotted identifiers.
-  for (const match of query
-    .replace(/\\/g, '/')
-    .matchAll(
-      /(?:(?<![\w./:-])(?:[a-z]:)?\/{1,2}|\b)(?:[a-z0-9_.-]+\/)*[a-z0-9_][a-z0-9_.$-]*\.[a-z_$][a-z0-9_$]*(?![\w$])/gi
-    )) {
+  for (const match of query.replace(/\\/g, '/').matchAll(dottedQueryToken)) {
     tokens.add(match[0]);
   }
   for (const match of query.matchAll(/\b([a-z][a-z0-9-]*(?:-[a-z0-9]+){2,})\b/gi)) {

@@ -95,13 +95,27 @@ describe('Incremental Indexing', () => {
   });
 
   it.each([
-    { setting: 'maxChunks', before: { maxChunks: 1 }, after: { maxChunks: 2 } },
-    { setting: 'maxFileSize', before: { maxFileSize: 64 }, after: { maxFileSize: 128 } }
-  ])('rebuilds the two-file CLI index when parsing.$setting changes', async (fixture) => {
-    const first = 'export const uniqueApples = 1;'.padEnd(63);
-    const second = 'export const uniqueCherries = 2;'.padEnd(65);
-    expect(Buffer.byteLength(first)).toBe(63);
-    expect(Buffer.byteLength(second)).toBe(65);
+    { setting: 'maxChunks', before: { maxChunks: 1 }, after: { maxChunks: 2 }, sizes: [63, 65] },
+    {
+      setting: 'maxFileSize',
+      before: { maxFileSize: 64 },
+      after: { maxFileSize: 128 },
+      sizes: [63, 65],
+      initialFiles: ['first.ts']
+    },
+    {
+      setting: 'maxFileSize',
+      before: { maxFileSize: 64 },
+      after: { maxFileSize: 128 },
+      sizes: [30, 32],
+      initialFiles: ['first.ts', 'second.ts']
+    }
+  ])('rebuilds the CLI index when parsing.$setting changes ($sizes bytes)', async (fixture) => {
+    const [firstSize, secondSize] = fixture.sizes;
+    const first = 'export const uniqueApples = 1;'.padEnd(firstSize);
+    const second = 'export const uniqueCherries = 2;'.padEnd(secondSize);
+    expect(Buffer.byteLength(first)).toBe(firstSize);
+    expect(Buffer.byteLength(second)).toBe(secondSize);
     await fs.writeFile(path.join(tempDir, 'first.ts'), first);
     await fs.writeFile(path.join(tempDir, 'second.ts'), second);
     const configDir = path.join(tempDir, '.profile');
@@ -117,14 +131,24 @@ describe('Incremental Indexing', () => {
       await configure(fixture.before);
       await handleCliCommand(['reindex', '--json']);
       const before = await readIndexMeta(tempDir);
+      expect(before.indexingInputs).toMatchObject(fixture.before);
       const initialFiles = await searchableFiles();
-      expect(initialFiles).toHaveLength(1);
-      if (fixture.setting === 'maxFileSize') expect(initialFiles).toEqual(['first.ts']);
+      if (fixture.initialFiles) expect(initialFiles.sort()).toEqual(fixture.initialFiles);
+      else expect(initialFiles).toHaveLength(1);
+
+      // With both files already eligible, only the setting change should force a rebuild.
+      if (fixture.initialFiles?.length === 2) {
+        await handleCliCommand(['reindex', '--incremental', '--json']);
+        expect(JSON.parse(stdout.mock.lastCall?.[0])).toMatchObject({ status: 'ready' });
+        expect((await readIndexMeta(tempDir)).buildId).toBe(before.buildId);
+      }
 
       await configure(fixture.after);
       await handleCliCommand(['reindex', '--incremental', '--json']);
       expect(JSON.parse(stdout.mock.lastCall?.[0])).toMatchObject({ status: 'ready' });
-      expect((await readIndexMeta(tempDir)).buildId).not.toBe(before.buildId);
+      const after = await readIndexMeta(tempDir);
+      expect(after.buildId).not.toBe(before.buildId);
+      expect(after.indexingInputs).toMatchObject(fixture.after);
       expect((await searchableFiles()).sort()).toEqual(['first.ts', 'second.ts']);
       for (const [query, file] of [
         ['uniqueApples', 'first.ts'],

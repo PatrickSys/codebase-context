@@ -7,25 +7,45 @@ import ignore, { type Ignore } from 'ignore';
 const execFileAsync = promisify(execFile);
 const caseSettings = new Map<string, { version: string; value: Promise<boolean> }>();
 
-// Git booleans can be bare keys (true) or explicit empty values (false).
-function localBoolean(contents: string, key: string): boolean | undefined {
+interface LocalSettings {
+  ignoreCase?: boolean;
+  worktreeConfig?: boolean;
+}
+
+function localBoolean(value: string): boolean | undefined {
+  if (/^(?:false|no|off|0)?$/i.test(value)) return false;
+  if (/^(?:true|yes|on|1)$/i.test(value)) return true;
+  return undefined;
+}
+
+async function readLocalConfig(file: string, settings: LocalSettings, depth = 0): Promise<void> {
+  // Match Git's include depth limit, including for circular includes.
+  if (depth > 10) throw new Error('Too many nested Git config includes');
+  const contents = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
   let section = '';
-  let value: string | undefined;
   for (const raw of contents.split(/\r?\n/)) {
-    const line = raw.split(/[;#]/, 1)[0].trim().toLowerCase();
+    const line = raw.trim();
     if (line.startsWith('[')) {
-      section = line.slice(1, -1);
+      section = line.slice(1, line.indexOf(']')).toLowerCase();
       continue;
     }
-    const setting = /^([\w-]+)(?:\s*=\s*(.*))?$/.exec(line);
-    if (setting && `${section}.${setting[1]}` === key) {
-      value = setting[2]?.replace(/^"(.*)"$/, '$1') ?? 'true';
+    const setting = /^([\w-]+)(?:\s*=\s*("[^"]*"|[^;#]*))?\s*(?:[;#].*)?$/.exec(line);
+    if (!setting) continue;
+    const key = setting[1].toLowerCase();
+    // Bare booleans are true. An explicit empty value is false.
+    const value = setting[2]?.trim().replace(/^"(.*)"$/, '$1') ?? 'true';
+    if (section === 'include' && key === 'path') {
+      // Includes take effect at this line, relative to the file containing it.
+      await readLocalConfig(path.resolve(path.dirname(file), value), settings, depth + 1);
+    } else if (section === 'core' && key === 'ignorecase') {
+      settings.ignoreCase = localBoolean(value);
+    } else if (section === 'extensions' && key === 'worktreeconfig') {
+      settings.worktreeConfig = localBoolean(value);
     }
   }
-  if (value === undefined) return undefined;
-  if (/^(?:false|no|off|0)?$/.test(value)) return false;
-  if (/^(?:true|yes|on|1)$/.test(value)) return true;
-  return undefined;
 }
 
 async function gitIgnoresCase(
@@ -46,12 +66,14 @@ async function gitIgnoresCase(
     // A numeric exit status means Git ran but couldn't supply a boolean.
     if (error instanceof Error && 'code' in error && typeof error.code === 'number') return true;
     // Without Git, use only explicit local values. Unknown keeps ignore's case folding.
-    let contents = await fs.readFile(config, 'utf8').catch(() => '');
-    if (localBoolean(contents, 'extensions.worktreeconfig')) {
-      const overrides = await fs.readFile(worktreeConfig, 'utf8').catch(() => '');
-      contents += `\n${overrides}`;
+    const settings: LocalSettings = {};
+    try {
+      await readLocalConfig(config, settings);
+      if (settings.worktreeConfig) await readLocalConfig(worktreeConfig, settings);
+      return settings.ignoreCase !== false;
+    } catch {
+      return true;
     }
-    return localBoolean(contents, 'core.ignorecase') !== false;
   }
 }
 

@@ -215,6 +215,10 @@ describe('index preview enumeration', () => {
   it.each([
     { setting: 'true', eligible: [] },
     { setting: 'false', eligible: ['generated.ts'] },
+    { setting: 'included true after false', eligible: [] },
+    { setting: 'nested included false after true', eligible: ['generated.ts'] },
+    { setting: 'false after included true', eligible: ['generated.ts'] },
+    { setting: 'include cycle', eligible: [] },
     { setting: 'unset', eligible: [] },
     { setting: 'worktree override', eligible: [] },
     { setting: 'unreadable', eligible: [] }
@@ -227,6 +231,19 @@ describe('index preview enumeration', () => {
       await fs.mkdir(config);
     } else if (setting === 'unset') {
       await fs.writeFile(config, '[core]\n');
+    } else if (setting === 'included true after false') {
+      await fs.writeFile(config, '[core]\nignorecase=false\n[include]\npath=case.inc\n');
+      await fs.writeFile(path.join(root, '.git/case.inc'), '[core]\nignorecase=true\n');
+    } else if (setting === 'nested included false after true') {
+      await fs.writeFile(config, '[core]\nignorecase=true\n[include]\npath=rules/case.inc\n');
+      await fs.mkdir(path.join(root, '.git/rules'));
+      await fs.writeFile(path.join(root, '.git/rules/case.inc'), '[include]\npath="Case#2.inc"\n');
+      await fs.writeFile(path.join(root, '.git/rules/Case#2.inc'), '[core]\nignorecase=false\n');
+    } else if (setting === 'false after included true') {
+      await fs.writeFile(config, '[include]\npath=case.inc\n[core]\nignorecase=false\n');
+      await fs.writeFile(path.join(root, '.git/case.inc'), '[core]\nignorecase=true\n');
+    } else if (setting === 'include cycle') {
+      await fs.writeFile(config, '[core]\nignorecase=false\n[include]\npath=config\n');
     } else if (setting === 'worktree override') {
       execFileSync('git', ['config', 'core.ignorecase', 'false'], { cwd: root });
       execFileSync('git', ['config', 'extensions.worktreeConfig', 'true'], { cwd: root });

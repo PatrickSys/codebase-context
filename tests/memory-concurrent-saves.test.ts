@@ -4,7 +4,9 @@ import { promises as fs } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { v7 as uuidv7 } from 'uuid';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inspectIndexDiskState } from '../src/core/index-generation.js';
 import { appendMemoryFile } from '../src/memory/store.js';
@@ -99,6 +101,46 @@ it('retains all 16 acknowledged CLI adds across two batches of eight processes',
     );
   });
 }, 120_000);
+
+it('gives a waiting writer priority over twelve later arrivals', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const staged = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const link = fs.link;
+    vi.spyOn(fs, 'link').mockImplementationOnce(async (from, to) => {
+      staged.resolve();
+      await resume.promise;
+      return link(from, to);
+    });
+
+    const order: number[] = [];
+    const write = (id: number) => withMemoryWriteLock(memoryPath, async () => order.push(id));
+    const first = write(0);
+    await staged.promise;
+    const later = Array.from({ length: 12 }, (_, i) => write(i + 1));
+    // Let new writers attempt acquisition while the oldest is between polls.
+    await Promise.race([delay(50), ...later]);
+    resume.resolve();
+    await Promise.all([first, ...later]);
+    expect(order[0]).toBe(0);
+    expect(order).toHaveLength(13);
+    expect(await readdir(`${memoryPath}.locks`)).toEqual([]);
+  });
+});
+
+it('does not let a leftover staged owner block a free lock', async () => {
+  await withMemoryProject(async (_root, memoryPath) => {
+    const lockDir = `${memoryPath}.locks`;
+    const owner = { pid: process.pid, id: uuidv7() };
+    await mkdir(lockDir);
+    await writeFile(path.join(lockDir, `${owner.id}.owner`), JSON.stringify(owner));
+
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+      status: 'added'
+    });
+    expect(await readdir(lockDir)).toEqual([`${owner.id}.owner`]);
+  });
+});
 
 it('recovers abandoned memory and recovery locks for concurrent CLI writers', async () => {
   await withMemoryProject(async (root, memoryPath) => {

@@ -1,11 +1,13 @@
-import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { v7 as uuidv7 } from 'uuid';
 import { MEMORY_LOCK_DIR_SUFFIX, MEMORY_LOCK_SUFFIX } from '../constants/codebase-context.js';
 
 const LOCK_WAIT_MS = 5_000;
 const LOCK_POLL_MS = 25;
+const NEXT_WRITER_POLL_MS = 5;
+const LOCK_TURN_MS = 250;
 const LOCK_BUSY = 'Memory store is busy. Retry the operation.';
 const OWNER_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -58,6 +60,35 @@ function canReap(target: string, owner: LockOwner): boolean {
   }
 }
 
+// UUIDv7 sorts staged owners by arrival time. Give the oldest waiter a chance
+// to link before a new writer can take the lock between its polls. This is
+// advisory: a stalled candidate or unreadable directory must not prevent linking.
+async function waitForTurn(lockDir: string, id: string, deadline: number): Promise<void> {
+  let cutoff = uuidv7({ msecs: Date.now() - LOCK_WAIT_MS });
+  let head: string | undefined;
+  let turnUntil = 0;
+  while (performance.now() < deadline) {
+    const entries = await fs.readdir(lockDir).catch(() => []);
+    const earlier = entries
+      .filter((name) => name > cutoff && name < id && name.endsWith('.owner'))
+      .sort();
+    if (!earlier.length) return;
+    const first = earlier[0];
+    if (head !== first) {
+      head = first;
+      turnUntil = Math.min(deadline, performance.now() + LOCK_TURN_MS);
+    }
+    const remaining = turnUntil - performance.now();
+    if (remaining <= 0) {
+      // Skip only the stalled owner. Later writers still wait for their turn.
+      cutoff = first;
+      continue;
+    }
+    const poll = earlier.length === 1 ? NEXT_WRITER_POLL_MS : LOCK_POLL_MS;
+    await delay(Math.min(poll, remaining));
+  }
+}
+
 // Missing locks can be retried immediately. Unreadable or unrecognized locks stay in place.
 async function readLockOwner(lockPath: string): Promise<LockOwner | null | undefined> {
   let contents: string;
@@ -98,7 +129,7 @@ export async function withMemoryWriteLock<T>(
 ): Promise<T> {
   const lockPath = `${memoryPath}${MEMORY_LOCK_SUFFIX}`;
   const lockDir = `${memoryPath}${MEMORY_LOCK_DIR_SUFFIX}`;
-  const owner = { pid: process.pid, id: randomUUID() };
+  const owner = { pid: process.pid, id: uuidv7() };
   const candidate = path.join(lockDir, `${owner.id}.owner`);
   const deadline = performance.now() + LOCK_WAIT_MS;
 
@@ -173,6 +204,7 @@ export async function withMemoryWriteLock<T>(
       await stagedOwner.close();
     }
 
+    await waitForTurn(lockDir, owner.id, deadline);
     await acquire(lockPath);
     try {
       return await operation();

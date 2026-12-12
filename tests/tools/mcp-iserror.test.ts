@@ -109,6 +109,65 @@ describe('MCP tool error flags', () => {
     ]);
   });
 
+  it('rejects a symbol scope without a symbol instead of saving a global memory', async () => {
+    const args = {
+      type: 'decision',
+      category: 'tooling',
+      memory: 'Always use injected access for storage',
+      reason: 'Keep tests isolated',
+      scope: { kind: 'symbol', file: 'src/store.service.ts' }
+    };
+    const result = await dispatchTool('remember', args, ctx);
+    expectToolError(result, 'Failed to record memory.');
+    expect(JSON.parse(result.content?.[0].text ?? '{}').error).toMatch(/requires.*symbol/i);
+    await expect(fs.stat(ctx.paths.memory)).rejects.toMatchObject({ code: 'ENOENT' });
+    const read = await dispatchTool('get_memory', {}, ctx);
+    expect(JSON.parse(read.content?.[0].text ?? '{}')).toMatchObject({ count: 0, memories: [] });
+  });
+
+  it.each([null, {}, { kind: 'file', file: './' }, { kind: 'symbol', file: 'a', symbol: ' ' }])(
+    'rejects invalid scope %j even when the global memory already exists',
+    async (scope) => {
+      expectToolSuccess(
+        await dispatchTool('remember', { ...memory, scope: { kind: 'global' } }, ctx)
+      );
+      const original = await fs.readFile(ctx.paths.memory);
+      const result = await dispatchTool('remember', { ...memory, scope }, ctx);
+      expectToolError(result, 'Failed to record memory.');
+      expect(await fs.readFile(ctx.paths.memory)).toEqual(original);
+    }
+  );
+
+  it('keeps global, file and symbol scopes distinct on readback', async () => {
+    const file = 'src/store.service.ts';
+    const scopes = [
+      { kind: 'global' },
+      { kind: 'file', file },
+      { kind: 'symbol', file, symbol: 'StoreService' }
+    ];
+    for (const scope of scopes) {
+      expectToolSuccess(await dispatchTool('remember', { ...memory, scope }, ctx));
+    }
+    const read = await dispatchTool('get_memory', {}, ctx);
+    expect(JSON.parse(read.content?.[0].text ?? '{}')).toMatchObject({
+      count: 3,
+      memories: scopes.map((scope) => ({ ...memory, scope }))
+    });
+  });
+
+  it('does not read an incomplete stored scope as global', async () => {
+    const entry = {
+      ...memory,
+      id: 'existing',
+      date: '2026-01-02',
+      scope: { kind: 'symbol', file: 'src/store.service.ts' }
+    };
+    await fs.writeFile(ctx.paths.memory, JSON.stringify([entry]));
+    expectToolError(await dispatchTool('get_memory', {}, ctx), 'Failed to retrieve memories.');
+    expectToolError(await dispatchTool('remember', memory, ctx), 'Failed to record memory.');
+    expect(await fs.readFile(ctx.paths.memory, 'utf8')).toEqual(JSON.stringify([entry]));
+  });
+
   it('flags a get_memory retrieval failure', async () => {
     vi.spyOn(memoryStore, 'readMemoriesFile').mockRejectedValueOnce(new Error('read failed'));
     expectToolError(await dispatchTool('get_memory', {}, ctx), 'Failed to retrieve memories.');

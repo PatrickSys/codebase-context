@@ -27,7 +27,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizePathLike(value: string): string {
-  return value.replace(/\\/g, '/').replace(/^\.\//, '');
+  return value.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 }
 
 export function normalizeMemoryScope(raw: unknown): MemoryScope | undefined {
@@ -36,21 +36,12 @@ export function normalizeMemoryScope(raw: unknown): MemoryScope | undefined {
   if (kind === 'global') {
     return { kind };
   }
-  if (kind === 'file' && typeof raw.file === 'string' && raw.file.trim()) {
-    return { kind, file: normalizePathLike(raw.file.trim()) };
-  }
-  if (
-    kind === 'symbol' &&
-    typeof raw.file === 'string' &&
-    raw.file.trim() &&
-    typeof raw.symbol === 'string' &&
-    raw.symbol.trim()
-  ) {
-    return {
-      kind,
-      file: normalizePathLike(raw.file.trim()),
-      symbol: raw.symbol.trim()
-    };
+  if (typeof raw.file !== 'string') return undefined;
+  const file = normalizePathLike(raw.file.trim());
+  if (!file) return undefined;
+  if (kind === 'file') return { kind, file };
+  if (kind === 'symbol' && typeof raw.symbol === 'string' && raw.symbol.trim()) {
+    return { kind, file, symbol: raw.symbol.trim() };
   }
   return undefined;
 }
@@ -76,6 +67,7 @@ export function normalizeMemory(raw: unknown): Memory | null {
 
   const source = m.source === 'git' ? ('git' as const) : undefined;
   const scope = normalizeMemoryScope(m.scope);
+  if (m.scope !== undefined && !scope) return null;
   return {
     id,
     type,

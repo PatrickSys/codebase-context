@@ -1,6 +1,6 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolContext, ToolResponse } from './types.js';
-import type { Memory, MemoryCategory, MemoryScope, MemoryType } from '../types/index.js';
+import type { Memory, MemoryCategory, MemoryType } from '../types/index.js';
 import {
   appendMemoryFile,
   buildMemoryIdentityParts,
@@ -56,12 +56,20 @@ export const definition: Tool = {
             enum: ['global', 'file', 'symbol']
           },
           file: {
-            type: 'string'
+            type: 'string',
+            pattern: '\\S'
           },
           symbol: {
-            type: 'string'
+            type: 'string',
+            pattern: '\\S'
           }
-        }
+        },
+        required: ['kind'],
+        oneOf: [
+          { properties: { kind: { const: 'global' } } },
+          { properties: { kind: { const: 'file' } }, required: ['file'] },
+          { properties: { kind: { const: 'symbol' } }, required: ['file', 'symbol'] }
+        ]
       }
     },
     required: ['type', 'category', 'memory', 'reason']
@@ -77,13 +85,18 @@ export async function handle(
     category: MemoryCategory;
     memory: string;
     reason: string;
-    scope?: MemoryScope;
   };
 
   const { type = 'decision', category, memory, reason } = args_typed;
-  const scope = normalizeMemoryScope(args_typed.scope);
 
   try {
+    const scope = normalizeMemoryScope(args.scope);
+    if (args.scope !== undefined && !scope) {
+      throw new Error(
+        'Invalid memory scope. File scope requires a file. Symbol scope requires a file and a symbol.'
+      );
+    }
+
     const crypto = await import('crypto');
     const memoryPath = ctx.paths.memory;
 

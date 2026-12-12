@@ -426,6 +426,37 @@ it('recovers a failed release on the next save in the same process', async () =>
   });
 });
 
+it('recovers a failed release when the project directory spelling changes', async () => {
+  await withMemoryProject(async (root) => {
+    const project = path.join(root, 'Project');
+    const alias = path.join(root, 'project');
+    await mkdir(project);
+    // On case-sensitive filesystems, give both spellings the same directory.
+    if (!(await fs.stat(alias).catch(() => undefined))) {
+      await fs.symlink(project, alias, 'junction');
+    }
+
+    const memoryPath = makePaths(project).memory;
+    const retryPath = makePaths(alias).memory;
+    const unlink = vi.spyOn(fs, 'unlink');
+    for (let i = 0; i < 5; i++) unlink.mockRejectedValueOnce(sharingError('EPERM'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
+      status: 'added'
+    });
+    expect(unlink).toHaveBeenCalledTimes(5);
+    expect(JSON.parse(await readFile(`${retryPath}.lock`, 'utf8'))).toMatchObject({
+      pid: process.pid
+    });
+
+    const next = { ...testMemory, id: 'next', memory: 'Retry using the other spelling' };
+    await expect(appendMemoryFile(retryPath, next)).resolves.toMatchObject({ status: 'added' });
+    expect(JSON.parse(await readFile(memoryPath, 'utf8'))).toEqual([testMemory, next]);
+    expect(await readdir(`${memoryPath}.locks`)).toEqual([]);
+    await expect(readFile(`${memoryPath}.lock`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+});
+
 it('preserves a replacement lock from the same PID after a failed release', async () => {
   await withMemoryProject(async (_root, memoryPath) => {
     const unlink = vi.spyOn(fs, 'unlink').mockRejectedValue(sharingError('EBUSY'));

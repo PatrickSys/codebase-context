@@ -13,7 +13,8 @@ const OWNER_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 type LockOwner = { pid: number; id: string };
 
-// A live PID alone cannot distinguish an abandoned lock from another active writer.
+// The writer UUID survives directory aliases. Keep the filename too, since
+// a writer uses the same candidate for the memory lock and recovery guards.
 const failedReleases = new Map<string, string>();
 
 function isErrno(error: unknown, code: string): boolean {
@@ -50,7 +51,7 @@ async function unlinkLock(lockPath: string, deadline?: number): Promise<void> {
 }
 
 function canReap(target: string, owner: LockOwner): boolean {
-  if (owner.pid === process.pid) return failedReleases.get(target) === owner.id;
+  if (owner.pid === process.pid) return failedReleases.get(owner.id) === path.basename(target);
   return ownerHasExited(owner.pid);
 }
 
@@ -146,7 +147,7 @@ export async function withMemoryWriteLock<T>(
     try {
       await unlinkLock(target, retryUntil);
     } catch (error) {
-      failedReleases.set(target, owner.id);
+      failedReleases.set(owner.id, path.basename(target));
       throw error;
     }
   }
@@ -181,6 +182,7 @@ export async function withMemoryWriteLock<T>(
             const current = await readLockOwner(target);
             if (current?.id === previous.id && current.pid === previous.pid) {
               await unlinkLock(target, deadline);
+              failedReleases.delete(previous.id);
               await fs
                 .rm(path.join(lockDir, `${previous.id}.owner`), { force: true })
                 .catch(() => undefined);
@@ -194,7 +196,6 @@ export async function withMemoryWriteLock<T>(
         continue;
       }
 
-      failedReleases.delete(target);
       if (performance.now() < deadline) return;
       await release(target);
       break;

@@ -5,9 +5,10 @@ import type { ChunkMetadata } from '../types/index.js';
 
 const bracketedPathSegment = String.raw`(?:\[[\w.-]+\]|\[\[[\w.-]+\]\])`;
 // Capture absolute prefixes and keep bracketed route names within their paths.
+// Treat dollar signs as part of dotted identifiers, including at the boundary.
 const dottedQueryToken = new RegExp(
-  String.raw`(?:(?<![\w./:-])(?:[a-z]:)?/{1,2}|\b|(?=\[))` +
-    String.raw`(?:[\w.-]+/|${bracketedPathSegment}/)*(?:\w[\w.$-]*|${bracketedPathSegment})\.[a-z_$][\w$]*(?![\w$])`,
+  String.raw`(?:(?<![\w./:-])(?:[a-z]:)?/{1,2}|(?<![\w$])(?=[\w$]|\[))` +
+    String.raw`(?:[\w.-]+/|${bracketedPathSegment}/)*(?:[\w$][\w.$-]*|${bracketedPathSegment})\.[a-z_$][\w$]*(?![\w$])`,
   'gi'
 );
 

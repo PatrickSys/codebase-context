@@ -10,7 +10,7 @@ import type {
   FrameworkAnalyzer,
   ImportStatement
 } from '../../types/index.js';
-import { createVisibilityCheck, walkAst } from '../shared/lexical-scope.js';
+import { createVisibilityCheck, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
 import { createChunksFromCode } from '../../utils/chunking.js';
 import { categorizeDependency } from '../../utils/dependency-detection.js';
 import {
@@ -589,8 +589,9 @@ function getContextFactory(program: TSESTree.Program) {
   }
 
   return (initializer: TSESTree.Node | null): 'react' | 'other' | null => {
-    const node = unwrapContextExpression(initializer);
-    if (node?.type !== 'CallExpression') return null;
+    if (!initializer) return null;
+    const node = unwrapExpression(initializer);
+    if (node.type !== 'CallExpression') return null;
     const callee = node.callee;
     if (callee.type === 'Identifier') {
       if (reactFactories.has(callee.name)) return 'react';
@@ -680,18 +681,6 @@ async function collectContextBindings(
   return { created, createdAny, imported, importedNamespaces };
 }
 
-function unwrapContextExpression(node: TSESTree.Node | null): TSESTree.Node | null {
-  while (
-    node?.type === 'TSAsExpression' ||
-    node?.type === 'TSSatisfiesExpression' ||
-    node?.type === 'TSNonNullExpression' ||
-    node?.type === 'TSTypeAssertion'
-  ) {
-    node = node.expression;
-  }
-  return node;
-}
-
 function* topLevelVariables(program: TSESTree.Program): Iterable<TSESTree.VariableDeclaration> {
   for (const statement of program.body) {
     const declaration =
@@ -709,7 +698,7 @@ function hasDefaultContextExport(program: TSESTree.Program): boolean {
   const defaultNames = new Set<string>();
   for (const statement of program.body) {
     if (statement.type === 'ExportDefaultDeclaration') {
-      const value = unwrapContextExpression(statement.declaration);
+      const value = unwrapExpression(statement.declaration);
       if (isContextCall(value)) return true;
       if (value?.type === 'Identifier') defaultNames.add(value.name);
     } else if (
@@ -735,7 +724,8 @@ function hasDefaultContextExport(program: TSESTree.Program): boolean {
         ({ id, init }) =>
           id.type === 'Identifier' &&
           defaultNames.has(id.name) &&
-          isContextCall(unwrapContextExpression(init))
+          init !== null &&
+          isContextCall(unwrapExpression(init))
       )
     ) {
       return true;

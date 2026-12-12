@@ -148,8 +148,86 @@ it('does not count a signal import and a commented example as signal state', asy
 @Component({ template: '' })
 export class CardComponent {}`
   );
+  expect(result.metadata.statePattern).toBeUndefined();
+  expect(result.metadata.usesSignals).toBe(false);
   expect(result.metadata.detectedPatterns).not.toContainEqual({
     category: 'stateManagement',
     name: 'Signals'
   });
+});
+
+it.each([
+  'function run(signal: () => void) { signal(); }',
+  'function run() { signal(); function signal() {} }',
+  'function run() { if (ready) { var signal = callback; } signal(); }',
+  'const run = ({ signal = callback }) => signal();',
+  'try { run(); } catch (signal) { signal(); }',
+  'for (const signal of callbacks) { signal(); }',
+  'class Jobs { run(input: () => void) { input(); } }',
+  'const example = "signal(1)";'
+])('ignores a signal lookalike in %s', async (body) => {
+  const result = await new AngularAnalyzer().analyze(
+    'src/jobs.service.ts',
+    `import { signal, input } from '@angular/core'; ${body}`
+  );
+  expect(result.metadata.usesSignals).toBe(false);
+  expect(result.metadata.statePattern).toBeUndefined();
+  expect(result.metadata.detectedPatterns).toEqual([]);
+});
+
+it.each([
+  `import * as ng from '@angular/core'; function run(ng) { ng.signal(0); }`,
+  `import type { signal } from '@angular/core'; signal(0);`,
+  `export { signal } from '@angular/core'; function signal() {} signal();`,
+  `import { signal as notify } from '@angular/core'; export { notify as signal }; function run() { const notify = callback; notify(); }`
+])('requires a value binding at the Angular call site in %s', async (source) => {
+  const result = await new AngularAnalyzer().analyze('src/jobs.service.ts', source);
+  expect(result.metadata.usesSignals).toBe(false);
+  expect(result.metadata.statePattern).toBeUndefined();
+});
+
+it.each([
+  `import { signal as notify } from '@angular/core'; export { notify }; function run(notify) { notify(); } const count = notify(0);`,
+  `import * as ng from '@angular/core'; const count = ng.signal(0);`,
+  `import ng = require('@angular/core'); const count = ng.linkedSignal(() => 0);`,
+  `import { linkedSignal as link } from '@angular/core'; const count = link(() => 0);`,
+  `import { signal } from '@angular/core'; function run(x = signal(0)) { var signal = callback; }`
+])('retains the visible Angular factory in %s', async (source) => {
+  const result = await new AngularAnalyzer().analyze('src/jobs.service.ts', source);
+  expect(result.metadata.statePattern).toBe('signals');
+  expect(result.metadata.usesSignals).toBe(true);
+  expect(result.metadata.detectedPatterns).toContainEqual({
+    category: 'stateManagement',
+    name: 'Signals'
+  });
+});
+
+it('resolves aliased Angular input and injection calls without counting shadowed calls', async () => {
+  const result = await new AngularAnalyzer().analyze(
+    'src/card.component.ts',
+    `import { Component, input as field, inject as get, computed, effect } from '@angular/core';
+@Component({standalone: false}) export class Card {
+  value = field.required<string>();
+  service = get(Service);
+  run(computed, effect) { computed(); effect(); }
+}`
+  );
+  expect(result.metadata).toMatchObject({
+    usesSignals: true,
+    usesInject: true,
+    usesComputed: false,
+    usesEffect: false,
+    isStandalone: false
+  });
+  expect(result.components[0].metadata.inputs).toEqual(['value']);
+});
+
+it('reads the bound factory and explicit flag through TypeScript assertions', async () => {
+  const result = await new AngularAnalyzer().analyze(
+    'src/card.component.ts',
+    `import { Component, signal as create, inject } from '@angular/core';
+@Component({standalone: false} as const)
+export class Card { value = (create as typeof create)(0); service = inject(Service); }`
+  );
+  expect(result.metadata).toMatchObject({ usesSignals: true, isStandalone: false });
 });

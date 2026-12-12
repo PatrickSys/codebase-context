@@ -169,6 +169,18 @@ function namespaceHasValue(node: TSESTree.Node): boolean {
   }
 }
 
+export function unwrapExpression(node: TSESTree.Node): TSESTree.Node {
+  while (
+    node.type === 'TSAsExpression' ||
+    node.type === 'TSSatisfiesExpression' ||
+    node.type === 'TSNonNullExpression' ||
+    node.type === 'TSTypeAssertion'
+  ) {
+    node = node.expression;
+  }
+  return node;
+}
+
 export function walkAst(
   root: TSESTree.Node | TSESTree.Node[],
   visit: (node: TSESTree.Node, parent: TSESTree.Node | null) => void

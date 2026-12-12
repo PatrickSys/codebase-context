@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { AngularAnalyzer } from '../src/analyzers/angular/index.js';
 import { ReactAnalyzer } from '../src/analyzers/react/index.js';
 import { analyzerRegistry } from '../src/core/analyzer-registry.js';
 import { CodebaseIndexer } from '../src/core/indexer.js';
@@ -54,6 +55,35 @@ it('keeps conflicts and ranks grounded exemplars within the selected category', 
       { file: 'app/settings.ts', category: 'stateManagement', pattern: 'redux-toolkit' },
       { file: 'features/panel.tsx', category: 'stateManagement', pattern: 'React Context' }
     ]);
+  } finally {
+    await fs.rm(rootPath, { recursive: true, force: true });
+  }
+});
+
+it('omits Signals when a callback shadows a re-exported Angular signal import', async () => {
+  const rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-shadowed-signal-'));
+  try {
+    analyzerRegistry.register(new AngularAnalyzer());
+    await fs.writeFile(
+      path.join(rootPath, 'package.json'),
+      JSON.stringify({ dependencies: { '@angular/core': '^19.0.0' } })
+    );
+    await fs.mkdir(path.join(rootPath, 'src'));
+    await fs.writeFile(
+      path.join(rootPath, 'src', 'jobs.service.ts'),
+      `import { Injectable, signal as notify } from '@angular/core'; export { notify }; @Injectable() export class Jobs { done(notify: () => void) { notify(); } }`
+    );
+    await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
+    const response = await handle(
+      { category: 'state' },
+      {
+        rootPath,
+        paths: await resolveProjectPaths(rootPath),
+        indexState: { status: 'ready' },
+        performIndexing: () => undefined
+      }
+    );
+    expect(JSON.parse(response.content![0].text).patterns).toEqual({});
   } finally {
     await fs.rm(rootPath, { recursive: true, force: true });
   }

@@ -82,7 +82,23 @@ function supportsJsx(extension: string): boolean {
 
 type LexicalScope = ReturnType<typeof createLexicalScope>;
 
-function isNodeRequire(callee: TSESTree.Identifier, scope: LexicalScope): boolean {
+function memberHasName(member: TSESTree.MemberExpression, name: string): boolean {
+  return member.computed
+    ? member.property.type === 'Literal' && member.property.value === name
+    : member.property.type === 'Identifier' && member.property.name === name;
+}
+
+function isNodeRequire(callee: TSESTree.Node, scope: LexicalScope): boolean {
+  if (callee.type === 'MemberExpression') {
+    const object = unwrapExpression(callee.object);
+    return (
+      object.type === 'Identifier' &&
+      object.name === 'module' &&
+      memberHasName(callee, 'require') &&
+      !scope.resolve(object, object.name)
+    );
+  }
+  if (callee.type !== 'Identifier') return false;
   const binding = scope.resolve(callee, callee.name);
   if (!binding) return callee.name === 'require';
 
@@ -111,9 +127,7 @@ function isNodeRequire(callee: TSESTree.Identifier, scope: LexicalScope): boolea
     return (
       (specifier.type === 'ImportDefaultSpecifier' ||
         specifier.type === 'ImportNamespaceSpecifier') &&
-      (factory.computed
-        ? factory.property.type === 'Literal' && factory.property.value === 'createRequire'
-        : factory.property.type === 'Identifier' && factory.property.name === 'createRequire')
+      memberHasName(factory, 'createRequire')
     );
   }
   return (
@@ -138,10 +152,9 @@ function isReactSyntax(node: TSESTree.Node, getScope: () => LexicalScope): boole
       return true;
     case 'CallExpression':
       return (
-        node.callee.type === 'Identifier' &&
         node.arguments[0]?.type === 'Literal' &&
         node.arguments[0].value === 'react' &&
-        isNodeRequire(node.callee, getScope())
+        isNodeRequire(unwrapExpression(node.callee), getScope())
       );
     case 'MemberExpression':
       return (

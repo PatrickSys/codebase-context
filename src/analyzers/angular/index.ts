@@ -7,7 +7,7 @@ import { resolveIndexArtifact, withAvailableIndexSnapshot } from '../../core/ind
 
 import { promises as fs } from 'fs';
 import path from 'path';
-import { parse } from '@typescript-eslint/typescript-estree';
+import { parse, simpleTraverse } from '@typescript-eslint/typescript-estree';
 import type { TSESTree } from '@typescript-eslint/typescript-estree';
 import {
   FrameworkAnalyzer,
@@ -162,6 +162,8 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     const imports: ImportStatement[] = [];
     const exports: ExportStatement[] = [];
     const dependencies: string[] = [];
+    const signalFactories = new Set<string>();
+    let hasSignalCall = false;
 
     try {
       const ast = parse(content, {
@@ -180,9 +182,14 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
               if (s.type === 'ImportDefaultSpecifier') return 'default';
               if (s.type === 'ImportNamespaceSpecifier') return '*';
               const specifier = s as TSESTree.ImportSpecifier;
-              return specifier.imported.type === 'Identifier'
-                ? specifier.imported.name
-                : specifier.imported.value;
+              const name =
+                specifier.imported.type === 'Identifier'
+                  ? specifier.imported.name
+                  : specifier.imported.value;
+              if (source === '@angular/core' && (name === 'signal' || name === 'linkedSignal')) {
+                signalFactories.add(specifier.local.name);
+              }
+              return name;
             }),
             isDefault: node.specifiers.some(
               (s: TSESTree.ImportClause) => s.type === 'ImportDefaultSpecifier'
@@ -241,12 +248,27 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
           });
         }
       }
+
+      if (signalFactories.size > 0) {
+        simpleTraverse(ast, {
+          enter(node) {
+            if (
+              node.type === 'CallExpression' &&
+              node.callee.type === 'Identifier' &&
+              signalFactories.has(node.callee.name)
+            ) {
+              hasSignalCall = true;
+            }
+          }
+        });
+      }
     } catch (error) {
       console.warn(`Failed to parse Angular TypeScript file ${filePath}:`, error);
     }
 
     // Detect state management
-    const statePattern = this.detectStateManagement(content);
+    const statePattern =
+      this.detectStateManagement(content) ?? (hasSignalCall ? 'signals' : undefined);
 
     // Detect Angular v17+ modern patterns
     const modernPatterns = this.detectModernAngularPatterns(content);
@@ -291,7 +313,8 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     if (/BehaviorSubject|ReplaySubject|Subject|Observable/.test(content)) {
       detectedPatterns.push({ category: 'stateManagement', name: 'RxJS' });
     }
-    if (modernPatterns.some((p) => p.startsWith('signal'))) {
+    const usesSignals = hasSignalCall || modernPatterns.some((p) => p.startsWith('signal'));
+    if (usesSignals) {
       detectedPatterns.push({ category: 'stateManagement', name: 'Signals' });
     }
 
@@ -352,8 +375,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         modernPatterns,
         isStandalone,
         hasRoutes: content.includes('RouterModule') || content.includes('routes'),
-        usesSignals:
-          modernPatterns.length > 0 && modernPatterns.some((p) => p.startsWith('signal')),
+        usesSignals,
         usesControlFlow: modernPatterns.some((p) => p.startsWith('controlFlow')),
         usesInject: modernPatterns.includes('injectFunction'),
         usesRxJS: /BehaviorSubject|ReplaySubject|Subject|Observable/.test(content),

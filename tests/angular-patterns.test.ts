@@ -41,3 +41,40 @@ export class CardComponent {}`
   ]);
   expect(result.metadata.isStandalone).toBe(true);
 });
+
+it.each([
+  ['foo.component.ts', component],
+  [
+    'ledger.service.ts',
+    `import { Injectable, signal, computed } from '@angular/core';
+
+@Injectable({ providedIn: 'root' })
+export class LedgerService {
+  readonly balance = signal(0);
+  readonly doubleBalance = computed(() => this.balance() * 2);
+}
+`
+  ]
+])('includes signal state from %s in team patterns', async (file, source) => {
+  const result = await new AngularAnalyzer().analyze(`src/${file}`, source);
+  expect(result.metadata.statePattern).toBe('signals');
+  expect(result.metadata.usesSignals).toBe(true);
+  expect(result.metadata.detectedPatterns).toContainEqual({
+    category: 'stateManagement',
+    name: 'Signals'
+  });
+});
+
+it('does not count a signal import and a commented example as signal state', async () => {
+  const result = await new AngularAnalyzer().analyze(
+    'src/card.component.ts',
+    `import { Component, signal } from '@angular/core';
+// count = signal(0);
+@Component({ template: '' })
+export class CardComponent {}`
+  );
+  expect(result.metadata.detectedPatterns).not.toContainEqual({
+    category: 'stateManagement',
+    name: 'Signals'
+  });
+});

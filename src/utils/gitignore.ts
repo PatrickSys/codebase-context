@@ -28,10 +28,15 @@ async function readLocalConfig(file: string, settings: LocalSettings, depth = 0)
   });
   let section = '';
   for (const raw of contents.split(/\r?\n/)) {
-    const line = raw.trim();
+    let line = raw.trim();
     if (line.startsWith('[')) {
-      section = line.slice(1, line.indexOf(']')).toLowerCase();
-      continue;
+      const end = line.indexOf(']');
+      if (end === -1) {
+        section = '';
+        continue;
+      }
+      section = line.slice(1, end).toLowerCase();
+      line = line.slice(end + 1).trimStart();
     }
     const setting = /^([\w-]+)(?:\s*=\s*("[^"]*"|[^;#]*))?\s*(?:[;#].*)?$/.exec(line);
     if (!setting) continue;

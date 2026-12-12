@@ -217,6 +217,7 @@ describe('index preview enumeration', () => {
     { setting: 'false', eligible: ['generated.ts'] },
     { setting: 'included true after false', eligible: [] },
     { setting: 'home include after relative include', eligible: [] },
+    { setting: 'true on section header after included false', eligible: [] },
     { setting: 'nested included false after true', eligible: ['generated.ts'] },
     { setting: 'false after included true', eligible: ['generated.ts'] },
     { setting: 'include cycle', eligible: [] },
@@ -241,6 +242,9 @@ describe('index preview enumeration', () => {
       await fs.writeFile(path.join(root, '.git/case.inc'), '[core]\nignorecase=false\n');
       await fs.mkdir(fixtureHome);
       await fs.writeFile(path.join(fixtureHome, 'override.inc'), '[core]\nignorecase=true\n');
+    } else if (setting === 'true on section header after included false') {
+      await fs.writeFile(config, '[include]\npath=case.inc\n[core] ignorecase=true\n');
+      await fs.writeFile(path.join(root, '.git/case.inc'), '[core]\nignorecase=false\n');
     } else if (setting === 'nested included false after true') {
       await fs.writeFile(config, '[core]\nignorecase=true\n[include]\npath=rules/case.inc\n');
       await fs.mkdir(path.join(root, '.git/rules'));

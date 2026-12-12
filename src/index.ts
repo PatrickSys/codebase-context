@@ -1712,12 +1712,15 @@ async function verifyPublishedIndex(
   const replacing =
     project.observedBuildId !== undefined && project.observedBuildId !== meta.buildId;
   const legacy = meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME;
+  let verificationPasses = 0;
   let changeRevision: number;
+  let changedDuringVerification: boolean;
   let hasInputChanges: boolean;
   let incremental: boolean;
   let failure: string | undefined;
 
   do {
+    verificationPasses++;
     changeRevision = project.autoRefresh.changeRevision;
     hasInputChanges = false;
     incremental = true;
@@ -1747,10 +1750,11 @@ async function verifyPublishedIndex(
       }
     }
     requireLiveWatcher(project, watcher);
-  } while (changeRevision !== project.autoRefresh.changeRevision);
+    changedDuringVerification = changeRevision !== project.autoRefresh.changeRevision;
+  } while (changedDuringVerification && verificationPasses < 3);
 
   project.observedBuildId = meta.buildId;
-  if (failure || (hasInputChanges && recovering)) {
+  if (!changedDuringVerification && (failure || (hasInputChanges && recovering))) {
     const reason = failure ?? 'The replacement index does not match the current project inputs.';
     const blocked =
       recovering || replacing
@@ -1761,7 +1765,7 @@ async function verifyPublishedIndex(
     state.error = blocked.message;
     return blocked;
   }
-  if (hasInputChanges) {
+  if (changedDuringVerification || hasInputChanges) {
     delete project.verifiedIndex;
     if (state.status !== 'indexing') void performIndexing(project, incremental, undefined, true);
     return checkingIndex;

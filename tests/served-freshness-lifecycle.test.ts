@@ -33,7 +33,12 @@ const withoutLanceDb = `data:text/javascript,${encodeURIComponent(`
   };
 `)}`;
 
-function editDuringHashing(root: string, armFile: string, waitForDebounce: boolean) {
+function editDuringHashing(
+  root: string,
+  armFile: string,
+  waitForDebounce: boolean,
+  sustained: boolean
+) {
   // Pause the first source read after the inventory is selected. Chokidar's
   // `all` event follows the specific change event that starts the debounce.
   return `data:text/javascript,${encodeURIComponent(`
@@ -44,21 +49,28 @@ function editDuringHashing(root: string, armFile: string, waitForDebounce: boole
     const source = ${JSON.stringify(path.join(root, 'catalog.ts'))};
     const ignoreFile = ${JSON.stringify(path.join(root, '.gitignore'))};
     const armFile = ${JSON.stringify(armFile)};
+    const sustained = ${sustained};
+    const editedFile = sustained ? source : ignoreFile;
+    let catalogValue = 0;
     let reportChange;
-    const changed = new Promise((resolve) => { reportChange = resolve; });
     const watch = chokidar.watch;
     chokidar.watch = (...args) => watch(...args).on('all', (event, file) => {
-      if (event === 'change' && file === ignoreFile) reportChange();
+      if (event === 'change' && file === editedFile) reportChange?.();
     });
 
     const readFile = fs.readFile;
     fs.readFile = async (file, ...args) => {
       if (file === source && args[0] === 'utf-8' && existsSync(armFile)) {
-        await fs.unlink(armFile);
-        await fs.appendFile(ignoreFile, '/routes.py\\n');
+        const changed = new Promise((resolve) => { reportChange = resolve; });
+        if (sustained) {
+          await fs.writeFile(source, 'export const catalogLookup = ' + ++catalogValue + ';\\n');
+        } else {
+          await fs.unlink(armFile);
+          await fs.appendFile(ignoreFile, '/routes.py\\n');
+        }
         await changed;
         if (${waitForDebounce}) await delay(Number(process.env.CODEBASE_CONTEXT_DEBOUNCE_MS));
-        console.error('Observed .gitignore edit during source hashing');
+        console.error('Observed ' + (sustained ? 'catalog.ts' : '.gitignore') + ' edit during source hashing');
       }
       return readFile(file, ...args);
     };
@@ -117,8 +129,13 @@ async function connect(projects: string[], env: Record<string, string>, imports:
   return { connected, stderr: () => stderr };
 }
 
-async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
-  const result = await client.callTool({ name, arguments: args });
+async function call(
+  client: Client,
+  name: string,
+  args: Record<string, unknown> = {},
+  timeout?: number
+) {
+  const result = await client.callTool({ name, arguments: args }, undefined, { timeout });
   const text = z.object({ content: z.array(z.object({ text: z.string() })) }).parse(result)
     .content[0].text;
   return payload.parse(JSON.parse(text));
@@ -140,6 +157,7 @@ it.each([
   { name: 'an external repair is stale by the time the client reads it', setup: 'stale-repair' },
   { name: 'sources edited during verification of an external repair', setup: 'repair-race' },
   { name: 'sources edited during normal startup verification', setup: 'startup-race' },
+  { name: 'sources edited throughout verification', setup: 'sustained-edits' },
   { name: 'unchanged project reuses its publication', setup: 'unchanged' }
 ])(
   'serves a fresh generation for $name',
@@ -156,8 +174,11 @@ it.each([
     await fs.mkdir(home);
     const repairRace = setup === 'repair-race';
     const verificationRace = repairRace || setup === 'startup-race';
+    const sustainedEdits = setup === 'sustained-edits';
     const armFile = path.join(fixture, 'edit-during-verification');
     if (verificationRace) await fs.writeFile(path.join(root, '.gitignore'), '');
+    const catalog = path.join(root, 'catalog.ts');
+    if (sustainedEdits) await fs.writeFile(catalog, 'export const catalogLookup = 0;\n');
     const env = {
       ...process.env,
       CODEBASE_CONTEXT_CONFIG_PATH: config,
@@ -181,7 +202,9 @@ it.each([
     }
 
     const imports = external ? [withoutLanceDb] : [];
-    if (verificationRace) imports.push(editDuringHashing(root, armFile, repairRace));
+    if (verificationRace || sustainedEdits) {
+      imports.push(editDuringHashing(root, armFile, repairRace, sustainedEdits));
+    }
     const { connected, stderr } = await connect(projects, env, imports);
     if (setup === 'handshake') {
       // Let the handshake build finish without making a tool call or starting its watcher.
@@ -204,8 +227,54 @@ it.each([
         });
     }
 
-    const patterns = () => call(connected, 'get_team_patterns', { project: root, category: 'di' });
-    const status = () => call(connected, 'get_indexing_status', { project: root });
+    const patterns = (timeout?: number) =>
+      call(connected, 'get_team_patterns', { project: root, category: 'di' }, timeout);
+    const status = (timeout?: number) =>
+      call(connected, 'get_indexing_status', { project: root }, timeout);
+    if (sustainedEdits) {
+      await fs.writeFile(armFile, '');
+      const requestTimeout = 6000;
+      const observedEdit = 'Observed catalog.ts edit during source hashing';
+      const [first, duringEdits] = await Promise.all([
+        patterns(requestTimeout),
+        expect
+          .poll(stderr, { timeout: requestTimeout })
+          .toContain(observedEdit)
+          .then(() => status(requestTimeout))
+      ]).catch((error: unknown) => {
+        const edits = stderr().split(observedEdit).length - 1;
+        throw new Error(`Patterns and status requests failed after ${edits} catalog.ts edits`, {
+          cause: error
+        });
+      });
+      expect(first).toMatchObject({ status: 'indexing', project: { indexStatus: 'indexing' } });
+      expect(first).not.toMatchObject({ index: served });
+      expect(JSON.stringify(first)).not.toContain(snippet);
+      expect(duringEdits).toMatchObject({ status: 'indexing' });
+
+      await fs.unlink(armFile);
+      await expect.poll(() => status(), { timeout: 15000 }).toMatchObject({ status: 'ready' });
+      const latest = (await fs.readFile(catalog, 'utf-8')).trim();
+      const result = await call(connected, 'search_codebase', {
+        project: root,
+        query: 'catalogLookup',
+        mode: 'full',
+        includeSnippets: true
+      });
+      expect(result).toMatchObject({
+        status: 'success',
+        index: served,
+        project: { indexStatus: 'ready' },
+        results: [
+          expect.objectContaining({
+            file: expect.stringMatching(/catalog\.ts:/),
+            snippet: expect.stringContaining(latest)
+          })
+        ]
+      });
+      expect(await fs.readFile(pointer)).not.toEqual(before);
+      return;
+    }
     if (verificationRace) {
       if (repairRace) repair();
       const verifying = await fs.readFile(pointer);
@@ -222,7 +291,7 @@ it.each([
       } else {
         expect.soft(first).toMatchObject({ status: 'indexing' });
       }
-      await expect.poll(status, { timeout: 15000 }).toMatchObject({ status: 'ready' });
+      await expect.poll(() => status(), { timeout: 15000 }).toMatchObject({ status: 'ready' });
       const refreshed = await patterns();
       expect(refreshed).toMatchObject({ status: 'success', index: served });
       expect(JSON.stringify(refreshed)).not.toMatch(/routes\.py|db = Depends\(get_db\)/);

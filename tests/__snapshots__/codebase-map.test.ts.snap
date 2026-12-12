@@ -59,8 +59,8 @@ exports[`renderMapMarkdown > renders deterministic markdown from fixture — sna
 
 ## Best Examples
 
-- \`src/core/search.ts\` (score: 0.95) — Injectable
-- \`src/utils/helpers.ts\` (score: 0.87) — Injectable
+- \`src/core/search.ts\` (score: 0.95) — No pattern recorded
+- \`src/utils/helpers.ts\` (score: 0.87) — No pattern recorded
 
 ## Graph Stats
 
@@ -68,7 +68,7 @@ Files: 8 | Edges: 9 | Avg Dependencies: 1.1
 
 ## Suggested Next Calls
 
-- \`get_team_patterns category="vitest"\` — Team is split on Vitest
+- \`get_team_patterns category="testing"\` — Team is split on Vitest
 - \`search_codebase query="search"\` — Explore the top-rated example
 - \`search_codebase query="project architecture"\` — Explore the codebase"
 `;

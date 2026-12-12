@@ -20,6 +20,30 @@ function makeResult(filePath: string, score: number): SearchResult {
 }
 
 describe('assessSearchQuality', () => {
+  it('keeps confidence for an absolute file query with a project root', () => {
+    const query = '/project/src/packet.ts parsePacket';
+    const root = '/project';
+    expect(
+      assessSearchQuality(query, [makeResult('/project/src/packet.ts', 0.6)], root)
+    ).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+    expect(assessSearchQuality(query, [makeResult('src/packet.ts', 0.6)], root)).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+    const sameSuffix = makeResult('/nested/project/src/packet.ts', 0.6);
+    expect(assessSearchQuality(query, [sameSuffix], root).status).toBe('low_confidence');
+
+    const windowsQuery = String.raw`C:\project\src\packet.ts parsePacket`;
+    const windowsHit = makeResult(String.raw`C:\project\src\packet.ts`, 0.6);
+    expect(assessSearchQuality(windowsQuery, [windowsHit], 'C:/project')).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+  });
+
   it('preserves the score of an exact dotted symbol without excusing a wrong file', () => {
     const hit = makeResult('src/sessionStore.js', 0.6);
     hit.startLine = hit.endLine = 2;

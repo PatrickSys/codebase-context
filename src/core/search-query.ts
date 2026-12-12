@@ -6,9 +6,12 @@ import type { ChunkMetadata } from '../types/index.js';
 /** Retain the requested spelling until path identity has been checked. */
 export function queryPathTokens(query: string): string[] {
   const tokens = new Set<string>();
+  // Capture an absolute prefix at a token boundary, including drive and UNC paths.
   for (const match of query
     .replace(/\\/g, '/')
-    .matchAll(/\b(?:[a-z0-9_.-]+\/)*[a-z0-9_][a-z0-9_.$-]*\.[a-z_$][a-z0-9_$]*\b/gi)) {
+    .matchAll(
+      /(?:(?<![\w./:-])(?:[a-z]:)?\/{1,2}|\b)(?:[a-z0-9_.-]+\/)*[a-z0-9_][a-z0-9_.$-]*\.[a-z_$][a-z0-9_$]*\b/gi
+    )) {
     tokens.add(match[0]);
   }
   for (const match of query.matchAll(/\b([a-z][a-z0-9-]*(?:-[a-z0-9]+){2,})\b/gi)) {
@@ -43,8 +46,11 @@ export function pathMatchStrength(
   ignoreCase = rootPath ? projectIgnoresCase(rootPath) : false
 ): number {
   if (!tokens.length) return 0;
-  const relative = rootPath && path.isAbsolute(file) ? path.relative(rootPath, file) : file;
-  const normalized = relative.replace(/\\/g, '/');
+  const normalizedFile = file.replace(/\\/g, '/');
+  const normalized =
+    rootPath && path.isAbsolute(file)
+      ? path.relative(rootPath, file).replace(/\\/g, '/')
+      : normalizedFile;
   const folded = normalized.toLowerCase();
   const key = ignoreCase ? folded : normalized;
   const base = path.posix.basename(key);
@@ -53,6 +59,15 @@ export function pathMatchStrength(
   for (const token of tokens) {
     const lower = token.toLowerCase();
     const requested = ignoreCase ? lower : token;
+    if (path.win32.isAbsolute(token)) {
+      // The parser normalizes separators. An absolute query must match the full path.
+      const absolute =
+        rootPath && !path.win32.isAbsolute(normalizedFile)
+          ? path.resolve(rootPath, normalizedFile).replace(/\\/g, '/')
+          : normalizedFile;
+      if ((ignoreCase ? absolute.toLowerCase() : absolute) === requested) return 3;
+      continue;
+    }
     if (key === requested && key.includes('/')) return 3;
     if (
       base === requested ||

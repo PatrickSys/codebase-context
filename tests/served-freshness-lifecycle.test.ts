@@ -7,6 +7,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, expect, it } from 'vitest';
 import { z } from 'zod';
+import {
+  CODEBASE_CONTEXT_DIRNAME,
+  INDEX_META_FILENAME
+} from '../src/constants/codebase-context.js';
+import { resolveIndexArtifact } from '../src/core/index-generation.js';
 import { CodebaseIndexer } from '../src/core/indexer.js';
 import { readIndexMeta } from '../src/core/index-meta.js';
 
@@ -129,16 +134,25 @@ async function connect(projects: string[], env: Record<string, string>, imports:
   return { connected, stderr: () => stderr };
 }
 
+async function readToolPayload(
+  client: Client,
+  name: string,
+  args: Record<string, unknown> = {},
+  timeout?: number
+): Promise<unknown> {
+  const result = await client.callTool({ name, arguments: args }, undefined, { timeout });
+  const text = z.object({ content: z.array(z.object({ text: z.string() })) }).parse(result)
+    .content[0].text;
+  return JSON.parse(text);
+}
+
 async function call(
   client: Client,
   name: string,
   args: Record<string, unknown> = {},
   timeout?: number
 ) {
-  const result = await client.callTool({ name, arguments: args }, undefined, { timeout });
-  const text = z.object({ content: z.array(z.object({ text: z.string() })) }).parse(result)
-    .content[0].text;
-  return payload.parse(JSON.parse(text));
+  return payload.parse(await readToolPayload(client, name, args, timeout));
 }
 
 async function editTree(root: string) {
@@ -148,6 +162,92 @@ async function editTree(root: string) {
   );
   await fs.writeFile(path.join(root, '.gitignore'), '/routes.py\n');
 }
+
+it.each([
+  { damage: 'deleted', artifact: INDEX_META_FILENAME },
+  { damage: 'corrupt', artifact: INDEX_META_FILENAME },
+  { damage: 'deleted', artifact: 'index.json' },
+  { damage: 'corrupt', artifact: 'index.json' },
+  { damage: 'deleted', artifact: 'index' },
+  { damage: 'deleted', artifact: 'index/index-build.json' },
+  { damage: 'corrupt', artifact: 'index/index-build.json' },
+  { damage: 'corrupt', artifact: 'intelligence.json' },
+  { damage: 'corrupt', artifact: 'relationships.json' },
+  { damage: 'corrupt', artifact: 'health.json' },
+  { damage: 'deleted', artifact: 'manifest.json' },
+  { damage: 'corrupt', artifact: 'manifest.json' }
+])(
+  'auto-heals $damage $artifact after serving a build',
+  async ({ damage, artifact }) => {
+    fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-served-freshness-'));
+    const root = await fs.realpath(await createProject('app-1'));
+    const config = path.join(fixture, 'server.json');
+    await fs.writeFile(config, JSON.stringify({ projects: [{ root, skipEmbedding: true }] }));
+    const home = path.join(fixture, 'home');
+    await fs.mkdir(home);
+    await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
+    const { connected } = await connect(
+      [root],
+      {
+        ...process.env,
+        CODEBASE_CONTEXT_CONFIG_PATH: config,
+        CODEBASE_CONTEXT_DEBOUNCE_MS: '60000',
+        HOME: home,
+        USERPROFILE: home
+      },
+      []
+    );
+    const search = () =>
+      readToolPayload(connected, 'search_codebase', {
+        project: root,
+        query: 'catalogLookup',
+        mode: 'full',
+        includeSnippets: true
+      });
+    const oldSource = 'export const catalogLookup = 1;';
+    const expectedResult = (source: string) => ({
+      status: 'success',
+      index: served,
+      project: { indexStatus: 'ready' },
+      results: [
+        expect.objectContaining({
+          file: expect.stringMatching(/catalog\.ts:/),
+          snippet: expect.stringContaining(source)
+        })
+      ]
+    });
+    await expect.poll(search, { timeout: 15000 }).toMatchObject(expectedResult(oldSource));
+    const { buildId } = await readIndexMeta(root);
+
+    const metadata = artifact === INDEX_META_FILENAME;
+    const target = metadata
+      ? path.join(root, CODEBASE_CONTEXT_DIRNAME, INDEX_META_FILENAME)
+      : artifact === 'index/index-build.json'
+        ? path.join(await resolveIndexArtifact(root, 'index'), 'index-build.json')
+        : await resolveIndexArtifact(root, artifact);
+    await fs.access(target);
+    if (damage === 'deleted') await fs.rm(target, { recursive: true });
+    else await fs.writeFile(target, '{');
+
+    // Keep the other rows focused on artifact validation without a source-triggered refresh.
+    const freshSource = metadata ? 'export const catalogLookup = 42;' : oldSource;
+    if (metadata) await fs.writeFile(path.join(root, 'catalog.ts'), `${freshSource}\n`);
+
+    const blocked = await search();
+    expect(blocked).toMatchObject({
+      status: 'indexing',
+      index: { status: 'indexing', confidence: 'low', action: 'rebuild-started' }
+    });
+    expect(blocked).not.toHaveProperty('results');
+    expect(JSON.stringify(blocked)).not.toContain(oldSource);
+    await expect
+      .poll(() => call(connected, 'get_indexing_status', { project: root }), { timeout: 15000 })
+      .toMatchObject({ status: 'ready' });
+    expect(await search()).toMatchObject(expectedResult(freshSource));
+    expect((await readIndexMeta(root)).buildId).not.toBe(buildId);
+  },
+  60000
+);
 
 it.each([
   { name: 'stored index edited before the first call', setup: 'stored' },

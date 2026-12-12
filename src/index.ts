@@ -1102,7 +1102,7 @@ export function registerHandlers(target: Server): void {
 
         const project = projectResolution.project;
         const consumesIndex = (INDEX_CONSUMING_TOOL_NAMES as readonly string[]).includes(name);
-        return await withProjectIndex(project, async (blocked) => {
+        return await withProjectIndex(project, consumesIndex, async (blocked) => {
           if (blocked && consumesIndex) {
             return {
               ...(blocked.status === 'error' ? { isError: true } : {}),
@@ -1649,7 +1649,7 @@ function resolveProjectForResource(): ProjectState | undefined {
 }
 
 async function readProjectContext(project: ProjectState, full: boolean): Promise<string> {
-  return withProjectIndex(project, async (blocked) => {
+  return withProjectIndex(project, false, async (blocked) => {
     if (blocked) return `# Codebase Intelligence\n\n${blocked.message}`;
     return full ? generateFullCodebaseIntelligence(project) : generateCodebaseIntelligence(project);
   });
@@ -1784,7 +1784,8 @@ async function verifyPublishedIndex(
 
 async function reconcileProjectIndex(
   project: ProjectState,
-  watcher: () => Promise<void>
+  watcher: () => Promise<void>,
+  autoHealUnavailable: boolean
 ): Promise<IndexBlock | undefined> {
   while (project.freshnessCheck) await project.freshnessCheck.catch(() => undefined);
   requireLiveWatcher(project, watcher);
@@ -1793,7 +1794,9 @@ async function reconcileProjectIndex(
   const state = project.indexState;
   if (!meta) {
     if (state.status === 'indexing') return buildingIndex;
-    if (project.observedBuildId) {
+    // The pinned absence prevents the tool's integrity gate from serving any index.
+    // Let that gate trigger auto-heal while the project can still start a rebuild.
+    if (project.observedBuildId && (!autoHealUnavailable || state.status === 'error')) {
       return reconnectAfterRepair(state.error ?? 'The published index could not be opened.');
     }
     return;
@@ -1825,6 +1828,7 @@ async function reconcileProjectIndex(
 
 async function withProjectIndex<T>(
   project: ProjectState,
+  autoHealUnavailable: boolean,
   operation: (blocked: IndexBlock | undefined) => Promise<T>
 ): Promise<T> {
   rememberProjectPath(project.rootPath);
@@ -1832,7 +1836,7 @@ async function withProjectIndex<T>(
   const watcher = await ensureProjectWatcher(project, watcherDebounceMs);
   // Read the publication for every request. Verification and readers share this pin.
   return withAvailableIndexSnapshot(project.rootPath, async () =>
-    operation(await reconcileProjectIndex(project, watcher))
+    operation(await reconcileProjectIndex(project, watcher, autoHealUnavailable))
   );
 }
 
@@ -2273,7 +2277,7 @@ async function startHttp(explicitPort?: number): Promise<void> {
     await refreshDiscoveredProjectsForKnownRoots();
     const startupRoots = getKnownRootPaths();
     if (startupRoots.length === 1) {
-      await withProjectIndex(getOrCreateProject(startupRoots[0]), async () => undefined);
+      await withProjectIndex(getOrCreateProject(startupRoots[0]), false, async () => undefined);
       setActiveProject(startupRoots[0]);
     }
   }

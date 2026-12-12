@@ -216,6 +216,7 @@ describe('index preview enumeration', () => {
     { setting: 'true', eligible: [] },
     { setting: 'false', eligible: ['generated.ts'] },
     { setting: 'included true after false', eligible: [] },
+    { setting: 'home include after relative include', eligible: [] },
     { setting: 'nested included false after true', eligible: ['generated.ts'] },
     { setting: 'false after included true', eligible: ['generated.ts'] },
     { setting: 'include cycle', eligible: [] },
@@ -226,6 +227,7 @@ describe('index preview enumeration', () => {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'indexer-preview-no-git-'));
     execFileSync('git', ['init', '--quiet'], { cwd: root });
     const config = path.join(root, '.git', 'config');
+    const fixtureHome = path.join(root, '.git', 'home');
     if (setting === 'unreadable') {
       await fs.unlink(config);
       await fs.mkdir(config);
@@ -234,6 +236,11 @@ describe('index preview enumeration', () => {
     } else if (setting === 'included true after false') {
       await fs.writeFile(config, '[core]\nignorecase=false\n[include]\npath=case.inc\n');
       await fs.writeFile(path.join(root, '.git/case.inc'), '[core]\nignorecase=true\n');
+    } else if (setting === 'home include after relative include') {
+      await fs.writeFile(config, '[include]\npath=case.inc\npath=~/override.inc\n');
+      await fs.writeFile(path.join(root, '.git/case.inc'), '[core]\nignorecase=false\n');
+      await fs.mkdir(fixtureHome);
+      await fs.writeFile(path.join(fixtureHome, 'override.inc'), '[core]\nignorecase=true\n');
     } else if (setting === 'nested included false after true') {
       await fs.writeFile(config, '[core]\nignorecase=true\n[include]\npath=rules/case.inc\n');
       await fs.mkdir(path.join(root, '.git/rules'));
@@ -257,6 +264,7 @@ describe('index preview enumeration', () => {
     // Inject a real ENOENT at launch, after setting up the repository with Git.
     vi.stubEnv('PATH', root);
     try {
+      if (setting === 'home include after relative include') vi.stubEnv('HOME', fixtureHome);
       expect(() => execFileSync('git', ['--version'], { cwd: root })).toThrow(
         expect.objectContaining({ code: 'ENOENT' })
       );

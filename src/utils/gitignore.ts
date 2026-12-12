@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promises as fs } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import ignore, { type Ignore } from 'ignore';
@@ -38,8 +39,11 @@ async function readLocalConfig(file: string, settings: LocalSettings, depth = 0)
     // Bare booleans are true. An explicit empty value is false.
     const value = setting[2]?.trim().replace(/^"(.*)"$/, '$1') ?? 'true';
     if (section === 'include' && key === 'path') {
-      // Includes take effect at this line, relative to the file containing it.
-      await readLocalConfig(path.resolve(path.dirname(file), value), settings, depth + 1);
+      // Read includes in place so later settings can override them.
+      const includePath = value.startsWith('~/')
+        ? path.join(process.env.HOME || homedir(), value.slice(2))
+        : path.resolve(path.dirname(file), value);
+      await readLocalConfig(includePath, settings, depth + 1);
     } else if (section === 'core' && key === 'ignorecase') {
       settings.ignoreCase = localBoolean(value);
     } else if (section === 'extensions' && key === 'worktreeconfig') {

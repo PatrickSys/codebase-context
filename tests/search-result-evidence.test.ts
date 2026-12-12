@@ -144,6 +144,17 @@ export const sessionStore = {
 };
 `;
 
+it('keeps an exact qualified method confident when its name resembles an extension', async () => {
+  await index({ 'sessionStore.js': "export const sessionStore = {\n  json() { return 'd'; }\n};" });
+  const full = await search('sessionStore.json');
+  expect(full.results[0]).toMatchObject({
+    file: expect.stringMatching(/sessionStore\.js:2-2$/),
+    scope: 'sessionStore.json',
+    snippet: expect.stringContaining("json() { return 'd'; }")
+  });
+  expect(full.searchQuality.status).toBe('ok');
+});
+
 it('selects the qualified method before collapsing sibling hits in one file', async () => {
   await index({ 'cache.js': stores });
   const full = await search('sessionStore.refresh');

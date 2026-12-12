@@ -20,6 +20,19 @@ function makeResult(filePath: string, score: number): SearchResult {
 }
 
 describe('assessSearchQuality', () => {
+  it('preserves the score of an exact dotted symbol without excusing a wrong file', () => {
+    const hit = makeResult('src/sessionStore.js', 0.6);
+    hit.startLine = hit.endLine = 2;
+    hit.metadata.symbolPath = ['sessionStore', 'json'];
+    expect(assessSearchQuality('sessionStore.json', [hit])).toMatchObject({
+      status: 'ok',
+      confidence: 0.6
+    });
+    for (const query of ['other.json', 'src/sessionStore.json', 'other.js sessionStore.json']) {
+      expect(assessSearchQuality(query, [hit]).status).toBe('low_confidence');
+    }
+  });
+
   it('returns low confidence when no results are returned', () => {
     const quality = assessSearchQuality('find authentication flow', []);
 

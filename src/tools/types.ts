@@ -1,6 +1,7 @@
-import type { CodebaseIndexer } from '../core/indexer.js';
-import type { IndexingStats } from '../types/index.js';
+import type { IndexState } from '../core/index-freshness.js';
 import type { SearchSourceCoverage } from '../core/search.js';
+
+export type { IndexState } from '../core/index-freshness.js';
 
 export interface DecisionCard {
   ready: boolean;
@@ -42,14 +43,6 @@ export interface ProjectDescriptor {
   active: boolean;
   source: 'root' | 'subdirectory' | 'ad_hoc';
   indexStatus: 'idle' | 'indexing' | 'ready' | 'error';
-}
-
-export interface IndexState {
-  status: 'idle' | 'indexing' | 'ready' | 'error';
-  lastIndexed?: Date;
-  stats?: IndexingStats;
-  error?: string;
-  indexer?: CodebaseIndexer;
 }
 
 export interface ToolContext {

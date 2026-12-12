@@ -10,8 +10,9 @@ import {
 } from './constants/codebase-context.js';
 import { createAutoRefreshController } from './core/auto-refresh.js';
 import type { AutoRefreshController } from './core/auto-refresh.js';
+import { IndexFreshness, type IndexState } from './core/index-freshness.js';
 import type { ProjectConfig } from './server/config.js';
-import type { ToolPaths, IndexState } from './tools/types.js';
+import type { ToolPaths } from './tools/types.js';
 
 export interface ProjectRuntimeOverrides {
   /** Explicit embedding mode; absent preserves the recorded project mode. */
@@ -32,10 +33,10 @@ export interface ProjectState {
   indexState: IndexState;
   autoRefresh: AutoRefreshController;
   initPromise?: Promise<void>;
-  /** A published index cannot be served until the first startup refresh succeeds. */
-  startupReconciliationPending?: boolean;
   stopWatcher?: () => Promise<void>;
+  watcherReady?: Promise<void>;
   watcherClosePromise?: Promise<void>;
+  indexFreshness: IndexFreshness;
   runtimeOverrides: ProjectRuntimeOverrides;
 }
 
@@ -90,6 +91,7 @@ export function createProjectState(rootPath: string): ProjectState {
     paths: makePaths(rootPath),
     indexState: { status: 'idle' },
     autoRefresh: createAutoRefreshController(),
+    indexFreshness: new IndexFreshness(),
     runtimeOverrides: {}
   };
 }
@@ -122,16 +124,17 @@ export function stopProjectWatcher(project: ProjectState): Promise<void> {
   const stop = project.stopWatcher;
   if (!stop) return Promise.resolve();
 
+  delete project.stopWatcher;
+  delete project.watcherReady;
+  project.indexFreshness.invalidate();
   let closing: Promise<void>;
   try {
     closing = Promise.resolve(stop());
   } catch (error) {
     console.error(`[file-watcher] Failed to close watcher for ${project.rootPath}:`, error);
-    delete project.stopWatcher;
     return Promise.resolve();
   }
 
-  delete project.stopWatcher;
   project.watcherClosePromise = closing
     .catch((error: unknown) => {
       console.error(`[file-watcher] Failed to close watcher for ${project.rootPath}:`, error);

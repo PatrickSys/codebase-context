@@ -499,15 +499,14 @@ export class CodebaseIndexer {
     }
   }
 
-  /** Compare startup inputs against a pinned publication without acquiring the writer lease. */
+  /** Compare current inputs against a pinned publication without acquiring the writer lease. */
   async hasStoredInputChanges(meta: IndexMeta): Promise<boolean> {
     const storedSkipEmbedding = meta.artifacts.vectorDb.embeddingEnabled === false;
     const skipEmbedding = this.explicitSkipEmbedding ?? storedSkipEmbedding;
     const indexingInputs = this.getIndexingInputs(await this.resolveProjectOptions());
     if (this.getSettingsMismatch(meta, skipEmbedding, indexingInputs)) return true;
 
-    const manifest = await readReferenceManifest(this.rootPath, meta).catch(() => null);
-    if (!manifest) return false;
+    const manifest = await readReferenceManifest(this.rootPath, meta);
 
     const scan = await this.scanFiles(false);
     const { selected } = selectFilesForIndex(scan.files);

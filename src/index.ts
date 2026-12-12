@@ -1029,9 +1029,12 @@ export function registerHandlers(target: Server): void {
 
           return result;
         };
-        return await (consumesIndex || name === 'get_indexing_status'
-          ? withProjectIndex(project, invoke, consumesIndex ? 'read' : 'status')
-          : invoke());
+        if (consumesIndex || name === 'get_indexing_status') {
+          return await withProjectIndex(project, invoke, consumesIndex ? 'read' : 'status');
+        }
+        // Manual refresh starts watching after reserving the writer.
+        if (name !== 'refresh_index') await watchProject(project);
+        return await invoke();
       } catch (error) {
         return {
           content: [

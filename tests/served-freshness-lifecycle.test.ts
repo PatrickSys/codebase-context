@@ -981,6 +981,28 @@ describe('publication lifecycle', { timeout: 60000 }, () => {
     }
   );
 
+  it.each(['get_memory', 'get_style_guide'])(
+    'auto-refreshes edits after a first call to %s',
+    async (name) => {
+      await fs.writeFile(
+        path.join(root, 'STYLE_GUIDE.md'),
+        '## Naming\n\nUse descriptive names.\n'
+      );
+      const original = await publish();
+      const s = await open();
+      expect(await call(s.connected, name)).toMatchObject({ status: 'success' });
+      expect((await readIndexMeta(root)).buildId).toBe(original.buildId);
+
+      await edit(3);
+      await expect
+        .poll(async () => (await readIndexMeta(root)).buildId, poll)
+        .not.toBe(original.buildId);
+      expect(await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf-8')).toContain(
+        'export const catalogLookup = 3;'
+      );
+    }
+  );
+
   it('auto-refreshes edits after a first-call manual build', async () => {
     await publish();
     const s = await open();

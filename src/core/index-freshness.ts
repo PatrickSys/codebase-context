@@ -37,12 +37,13 @@ interface ProjectIndex {
 }
 
 interface IndexVerification {
-  autoHealUnavailable: boolean;
   hasStoredInputChanges(meta: IndexMeta): Promise<boolean>;
-  rebuild(incrementalOnly: boolean): void;
+  refresh(): void;
+  recover(): void;
 }
 
-export type IndexBlock = { status: 'indexing' | 'error'; message: string };
+export type IndexBlock = { status: 'indexing' | 'error'; message: string; index?: IndexSignal };
+export const indexRebuildMessage = 'Index rebuild in progress. Check indexing status, then retry.';
 const buildingIndex: IndexBlock = {
   status: 'indexing',
   message: 'Index build in progress. Check indexing status, then retry.'
@@ -73,12 +74,33 @@ interface IndexIntegrity {
   rebuild(): void;
 }
 
+async function validatePublicationArtifacts(rootPath: string, meta: IndexMeta): Promise<void> {
+  try {
+    await validateIndexArtifacts(rootPath, meta);
+  } catch (error) {
+    if (error instanceof IndexCorruptedError) throw error;
+    throw new IndexCorruptedError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+function recoverCorruptIndex(reason: string, rebuild: () => void): IndexSignal {
+  console.error(`[Index] ${reason}`);
+  console.error('[Auto-Heal] Triggering background re-index...');
+  rebuild();
+  return {
+    status: 'indexing',
+    confidence: 'low',
+    action: 'rebuild-started',
+    reason: `Auto-heal triggered: ${reason}`
+  };
+}
+
 async function requireValidIndex(
   rootPath: string,
   integrity: IndexIntegrity
 ): Promise<IndexSignal> {
   const meta = await readIndexMeta(rootPath);
-  await validateIndexArtifacts(rootPath, meta);
+  await validatePublicationArtifacts(rootPath, meta);
 
   const requestedSkipEmbedding = integrity.requestedSkipEmbedding();
   if (
@@ -128,19 +150,7 @@ export async function ensureValidIndexOrAutoHeal(
     return await requireValidIndex(project.rootPath, integrity);
   } catch (error) {
     if (error instanceof IndexCorruptedError) {
-      const reason = error.message;
-      console.error(`[Index] ${reason}`);
-      console.error('[Auto-Heal] Triggering background re-index...');
-
-      // Fire-and-forget: don't block the tool call
-      integrity.rebuild();
-
-      return {
-        status: 'indexing',
-        confidence: 'low',
-        action: 'rebuild-started',
-        reason: `Auto-heal triggered: ${reason}`
-      };
+      return recoverCorruptIndex(error.message, integrity.rebuild);
     }
 
     throw error;
@@ -154,9 +164,15 @@ export class IndexFreshness {
   private observedBuildId?: string;
   /** Source inputs verified for this publication after this watcher became live. */
   private proof?: { buildId: string; watcher: IndexWatcher; changeRevision: number };
+  private recoveryBuildId?: string | null;
 
   recordBuild(buildId?: string): void {
     if (buildId) this.observedBuildId = buildId;
+    delete this.recoveryBuildId;
+  }
+
+  recordRecoveryAttempt(rootPath: string): void {
+    this.recoveryBuildId = currentIndexSnapshot(rootPath)?.meta.buildId ?? null;
   }
 
   invalidate(): void {
@@ -173,69 +189,111 @@ export class IndexFreshness {
     return true;
   }
 
-  withSnapshot<T>(
+  async withSnapshot<T>(
     project: ProjectIndex,
     watcher: IndexWatcher,
     verification: IndexVerification,
     operation: (blocked: IndexBlock | undefined) => Promise<T>
   ): Promise<T> {
     // Read the publication for every request. Verification and readers share this pin.
-    return withAvailableIndexSnapshot(project.rootPath, async () =>
-      operation(await this.reconcileProjectIndex(project, watcher, verification))
-    );
+    let snapshotEntered = false;
+    try {
+      return await withAvailableIndexSnapshot(project.rootPath, async () => {
+        snapshotEntered = true;
+        return operation(await this.reconcileProjectIndex(project, watcher, verification));
+      });
+    } catch (error) {
+      if (snapshotEntered || !(error instanceof IndexCorruptedError)) throw error;
+      requireLiveWatcher(project, watcher);
+      return operation(this.recoverInvalidIndex(project, verification, error.message));
+    }
+  }
+
+  private recoverInvalidIndex(
+    project: ProjectIndex,
+    verification: IndexVerification,
+    reason: string
+  ): IndexBlock {
+    this.invalidate();
+    const state = project.indexState;
+    if (state.status === 'indexing') return buildingIndex;
+    // Keep a rebuild's own error visible instead of restarting it on each poll.
+    if (
+      state.status === 'error' &&
+      this.recoveryBuildId === (currentIndexSnapshot(project.rootPath)?.meta.buildId ?? null)
+    ) {
+      return { status: 'error', message: state.error ?? 'Index recovery failed.' };
+    }
+    this.recordRecoveryAttempt(project.rootPath);
+    return {
+      status: 'indexing',
+      message: indexRebuildMessage,
+      index: recoverCorruptIndex(reason, verification.recover)
+    };
   }
 
   private async verifyPublishedIndex(
     project: ProjectIndex,
     watcher: IndexWatcher,
     meta: IndexMeta,
-    verification: IndexVerification
+    verification: IndexVerification,
+    alreadyVerified: boolean
   ): Promise<IndexBlock | undefined> {
     const state = project.indexState;
     const recovering = state.status === 'error';
     const replacing = this.observedBuildId !== undefined && this.observedBuildId !== meta.buildId;
+    const retainError = recovering && this.observedBuildId === meta.buildId;
     const legacy = meta.artifacts.keywordIndex.path === KEYWORD_INDEX_FILENAME;
     let verificationPasses = 0;
     let changeRevision: number;
     let changedDuringVerification: boolean;
     let hasInputChanges: boolean;
-    let incremental: boolean;
     let failure: string | undefined;
 
     do {
       verificationPasses++;
       changeRevision = project.autoRefresh.changeRevision;
       hasInputChanges = false;
-      incremental = true;
       failure = undefined;
       try {
         if (recovering || replacing) {
-          await validateIndexArtifacts(project.rootPath, meta);
-          if (meta.artifacts.vectorDb.embeddingEnabled !== false) {
-            assertEmbeddingRuntimeAvailable();
-            assertStorageRuntimeAvailable();
-          }
+          await validatePublicationArtifacts(project.rootPath, meta);
         }
 
-        // Flat indexes retain their existing reader validation. They cannot establish
-        // freshness for a replacement in a session that already saw a publication.
-        if (legacy && (recovering || replacing)) {
-          failure = 'The replacement index has no generation to verify.';
-        } else if (!legacy) {
+        if (legacy && (recovering || replacing) && !retainError) {
+          throw new IndexCorruptedError('The replacement index has no generation to verify.');
+        }
+        if (!legacy && (!alreadyVerified || this.proof?.changeRevision !== changeRevision)) {
           hasInputChanges = await verification.hasStoredInputChanges(meta);
         }
-      } catch (error) {
-        if (!recovering && !replacing && error instanceof IndexCorruptedError) {
-          hasInputChanges = true;
-          incremental = false;
-        } else {
-          failure = error instanceof Error ? error.message : String(error);
+        if (
+          (recovering || replacing) &&
+          !retainError &&
+          meta.artifacts.vectorDb.embeddingEnabled !== false
+        ) {
+          assertEmbeddingRuntimeAvailable();
+          assertStorageRuntimeAvailable();
         }
+      } catch (error) {
+        if (error instanceof IndexCorruptedError) {
+          requireLiveWatcher(project, watcher);
+          return this.recoverInvalidIndex(project, verification, error.message);
+        }
+        failure = error instanceof Error ? error.message : String(error);
       }
       requireLiveWatcher(project, watcher);
       changedDuringVerification = changeRevision !== project.autoRefresh.changeRevision;
     } while (changedDuringVerification && verificationPasses < 3);
 
+    if (retainError) {
+      if (
+        alreadyVerified &&
+        !changedDuringVerification &&
+        this.proof?.changeRevision === changeRevision
+      )
+        return;
+      return { status: 'error', message: state.error ?? 'Index verification failed.' };
+    }
     this.observedBuildId = meta.buildId;
     if (!changedDuringVerification && (failure || (hasInputChanges && recovering))) {
       const reason = failure ?? 'The replacement index does not match the current project inputs.';
@@ -250,13 +308,14 @@ export class IndexFreshness {
     }
     if (changedDuringVerification || hasInputChanges) {
       delete this.proof;
-      if (state.status !== 'indexing') verification.rebuild(incremental);
+      if (state.status !== 'indexing') verification.refresh();
       return checkingIndex;
     }
 
     project.autoRefresh.reset();
     this.proof = { buildId: meta.buildId, watcher, changeRevision };
     if (state.status !== 'indexing' && (recovering || replacing)) {
+      delete this.recoveryBuildId;
       delete state.error;
       delete state.indexer;
       delete state.stats;
@@ -277,30 +336,25 @@ export class IndexFreshness {
     const state = project.indexState;
     if (!meta) {
       if (state.status === 'indexing') return buildingIndex;
-      // The pinned absence prevents the tool's integrity gate from serving any index.
-      // Let that gate trigger auto-heal while the project can still start a rebuild.
-      if (this.observedBuildId && (!verification.autoHealUnavailable || state.status === 'error')) {
-        return reconnectAfterRepair(state.error ?? 'The published index could not be opened.');
+      if (this.observedBuildId) {
+        return this.recoverInvalidIndex(
+          project,
+          verification,
+          'The published index could not be opened.'
+        );
       }
       return;
     }
 
     const proof = this.proof;
-    if (
+    const alreadyVerified =
       proof?.buildId === meta.buildId &&
       proof.watcher === watcher &&
-      proof.changeRevision === project.autoRefresh.changeRevision
-    ) {
-      return;
-    }
-    if (this.observedBuildId === meta.buildId) {
-      if (state.status === 'indexing') return checkingIndex;
-      if (state.status === 'error') {
-        return { status: 'error', message: state.error ?? 'Index verification failed.' };
-      }
-    }
+      proof.changeRevision === project.autoRefresh.changeRevision;
+    if (alreadyVerified && state.status !== 'error') return;
+    if (this.observedBuildId === meta.buildId && state.status === 'indexing') return checkingIndex;
 
-    const check = this.verifyPublishedIndex(project, watcher, meta, verification);
+    const check = this.verifyPublishedIndex(project, watcher, meta, verification, alreadyVerified);
     this.check = check;
     try {
       return await check;

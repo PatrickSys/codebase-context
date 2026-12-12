@@ -163,43 +163,61 @@ async function editTree(root: string) {
   await fs.writeFile(path.join(root, '.gitignore'), '/routes.py\n');
 }
 
-it.each([
+const publicationDamage = [
   { damage: 'deleted', artifact: INDEX_META_FILENAME },
   { damage: 'corrupt', artifact: INDEX_META_FILENAME },
-  { damage: 'deleted', artifact: 'index.json' },
   { damage: 'corrupt', artifact: 'index.json' },
-  { damage: 'deleted', artifact: 'index' },
   { damage: 'deleted', artifact: 'index/index-build.json' },
-  { damage: 'corrupt', artifact: 'index/index-build.json' },
-  { damage: 'corrupt', artifact: 'intelligence.json' },
-  { damage: 'corrupt', artifact: 'relationships.json' },
-  { damage: 'corrupt', artifact: 'health.json' },
-  { damage: 'deleted', artifact: 'manifest.json' },
   { damage: 'corrupt', artifact: 'manifest.json' }
+];
+
+it.each([
+  ...['after serving a build', 'after external replacement', 'during external repair'].flatMap(
+    (publication) => publicationDamage.map((damage) => ({ ...damage, publication }))
+  ),
+  ...[
+    { damage: 'deleted', artifact: 'index.json' },
+    { damage: 'deleted', artifact: 'index' },
+    { damage: 'corrupt', artifact: 'index/index-build.json' },
+    { damage: 'corrupt', artifact: 'intelligence.json' },
+    { damage: 'corrupt', artifact: 'relationships.json' },
+    { damage: 'corrupt', artifact: 'health.json' },
+    { damage: 'deleted', artifact: 'manifest.json' }
+  ].map((damage) => ({ ...damage, publication: 'after serving a build' })),
+  { damage: 'corrupt', artifact: 'index.json', publication: 'after a rejected replacement' },
+  { damage: 'corrupt', artifact: 'index.json', publication: 'at generation capacity' },
+  { damage: 'deleted', artifact: INDEX_META_FILENAME, publication: 'without a configured mode' }
 ])(
-  'auto-heals $damage $artifact after serving a build',
-  async ({ damage, artifact }) => {
+  'auto-heals $damage $artifact $publication',
+  async ({ damage, artifact, publication }) => {
     fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-served-freshness-'));
     const root = await fs.realpath(await createProject('app-1'));
     const config = path.join(fixture, 'server.json');
-    await fs.writeFile(config, JSON.stringify({ projects: [{ root, skipEmbedding: true }] }));
+    const unconfigured = publication === 'without a configured mode';
+    await fs.writeFile(
+      config,
+      JSON.stringify({ projects: [{ root, skipEmbedding: unconfigured ? undefined : true }] })
+    );
     const home = path.join(fixture, 'home');
     await fs.mkdir(home);
     await new CodebaseIndexer({ rootPath: root, config: { skipEmbedding: true } }).index();
-    const { connected } = await connect(
+    const env = {
+      ...process.env,
+      CODEBASE_CONTEXT_CONFIG_PATH: config,
+      CODEBASE_CONTEXT_DEBOUNCE_MS: '60000',
+      EMBEDDING_PROVIDER: 'transformers',
+      HOME: home,
+      USERPROFILE: home
+    };
+    const repairing = publication === 'during external repair';
+    const rejectReplacement = repairing || publication === 'after a rejected replacement';
+    const { connected, stderr } = await connect(
       [root],
-      {
-        ...process.env,
-        CODEBASE_CONTEXT_CONFIG_PATH: config,
-        CODEBASE_CONTEXT_DEBOUNCE_MS: '60000',
-        HOME: home,
-        USERPROFILE: home
-      },
-      []
+      env,
+      rejectReplacement ? [withoutLanceDb] : []
     );
     const search = () =>
       readToolPayload(connected, 'search_codebase', {
-        project: root,
         query: 'catalogLookup',
         mode: 'full',
         includeSnippets: true
@@ -217,6 +235,35 @@ it.each([
       ]
     });
     await expect.poll(search, { timeout: 15000 }).toMatchObject(expectedResult(oldSource));
+    const original = await readIndexMeta(root);
+    const atCapacity = publication === 'at generation capacity';
+    const generations = path.dirname(path.dirname(await resolveIndexArtifact(root, 'index.json')));
+    const unknownGenerations = [
+      path.join(generations, 'unknown-a'),
+      path.join(generations, 'unknown-b')
+    ];
+    if (atCapacity) {
+      for (const directory of unknownGenerations) await fs.mkdir(directory);
+    }
+    const publishReplacement = () =>
+      run(root, [entrypoint, 'reindex', '--no-embeddings', '--json'], env);
+    if (rejectReplacement) {
+      run(root, [modeFixture, root, 'semantic'], env);
+      expect(await search()).toMatchObject({
+        status: 'error',
+        message: expect.stringContaining('@lancedb/lancedb')
+      });
+      if (repairing) {
+        // Free the superseded build so metadata recovery has room to publish.
+        await fs.rm(path.dirname(await resolveIndexArtifact(root, 'index.json', original)), {
+          recursive: true
+        });
+      }
+    }
+    if (publication === 'after external replacement' || repairing) {
+      publishReplacement();
+      expect((await readIndexMeta(root)).buildId).not.toBe(original.buildId);
+    }
     const { buildId } = await readIndexMeta(root);
 
     const metadata = artifact === INDEX_META_FILENAME;
@@ -229,9 +276,10 @@ it.each([
     if (damage === 'deleted') await fs.rm(target, { recursive: true });
     else await fs.writeFile(target, '{');
 
-    // Keep the other rows focused on artifact validation without a source-triggered refresh.
-    const freshSource = metadata ? 'export const catalogLookup = 42;' : oldSource;
-    if (metadata) await fs.writeFile(path.join(root, 'catalog.ts'), `${freshSource}\n`);
+    // Keep replacement and repair damage independent of source edits.
+    const editSource = metadata && publication === 'after serving a build';
+    const freshSource = editSource ? 'export const catalogLookup = 42;' : oldSource;
+    if (editSource) await fs.writeFile(path.join(root, 'catalog.ts'), `${freshSource}\n`);
 
     const blocked = await search();
     expect(blocked).toMatchObject({
@@ -240,11 +288,33 @@ it.each([
     });
     expect(blocked).not.toHaveProperty('results');
     expect(JSON.stringify(blocked)).not.toContain(oldSource);
+    if (unconfigured || atCapacity) {
+      const safeguard = unconfigured
+        ? 'Cannot recover embedding mode safely'
+        : 'occupy the three-generation capacity';
+      await expect
+        .poll(() => call(connected, 'get_indexing_status', { project: root }), { timeout: 15000 })
+        .toMatchObject({
+          status: 'error',
+          error: expect.stringContaining(safeguard)
+        });
+      expect(await search()).toMatchObject({
+        status: 'error',
+        message: expect.stringContaining(safeguard)
+      });
+      expect(stderr().match(/Indexing \(full\):/g)).toHaveLength(1);
+      if (atCapacity) {
+        for (const directory of unknownGenerations) await fs.rmdir(directory);
+      }
+      publishReplacement();
+    }
     await expect
       .poll(() => call(connected, 'get_indexing_status', { project: root }), { timeout: 15000 })
       .toMatchObject({ status: 'ready' });
     expect(await search()).toMatchObject(expectedResult(freshSource));
-    expect((await readIndexMeta(root)).buildId).not.toBe(buildId);
+    const recovered = await readIndexMeta(root);
+    expect(recovered.buildId).not.toBe(buildId);
+    expect(recovered.buildId).not.toBe(original.buildId);
   },
   60000
 );

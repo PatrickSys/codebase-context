@@ -33,6 +33,7 @@ import { PKG_VERSION } from './package-version.js';
 import { startFileWatcher } from './core/file-watcher.js';
 import {
   ensureValidIndexOrAutoHeal,
+  indexRebuildMessage,
   requireLiveWatcher,
   type IndexBlock
 } from './core/index-freshness.js';
@@ -673,14 +674,16 @@ function buildProjectSelectionError(
   };
 }
 
-function createToolContext(project: ProjectState): ToolContext {
+function createToolContext(project: ProjectState, consumesIndex: boolean): ToolContext {
   return {
     indexState: project.indexState,
     paths: project.paths,
     rootPath: project.rootPath,
     project: buildProjectDescriptor(project.rootPath),
-    performIndexing: (incrementalOnly, _reason, skipEmbedding) =>
-      performIndexing(project, incrementalOnly, skipEmbedding),
+    performIndexing: (incrementalOnly, _reason, skipEmbedding) => {
+      if (consumesIndex) project.indexFreshness.recordRecoveryAttempt(project.rootPath);
+      return performIndexing(project, incrementalOnly, skipEmbedding);
+    },
     listProjects: () => listProjectDescriptors(),
     getActiveProject: () => getActiveProjectDescriptor()
   };
@@ -1029,7 +1032,7 @@ export function registerHandlers(target: Server): void {
 
         const project = projectResolution.project;
         const consumesIndex = (INDEX_CONSUMING_TOOL_NAMES as readonly string[]).includes(name);
-        return await withProjectIndex(project, consumesIndex, async (blocked) => {
+        return await withProjectIndex(project, async (blocked) => {
           if (blocked && consumesIndex) {
             return {
               ...(blocked.status === 'error' ? { isError: true } : {}),
@@ -1039,6 +1042,7 @@ export function registerHandlers(target: Server): void {
                   text: JSON.stringify({
                     status: blocked.status,
                     message: blocked.message,
+                    index: blocked.index,
                     project: {
                       ...buildProjectDescriptor(project.rootPath),
                       indexStatus: blocked.status
@@ -1087,7 +1091,10 @@ export function registerHandlers(target: Server): void {
             indexSignal = await ensureValidIndexOrAutoHeal(project, {
               requestedSkipEmbedding: () =>
                 project.runtimeOverrides.skipEmbedding ?? bootstrapSkipEmbedding,
-              rebuild: () => void performIndexing(project)
+              rebuild: () => {
+                project.indexFreshness.recordRecoveryAttempt(project.rootPath);
+                void performIndexing(project);
+              }
             });
             if (indexSignal.action === 'rebuild-started') {
               return {
@@ -1096,7 +1103,7 @@ export function registerHandlers(target: Server): void {
                     type: 'text',
                     text: JSON.stringify({
                       status: 'indexing',
-                      message: 'Index rebuild in progress. Check indexing status, then retry.',
+                      message: indexRebuildMessage,
                       index: indexSignal
                     })
                   }
@@ -1105,7 +1112,7 @@ export function registerHandlers(target: Server): void {
             }
           }
 
-          const ctx = createToolContext(project);
+          const ctx = createToolContext(project, consumesIndex);
           if (blocked && name === 'get_indexing_status') {
             ctx.indexState = {
               ...ctx.indexState,
@@ -1580,7 +1587,7 @@ function resolveProjectForResource(): ProjectState | undefined {
 }
 
 async function readProjectContext(project: ProjectState, full: boolean): Promise<string> {
-  return withProjectIndex(project, false, async (blocked) => {
+  return withProjectIndex(project, async (blocked) => {
     if (blocked) return `# Codebase Intelligence\n\n${blocked.message}`;
     return full ? generateFullCodebaseIntelligence(project) : generateCodebaseIntelligence(project);
   });
@@ -1612,7 +1619,6 @@ async function ensureProjectInitialized(project: ProjectState): Promise<void> {
 
 async function withProjectIndex<T>(
   project: ProjectState,
-  autoHealUnavailable: boolean,
   operation: (blocked: IndexBlock | undefined) => Promise<T>
 ): Promise<T> {
   rememberProjectPath(project.rootPath);
@@ -1622,9 +1628,9 @@ async function withProjectIndex<T>(
     project,
     watcher,
     {
-      autoHealUnavailable,
       hasStoredInputChanges: (meta) => createProjectIndexer(project).hasStoredInputChanges(meta),
-      rebuild: (incremental) => void performIndexing(project, incremental, undefined, true)
+      refresh: () => void performIndexing(project, true, undefined, true),
+      recover: () => void performIndexing(project)
     },
     operation
   );
@@ -2058,7 +2064,7 @@ async function startHttp(explicitPort?: number): Promise<void> {
     await refreshDiscoveredProjectsForKnownRoots();
     const startupRoots = getKnownRootPaths();
     if (startupRoots.length === 1) {
-      await withProjectIndex(getOrCreateProject(startupRoots[0]), false, async () => undefined);
+      await withProjectIndex(getOrCreateProject(startupRoots[0]), async () => undefined);
       setActiveProject(startupRoots[0]);
     }
   }

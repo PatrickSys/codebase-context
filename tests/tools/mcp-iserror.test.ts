@@ -155,6 +155,37 @@ describe('MCP tool error flags', () => {
     });
   });
 
+  it('keeps an acknowledged file scope readable across later appends', async () => {
+    const args = {
+      type: 'decision',
+      category: 'tooling',
+      memory: 'Use pnpm',
+      reason: 'Keep installs consistent',
+      scope: { kind: 'file', file: './ ./' }
+    };
+    const saved = { ...args, id: '7e7e3d901eb3', scope: { kind: 'file', file: ' ./' } };
+    expectToolSuccess(await dispatchTool('remember', args, ctx));
+    const read = await dispatchTool('get_memory', {}, ctx);
+    expectToolSuccess(read);
+    expect(JSON.parse(read.content?.[0].text ?? '{}')).toMatchObject({
+      count: 1,
+      memories: [saved]
+    });
+
+    expectToolSuccess(await dispatchTool('remember', memory, ctx));
+    const retry = await dispatchTool('remember', args, ctx);
+    expect(JSON.parse(retry.content?.[0].text ?? '{}')).toMatchObject({
+      status: 'info',
+      memory: saved
+    });
+    const after = await dispatchTool('get_memory', {}, ctx);
+    expect(JSON.parse(after.content?.[0].text ?? '{}')).toMatchObject({
+      status: 'success',
+      count: 2,
+      memories: [saved, memory]
+    });
+  });
+
   it('does not read an incomplete stored scope as global', async () => {
     const entry = {
       ...memory,

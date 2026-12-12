@@ -5,13 +5,18 @@ export function createVisibilityCheck(
   program: TSESTree.Program,
   target: 'module' | 'global'
 ): (node: TSESTree.Node, name: string) => boolean {
+  const { resolve } = createLexicalScope(program, target === 'global');
+  return (node, name) => !resolve(node, name);
+}
+
+export function createLexicalScope(program: TSESTree.Program, includeModule = true) {
   const parents = new Map<TSESTree.Node, TSESTree.Node>();
-  const bindings = new Map<TSESTree.Node, Set<string>>();
+  const bindings = new Map<TSESTree.Node, Map<string, TSESTree.Identifier>>();
   const addBinding = (scope: TSESTree.Node | undefined, pattern: TSESTree.Node | null) => {
     if (!scope || !pattern) return;
     let names = bindings.get(scope);
     if (!names) {
-      names = new Set();
+      names = new Map();
       bindings.set(scope, names);
     }
     addBindingNames(pattern, names);
@@ -67,20 +72,26 @@ export function createVisibilityCheck(
     }
   });
 
-  return (node, name) => {
+  const resolve = (node: TSESTree.Node, name: string): TSESTree.Identifier | undefined => {
     let child = node;
     for (let scope = parents.get(child); scope; scope = parents.get(scope)) {
-      if (scope === program && target === 'module') break;
-      if (
-        bindings.get(scope)?.has(name) &&
-        (scope.type !== 'SwitchStatement' || child.type === 'SwitchCase')
-      ) {
-        return false;
+      if (scope === program && !includeModule) break;
+      if (scope.type !== 'SwitchStatement' || child.type === 'SwitchCase') {
+        const binding = bindings.get(scope)?.get(name);
+        if (binding) return binding;
       }
       child = scope;
     }
-    return true;
   };
+  const constInitializer = (binding: TSESTree.Identifier): TSESTree.Expression | undefined => {
+    const declarator = parents.get(binding);
+    if (declarator?.type !== 'VariableDeclarator' || declarator.id !== binding) return undefined;
+    const declaration = parents.get(declarator);
+    if (declaration?.type === 'VariableDeclaration' && declaration.kind === 'const') {
+      return declarator.init ?? undefined;
+    }
+  };
+  return { resolve, constInitializer, parentOf: (node: TSESTree.Node) => parents.get(node) };
 }
 
 function declarationScope(
@@ -113,10 +124,10 @@ function declarationScope(
   return undefined;
 }
 
-function addBindingNames(pattern: TSESTree.Node, names: Set<string>): void {
+function addBindingNames(pattern: TSESTree.Node, names: Map<string, TSESTree.Identifier>): void {
   switch (pattern.type) {
     case 'Identifier':
-      names.add(pattern.name);
+      names.set(pattern.name, pattern);
       break;
     case 'AssignmentPattern':
       addBindingNames(pattern.left, names);

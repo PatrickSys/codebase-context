@@ -10,7 +10,12 @@ import type {
   FrameworkAnalyzer,
   ImportStatement
 } from '../../types/index.js';
-import { createVisibilityCheck, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
+import {
+  createLexicalScope,
+  createVisibilityCheck,
+  unwrapExpression,
+  walkAst
+} from '../shared/lexical-scope.js';
 import { createChunksFromCode } from '../../utils/chunking.js';
 import { categorizeDependency } from '../../utils/dependency-detection.js';
 import {
@@ -75,10 +80,50 @@ function supportsJsx(extension: string): boolean {
   return !['.ts', '.mts', '.cts'].includes(extension);
 }
 
-function isReactSyntax(
-  node: TSESTree.Node,
-  isGlobal: (node: TSESTree.Identifier) => boolean
-): boolean {
+type LexicalScope = ReturnType<typeof createLexicalScope>;
+
+function isNodeRequire(callee: TSESTree.Identifier, scope: LexicalScope): boolean {
+  const binding = scope.resolve(callee, callee.name);
+  if (!binding) return callee.name === 'require';
+
+  const initializer = scope.constInitializer(binding);
+  if (!initializer) return false;
+  const call = unwrapExpression(initializer);
+  if (call.type !== 'CallExpression') return false;
+
+  const factory = unwrapExpression(call.callee);
+  const reference =
+    factory.type === 'MemberExpression' ? unwrapExpression(factory.object) : factory;
+  if (reference.type !== 'Identifier') return false;
+  const imported = scope.resolve(reference, reference.name);
+  const specifier = imported && scope.parentOf(imported);
+  if (!specifier) return false;
+  const declaration = scope.parentOf(specifier);
+  if (
+    declaration?.type !== 'ImportDeclaration' ||
+    declaration.importKind === 'type' ||
+    !['module', 'node:module'].includes(declaration.source.value)
+  ) {
+    return false;
+  }
+
+  if (factory.type === 'MemberExpression') {
+    return (
+      (specifier.type === 'ImportDefaultSpecifier' ||
+        specifier.type === 'ImportNamespaceSpecifier') &&
+      (factory.computed
+        ? factory.property.type === 'Literal' && factory.property.value === 'createRequire'
+        : factory.property.type === 'Identifier' && factory.property.name === 'createRequire')
+    );
+  }
+  return (
+    specifier.type === 'ImportSpecifier' &&
+    specifier.importKind !== 'type' &&
+    getModuleExportedName(specifier.imported) === 'createRequire'
+  );
+}
+
+function isReactSyntax(node: TSESTree.Node, getScope: () => LexicalScope): boolean {
   switch (node.type) {
     case 'ImportDeclaration':
     case 'ExportNamedDeclaration':
@@ -94,10 +139,9 @@ function isReactSyntax(
     case 'CallExpression':
       return (
         node.callee.type === 'Identifier' &&
-        node.callee.name === 'require' &&
         node.arguments[0]?.type === 'Literal' &&
         node.arguments[0].value === 'react' &&
-        isGlobal(node.callee)
+        isNodeRequire(node.callee, getScope())
       );
     case 'MemberExpression':
       return (
@@ -106,7 +150,7 @@ function isReactSyntax(
         node.object.name === 'React' &&
         node.property.type === 'Identifier' &&
         node.property.name === 'createElement' &&
-        isGlobal(node.object)
+        !getScope().resolve(node.object, node.object.name)
       );
     default:
       return false;
@@ -141,15 +185,12 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
 
     try {
       const program = parse(content, { jsx, sourceType: 'module' });
-      // Only the two global fallbacks require a scope walk.
-      let visible: ReturnType<typeof createVisibilityCheck> | undefined;
-      const isGlobal = (id: TSESTree.Identifier) => {
-        visible ??= createVisibilityCheck(program, 'global');
-        return visible(id, id.name);
-      };
+      // Only calls and global React references need lexical scope information.
+      let scope: LexicalScope | undefined;
+      const getScope = () => (scope ??= createLexicalScope(program));
       let found = false;
       walkAst(program, (node) => {
-        found ||= isReactSyntax(node, isGlobal);
+        found ||= isReactSyntax(node, getScope);
       });
       return found;
     } catch {

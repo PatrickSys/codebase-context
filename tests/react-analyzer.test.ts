@@ -251,6 +251,11 @@ export function plainControl(value: number) { return value + 1; }
       'card.js',
       'renderCard',
       "export async function renderCard() { const React = await import('react'); return React.createElement('div'); }"
+    ],
+    [
+      'useCounter.mjs',
+      'useCounter',
+      'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); const React = require("react"); export function useCounter() { return React.useState(0); }'
     ]
   ])('keeps %s in React-filtered search', async (file, query, source) => {
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-loader-'));
@@ -290,6 +295,22 @@ export function plainControl(value: number) { return value + 1; }
     ['export * from "react";', true],
     ['import React = require("other"); React.createElement("div");', false],
     ['function load(require) { return require("react"); }', false],
+    [
+      'import { createRequire as makeLoader } from "module"; function load() { const loadModule = makeLoader(import.meta.url); return loadModule("react"); }',
+      true
+    ],
+    [
+      'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); function load(require) { return require("react"); }',
+      false
+    ],
+    [
+      'import { createRequire } from "node:module"; function load(createRequire) { const require = createRequire(import.meta.url); return require("react"); }',
+      false
+    ],
+    [
+      'import { createRequire } from "./module"; const require = createRequire(import.meta.url); require("react");',
+      false
+    ],
     ['function render(React) { return React.createElement("div"); }', false]
   ])('checks the module and local bindings for %s', (source, expected) => {
     expect(new ReactAnalyzer().canAnalyze('src/module.cts', source)).toBe(expected);

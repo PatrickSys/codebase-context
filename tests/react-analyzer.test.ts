@@ -191,6 +191,34 @@ export function App() { return <Auth.Provider value={1}><div /></Auth.Provider>;
     }
   );
 
+  it.each([
+    [
+      'src/page.js',
+      `export function renderWelcome(name) {
+  return "<strong>" + name + "</strong>";
+}
+`
+    ],
+    [
+      'src/control.ts',
+      `// example: import { useState } from "react"
+export function plainControl(value: number) { return value + 1; }
+`
+    ],
+    ['src/example.mjs', 'const sample = `require("react")`;'],
+    ['src/example.cts', '/* React.createElement("div") */ export const value = 2;']
+  ])('ignores React lookalikes in strings and comments in %s', (file, code) => {
+    expect(new ReactAnalyzer().canAnalyze(file, code)).toBe(false);
+  });
+
+  it('recognizes and parses real JSX in JavaScript without a React import', async () => {
+    const analyzer = new ReactAnalyzer();
+    const code = 'export function Card() { return <article>Title</article>; }';
+    expect(analyzer.canAnalyze('src/card.js', code)).toBe(true);
+    const result = await analyzer.analyze('src/card.js', code);
+    expect(result.components.map(({ name }) => name)).toEqual(['Card']);
+  });
+
   it('canAnalyze uses heuristics for non-JSX extensions', () => {
     const analyzer = new ReactAnalyzer();
 

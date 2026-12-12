@@ -69,6 +69,40 @@ interface ReactAstSummary {
   usesFormStatus: boolean;
 }
 
+// TypeScript without JSX uses angle brackets for assertions and generics.
+function supportsJsx(extension: string): boolean {
+  return !['.ts', '.mts', '.cts'].includes(extension);
+}
+
+function isReactSyntax(node: TSESTree.Node): boolean {
+  switch (node.type) {
+    case 'ImportDeclaration':
+    case 'ExportNamedDeclaration':
+    case 'ExportAllDeclaration':
+      return node.source?.value === 'react';
+    case 'JSXElement':
+    case 'JSXFragment':
+      return true;
+    case 'CallExpression':
+      return (
+        node.callee.type === 'Identifier' &&
+        node.callee.name === 'require' &&
+        node.arguments[0]?.type === 'Literal' &&
+        node.arguments[0].value === 'react'
+      );
+    case 'MemberExpression':
+      return (
+        !node.computed &&
+        node.object.type === 'Identifier' &&
+        node.object.name === 'React' &&
+        node.property.type === 'Identifier' &&
+        node.property.name === 'createElement'
+      );
+    default:
+      return false;
+  }
+}
+
 export class ReactAnalyzer implements FrameworkAnalyzer {
   readonly name = 'react';
   readonly version = '1.0.0';
@@ -89,21 +123,22 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       return false;
     }
 
-    const hasReactMarker =
-      /\bfrom\s+['"]react['"]/.test(content) ||
-      /\brequire\(\s*['"]react['"]\s*\)/.test(content) ||
-      /\bReact\.createElement\b/.test(content);
-    if (hasReactMarker) {
-      return true;
-    }
-
-    // TypeScript JSX requires .tsx. Plain TypeScript angle brackets also
-    // start generics and type assertions, so they cannot identify React.
-    if (extension === '.ts' || extension === '.mts' || extension === '.cts') {
+    const jsx = supportsJsx(extension);
+    // Cheap negative screen only. Strings and comments are not framework evidence.
+    if (!/\b(?:react|React)\b/.test(content) && !(jsx && content.includes('<'))) {
       return false;
     }
 
-    return /<[A-Za-z][^>]*>/.test(content);
+    try {
+      const program = parse(content, { jsx, sourceType: 'module' });
+      let found = false;
+      walkAst(program, (node) => {
+        found ||= isReactSyntax(node);
+      });
+      return found;
+    } catch {
+      return false;
+    }
   }
 
   async analyze(filePath: string, content: string): Promise<AnalysisResult> {
@@ -127,7 +162,7 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
         loc: true,
         range: true,
         comment: true,
-        jsx: extension.includes('x'),
+        jsx: supportsJsx(extension),
         sourceType: 'module'
       });
 

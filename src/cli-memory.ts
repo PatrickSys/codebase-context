@@ -270,6 +270,8 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       exitWithUsageError('Error: required flags missing: --category, --memory, --reason', addUsage);
       return;
     }
+    if (!memory.trim()) exitWithUsageError('Error: --memory must be non-blank.', addUsage);
+    if (!reason.trim()) exitWithUsageError('Error: --reason must be non-blank.', addUsage);
 
     const requiredCategory = category;
     const requiredMemory = memory;

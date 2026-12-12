@@ -540,6 +540,39 @@ describe('CLI', () => {
     }
   });
 
+  it('memory add --json reports a blank reason as a JSON error before writing', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-memory-add-'));
+    process.env.CODEBASE_ROOT = root;
+    try {
+      await expect(
+        handleMemoryCli([
+          'add',
+          '--type',
+          'decision',
+          '--category',
+          'tooling',
+          '--memory',
+          'Use pnpm',
+          '--reason',
+          '  ',
+          '--json'
+        ])
+      ).rejects.toThrow(/process\.exit:1/);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/reason/i)
+      });
+      await expect(
+        fs.stat(path.join(root, '.codebase-context', 'memory.json'))
+      ).rejects.toMatchObject({
+        code: 'ENOENT'
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('memory add and list honor --flag=value options', async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-memory-inline-'));
     const originalEnvRoot = process.env.CODEBASE_ROOT;

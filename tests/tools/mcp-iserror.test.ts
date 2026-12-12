@@ -3,13 +3,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { JsonSchemaType } from '@modelcontextprotocol/sdk/validation';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodebaseSearcher } from '../../src/core/search.js';
 import { registerHandlers } from '../../src/index.js';
 import * as memoryStore from '../../src/memory/store.js';
 import { getOrCreateProject, makePaths, removeProject } from '../../src/project-state.js';
 import { createServer } from '../../src/server/factory.js';
-import { dispatchTool } from '../../src/tools/index.js';
+import { dispatchTool, TOOLS } from '../../src/tools/index.js';
 import type { ToolContext, ToolResponse } from '../../src/tools/types.js';
 
 const memory = {
@@ -107,6 +109,33 @@ describe('MCP tool error flags', () => {
       previous,
       memory
     ]);
+  });
+
+  it('allows an unused empty symbol in the advertised file scope and saves the file', async () => {
+    const args = {
+      type: 'decision',
+      category: 'tooling',
+      memory: 'Use pnpm',
+      reason: 'Keep installs consistent',
+      scope: { kind: 'file', file: 'src/a.ts', symbol: '' }
+    };
+    const schema = TOOLS.find((tool) => tool.name === 'remember')?.inputSchema;
+    const validate = new AjvJsonSchemaValidator().getValidator(schema as JsonSchemaType);
+    expect(validate(args).valid).toBe(true);
+    expect(validate({ ...args, scope: { kind: 'global', file: '', symbol: '' } }).valid).toBe(true);
+    for (const scope of [
+      { kind: 'file', file: ' ' },
+      { kind: 'symbol', file: '', symbol: 'Store' },
+      { kind: 'symbol', file: 'src/a.ts', symbol: ' ' },
+      { kind: 'symbol', file: 'src/a.ts' }
+    ]) {
+      expect(validate({ ...args, scope }).valid).toBe(false);
+    }
+
+    expectToolSuccess(await dispatchTool('remember', args, ctx));
+    const [saved] = JSON.parse(await fs.readFile(ctx.paths.memory, 'utf8'));
+    expect(saved.id).toBe('b96461771915');
+    expect(saved.scope).toEqual({ kind: 'file', file: 'src/a.ts' });
   });
 
   it('rejects a symbol scope without a symbol instead of saving a global memory', async () => {

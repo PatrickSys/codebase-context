@@ -7,6 +7,8 @@ import {
   normalizeMemoryScope
 } from '../memory/store.js';
 
+const nonBlankString = { type: 'string', pattern: '\\S' };
+
 export const definition: Tool = {
   name: 'remember',
   description:
@@ -37,13 +39,11 @@ export const definition: Tool = {
         enum: ['tooling', 'architecture', 'testing', 'dependencies', 'conventions']
       },
       memory: {
-        type: 'string',
-        pattern: '\\S',
+        ...nonBlankString,
         description: 'What to remember (concise)'
       },
       reason: {
-        type: 'string',
-        pattern: '\\S',
+        ...nonBlankString,
         description: 'Why this matters or what breaks otherwise'
       },
       scope: {
@@ -55,20 +55,20 @@ export const definition: Tool = {
             type: 'string',
             enum: ['global', 'file', 'symbol']
           },
-          file: {
-            type: 'string',
-            pattern: '\\S'
-          },
-          symbol: {
-            type: 'string',
-            pattern: '\\S'
-          }
+          file: { type: 'string' },
+          symbol: { type: 'string' }
         },
         required: ['kind'],
         oneOf: [
           { properties: { kind: { const: 'global' } } },
-          { properties: { kind: { const: 'file' } }, required: ['file'] },
-          { properties: { kind: { const: 'symbol' } }, required: ['file', 'symbol'] }
+          {
+            properties: { kind: { const: 'file' }, file: nonBlankString },
+            required: ['file']
+          },
+          {
+            properties: { kind: { const: 'symbol' }, file: nonBlankString, symbol: nonBlankString },
+            required: ['file', 'symbol']
+          }
         ]
       }
     },

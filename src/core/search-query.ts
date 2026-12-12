@@ -40,7 +40,7 @@ export function pathMatchStrength(
   file: string,
   tokens: string[],
   rootPath?: string,
-  ignoreCase = process.platform === 'win32'
+  ignoreCase = rootPath ? projectIgnoresCase(rootPath) : false
 ): number {
   if (!tokens.length) return 0;
   const relative = rootPath && path.isAbsolute(file) ? path.relative(rootPath, file) : file;

@@ -66,6 +66,7 @@ it('ranks the project path above a nested declaration for either spelling on an 
   expect(exact.results[0].snippet).toContain(reader);
   const variant = await search('src/ParsePacket.ts', 'full', 1);
   expect(variant.results.map((hit) => hit.file)).toEqual(exact.results.map((hit) => hit.file));
+  expect(variant.results[0].score).toBe(exact.results[0].score);
   expect(variant.results[0].snippet).toContain(reader);
 });
 
@@ -94,10 +95,25 @@ it('withholds confidence when only a different path matches the symbol', async (
   for (const query of ['other/packet.ts parsePacket', 'other\\packet.ts parsePacket']) {
     expect((await search(query)).searchQuality.status).toBe('low_confidence');
   }
-  if (process.platform !== 'win32') {
+  if (!nodeFs.existsSync(path.join(rootPath, 'src', 'Packet.ts'))) {
     expect((await search('src/Packet.ts parsePacket')).searchQuality.status).toBe('low_confidence');
     expect((await search('Packet.ts parsePacket')).searchQuality.status).toBe('low_confidence');
   }
+});
+
+it('keeps confidence for a differently cased file on an insensitive volume', async () => {
+  await index({ 'packet.ts': `${lower}\n` });
+  useCaseInsensitiveVolume();
+
+  const exact = await search('src/packet.ts parsePacket', 'full', 5);
+  expect(exact.searchQuality.status).toBe('ok');
+  const variant = await search('src/Packet.ts parsePacket', 'full', 5);
+  expect(variant.results[0].file).toMatch(/[/\\]packet\.ts:1-1$/);
+  expect(variant.results[0].snippet).toContain(lower);
+  expect(variant.searchQuality.status).toBe('ok');
+  expect(variant.searchQuality.confidence).toBe(exact.searchQuality.confidence);
+  expect((await search('Packet.ts parsePacket')).searchQuality.status).toBe('ok');
+  expect((await search('other/Packet.ts parsePacket')).searchQuality.status).toBe('low_confidence');
 });
 
 const stores = `export const cacheStore = {

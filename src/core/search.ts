@@ -1671,13 +1671,17 @@ export class CodebaseSearcher {
     return finalResults;
   }
 
+  private assessQuality(query: string, results: SearchResult[]) {
+    return assessSearchQuality(query, results, this.rootPath, this.ignorePathCase);
+  }
+
   private pickBetterResultSet(
     query: string,
     primary: SearchResult[],
     rescue: SearchResult[]
   ): SearchResult[] {
-    const primaryQuality = assessSearchQuality(query, primary, this.rootPath);
-    const rescueQuality = assessSearchQuality(query, rescue, this.rootPath);
+    const primaryQuality = this.assessQuality(query, primary);
+    const rescueQuality = this.assessQuality(query, rescue);
 
     if (
       rescueQuality.status === 'ok' &&
@@ -1910,7 +1914,7 @@ export class CodebaseSearcher {
     let bestResults = primaryResults;
 
     if (enableLowConfidenceRescue) {
-      const primaryQuality = assessSearchQuality(query, primaryResults, this.rootPath);
+      const primaryQuality = this.assessQuality(query, primaryResults);
       if (primaryQuality.status === 'low_confidence') {
         const rescueVariants = this.buildQueryVariants(query, 2).slice(1);
         if (rescueVariants.length > 0) {

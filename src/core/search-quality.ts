@@ -26,7 +26,8 @@ const LOW_CONFIDENCE_HINT =
 export function assessSearchQuality(
   query: string,
   results: SearchResult[],
-  rootPath?: string
+  rootPath?: string,
+  ignorePathCase?: boolean
 ): SearchQualityAssessment {
   if (results.length === 0) {
     return {
@@ -45,7 +46,7 @@ export function assessSearchQuality(
   const tokens = queryPathTokens(query);
   const paths = tokens.filter((token) => token.includes('/'));
   const files = paths.length ? paths : tokens.filter((token) => isCodeFile(token));
-  if (files.length && pathMatchStrength(results[0].filePath, files, rootPath) < 2) {
+  if (files.length && pathMatchStrength(results[0].filePath, files, rootPath, ignorePathCase) < 2) {
     return {
       status: 'low_confidence',
       confidence: 0,
@@ -62,7 +63,7 @@ export function assessSearchQuality(
   if (
     qualified.length &&
     !matchesQualifiedSymbol(results[0].metadata, qualified) &&
-    pathMatchStrength(results[0].filePath, qualified, rootPath) < 2
+    pathMatchStrength(results[0].filePath, qualified, rootPath, ignorePathCase) < 2
   ) {
     return {
       status: 'low_confidence',

@@ -155,6 +155,45 @@ describe('MCP tool error flags', () => {
     });
   });
 
+  it.each([
+    { scope: { kind: 'file', file: './././src/a.ts' }, id: '1994649209a2' },
+    { scope: { kind: 'symbol', file: './././src/a.ts', symbol: 'Store' }, id: '489331d345ea' }
+  ])(
+    'deduplicates a 2.3.0 $scope.kind scope with repeated path prefixes',
+    async ({ scope, id }) => {
+      const args = {
+        type: 'decision',
+        category: 'tooling',
+        memory: 'Run lint before local commits',
+        reason: 'Avoid drift',
+        scope
+      };
+      // The 2.3.0 writer saved ././src/a.ts and hashed ./src/a.ts.
+      const previous = {
+        ...args,
+        id,
+        date: '2026-01-02T00:00:00.000Z',
+        scope: { ...scope, file: '././src/a.ts' }
+      };
+      await fs.writeFile(ctx.paths.memory, JSON.stringify([previous]));
+      const retry = await dispatchTool('remember', args, ctx);
+      expect(JSON.parse(retry.content?.[0].text ?? '{}')).toMatchObject({
+        status: 'info',
+        message: 'This memory was already recorded.',
+        memory: previous
+      });
+      expect(JSON.parse(await fs.readFile(ctx.paths.memory, 'utf8'))).toEqual([previous]);
+
+      const distinct = { ...args, scope: { ...scope, file: 'src/a.ts' } };
+      expectToolSuccess(await dispatchTool('remember', distinct, ctx));
+      const read = await dispatchTool('get_memory', {}, ctx);
+      expect(JSON.parse(read.content?.[0].text ?? '{}')).toMatchObject({
+        count: 2,
+        memories: [previous, distinct]
+      });
+    }
+  );
+
   it('keeps an acknowledged file scope readable across later appends', async () => {
     const args = {
       type: 'decision',

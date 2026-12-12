@@ -27,7 +27,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizePathLike(value: string): string {
-  return value.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  // 2.3.0 removed one prefix on input and one more when computing the ID.
+  return value.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
 function parseMemoryScope(raw: unknown): MemoryScope | undefined {

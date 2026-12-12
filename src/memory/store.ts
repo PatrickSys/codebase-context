@@ -27,32 +27,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizePathLike(value: string): string {
+  // 2.3.0 removed one prefix on input and one more when computing the ID.
   return value.replace(/\\/g, '/').replace(/^\.\//, '');
 }
 
-export function normalizeMemoryScope(raw: unknown): MemoryScope | undefined {
+function parseMemoryScope(
+  raw: unknown,
+  options?: { allowEmptyFile: boolean }
+): MemoryScope | undefined {
   if (!isRecord(raw)) return undefined;
-  const kind = raw.kind;
-  if (kind === 'global') {
-    return { kind };
-  }
-  if (kind === 'file' && typeof raw.file === 'string' && raw.file.trim()) {
-    return { kind, file: normalizePathLike(raw.file.trim()) };
-  }
-  if (
-    kind === 'symbol' &&
-    typeof raw.file === 'string' &&
-    raw.file.trim() &&
-    typeof raw.symbol === 'string' &&
-    raw.symbol.trim()
-  ) {
-    return {
-      kind,
-      file: normalizePathLike(raw.file.trim()),
-      symbol: raw.symbol.trim()
-    };
+  const { kind, file, symbol } = raw;
+  if (kind === 'global') return { kind };
+  if (typeof file !== 'string') return undefined;
+  if (!file.trim() && !(options?.allowEmptyFile && file === '')) return undefined;
+  if (kind === 'file') return { kind, file };
+  if (kind === 'symbol' && typeof symbol === 'string' && symbol.trim()) {
+    return { kind, file, symbol: symbol.trim() };
   }
   return undefined;
+}
+
+export function normalizeMemoryScope(raw: unknown): MemoryScope | undefined {
+  const scope = parseMemoryScope(raw);
+  if (!scope || scope.kind === 'global') return scope;
+  const file = normalizePathLike(scope.file.trim());
+  return file ? { ...scope, file } : undefined;
 }
 
 export function normalizeMemory(raw: unknown): Memory | null {
@@ -71,10 +70,15 @@ export function normalizeMemory(raw: unknown): Memory | null {
   const reason = typeof m.reason === 'string' ? m.reason : undefined;
   const date = typeof m.date === 'string' ? m.date : undefined;
 
-  if (!id || !category || !memory || !reason || !date) return null;
+  // Older writers acknowledged empty strings. Keep those records on later rewrites.
+  if (!id || !category || memory === undefined || reason === undefined || !date) return null;
 
   const source = m.source === 'git' ? ('git' as const) : undefined;
-  const scope = normalizeMemoryScope(m.scope);
+  // Stored paths already went through input normalization. Repeating it can erase the path.
+  const scope = parseMemoryScope(m.scope, { allowEmptyFile: true });
+  if (m.scope !== undefined && !scope) return null;
+  // 2.3.0 could rewrite a stored path to an empty string. Keep the original ID.
+  const hasScope = scope && (scope.kind === 'global' || scope.file !== '');
   return {
     id,
     type,
@@ -83,7 +87,7 @@ export function normalizeMemory(raw: unknown): Memory | null {
     reason,
     date,
     ...(source && { source }),
-    ...(scope && { scope })
+    ...(hasScope && { scope })
   };
 }
 
@@ -105,17 +109,25 @@ async function loadMemoriesFile(memoryPath: string): Promise<Memory[]> {
     throw error;
   });
   if (content === undefined) return [];
-  const raw: unknown = JSON.parse(content);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(content);
+  } catch (cause) {
+    throw new SyntaxError('Invalid JSON in memory.json.', { cause });
+  }
   if (!Array.isArray(raw)) throw new Error('Memory file must contain an array.');
-  return normalizeMemories(raw);
+  const memories = normalizeMemories(raw);
+  if (memories.length !== raw.length) throw new Error('Invalid entry in memory.json.');
+  return memories;
 }
 
-export async function readMemoriesFile(memoryPath: string): Promise<Memory[]> {
-  try {
-    return await loadMemoriesFile(memoryPath);
-  } catch {
-    return [];
-  }
+export function readMemoriesFile(
+  memoryPath: string,
+  options?: { strict: boolean }
+): Promise<Memory[]> {
+  // Explicit reads surface errors. Optional memory enrichment can still proceed without a store.
+  const result = loadMemoriesFile(memoryPath);
+  return options?.strict ? result : result.catch(() => []);
 }
 
 function writeMemoryContents(memoryPath: string, memories: Memory[]): Promise<void> {
@@ -145,6 +157,16 @@ export async function appendMemoryFile(
   memoryPath: string,
   memory: Memory
 ): Promise<{ status: 'added' | 'duplicate'; memory: Memory }> {
+  for (const field of ['id', 'type', 'category', 'memory', 'reason', 'date'] as const) {
+    const value = memory[field];
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new Error(`Memory field "${field}" must be a non-blank string.`);
+    }
+  }
+  if (memory.scope !== undefined && !parseMemoryScope(memory.scope)) {
+    throw new Error('Invalid memory scope.');
+  }
+
   return mutateMemoryFile(memoryPath, async () => {
     const existing = await loadMemoriesFile(memoryPath);
     const found = existing.find((m) => m.id === memory.id);
@@ -157,10 +179,11 @@ export async function appendMemoryFile(
 
 export async function removeMemory(
   memoryPath: string,
-  id: string
+  id: string,
+  options?: { strict: boolean }
 ): Promise<{ status: 'removed' | 'not_found' }> {
   return mutateMemoryFile(memoryPath, async () => {
-    const existing = await readMemoriesFile(memoryPath);
+    const existing = await readMemoriesFile(memoryPath, options);
     const index = existing.findIndex((m) => m.id === id);
     if (index === -1) return { status: 'not_found' };
     existing.splice(index, 1);

@@ -47,7 +47,7 @@ export async function handle(
 
   try {
     const memoryPath = ctx.paths.memory;
-    const allMemories = await readMemoriesFile(memoryPath);
+    const allMemories = await readMemoriesFile(memoryPath, { strict: true });
 
     if (allMemories.length === 0) {
       return {

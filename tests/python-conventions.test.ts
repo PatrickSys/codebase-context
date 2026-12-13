@@ -35,6 +35,14 @@ const LOCAL_IMPORT = 'from myapp.params import Depends';
 const DI_CALL = 'db = Depends(get_db)';
 const ROUTE_DEFAULT = 'def route(db=Depends(get_db)):\n    return db';
 const ROUTE_ANNOTATION = 'def route(db: Annotated[DB, Depends(get_db)]):\n    return db';
+const DEPENDS_PATTERN = { category: 'dependencyInjection', name: 'FastAPI Depends()' };
+
+function pythonCallChain(length: number, leaf: string): string {
+  return Array.from({ length }, (_, index) => {
+    const callee = index === length - 1 ? leaf : `chain_${index + 1}`;
+    return `def chain_${index}():\n    ${callee}()`;
+  }).join('\n');
+}
 
 function withPythonLineEndings(cases: Array<[string, string, boolean]>) {
   return cases.flatMap(([label, code, expected]) => [
@@ -221,7 +229,33 @@ describe('detectPythonConventions', () => {
     }
   );
 
-  it('bounds the work of replaying deep call chains', async () => {
+  it.each([
+    [
+      'decorators',
+      `${FASTAPI_IMPORT}\ndef shadow():\n    global Depends\n    ${LOCAL_IMPORT}\n@Depends(get_db)\ndef route():\n    pass\nshadow()`
+    ],
+    [
+      'if/else',
+      `${FASTAPI_IMPORT}\ndef shadow():\n    global Depends\n    ${LOCAL_IMPORT}\nif flag:\n    shadow()\nelse:\n    ${DI_CALL}`
+    ],
+    [
+      '__init_subclass__',
+      `${FASTAPI_IMPORT}\nclass Base:\n    def __init_subclass__(cls):\n        global Depends\n        ${LOCAL_IMPORT}\nclass Child(Base):\n    pass\n${ROUTE_DEFAULT}`
+    ],
+    [
+      'asyncio.run',
+      `import asyncio\nasync def load():\n    global Depends\n    ${FASTAPI_IMPORT}\n${LOCAL_IMPORT}\nasyncio.run(load())\n${ROUTE_DEFAULT}`
+    ]
+  ])('keeps master detection for %s alongside an over-depth function', async (_label, code) => {
+    expect(await detectPythonConventions(code)).toEqual([DEPENDS_PATTERN]);
+
+    const overflow = ['def finish():\n    pass', pythonCallChain(501, 'finish'), 'chain_0()'];
+    expect(await detectPythonConventions([...overflow, code].join('\n'))).toEqual([
+      DEPENDS_PATTERN
+    ]);
+  });
+
+  it('bounds replay fan-out without leaking partial writes to the caller', async () => {
     const functions = Array.from({ length: 22 }, (_, index) => {
       const callee = index === 0 ? 'leaf' : `f${index - 1}`;
       return `def f${index}():\n    ${callee}()\n    ${callee}()`;
@@ -238,32 +272,40 @@ describe('detectPythonConventions', () => {
     const patterns = await detectPythonConventions(code);
     const elapsed = performance.now() - started;
 
-    expect(patterns.some(({ name }) => name === 'FastAPI Depends()')).toBe(false);
+    expect(patterns).toEqual([DEPENDS_PATTERN]);
     expect(elapsed).toBeLessThan(2000);
   }, 60_000);
 
-  it('falls back to source order when a call chain is too deep to replay', async () => {
-    const length = 5_000;
-    const chain = Array.from({ length }, (_, index) => {
-      const callee = index === length - 1 ? 'get_engine' : `f${index + 1}`;
-      return `def f${index}():\n    ${callee}()`;
-    }).join('\n');
+  it('keeps module source order when a call chain is too deep to replay', async () => {
+    const chain = pythonCallChain(5_000, 'get_engine');
     const engineWrite = '_engine = None\ndef get_engine():\n    global _engine\n    _engine = 1';
     const dependsWrite = `def get_engine():\n    global Depends\n    ${LOCAL_IMPORT}`;
 
-    const beforeDefault = [FASTAPI_IMPORT, engineWrite, chain, 'f0()', ROUTE_DEFAULT].join('\n');
-    expect(
-      (await detectPythonConventions(beforeDefault)).some(
-        ({ name }) => name === 'FastAPI Depends()'
-      )
-    ).toBe(true);
+    const beforeDefault = [FASTAPI_IMPORT, engineWrite, chain, 'chain_0()', ROUTE_DEFAULT];
+    expect(await detectPythonConventions(beforeDefault.join('\n'))).toEqual([DEPENDS_PATTERN]);
 
-    const afterDefault = [FASTAPI_IMPORT, dependsWrite, chain, ROUTE_DEFAULT, 'f0()'].join('\n');
-    // The source-order fallback sees the local import before the route default.
-    expect(
-      (await detectPythonConventions(afterDefault)).some(({ name }) => name === 'FastAPI Depends()')
-    ).toBe(false);
+    const afterDefault = [FASTAPI_IMPORT, dependsWrite, chain, ROUTE_DEFAULT, 'chain_0()'];
+    expect(await detectPythonConventions(afterDefault.join('\n'))).toEqual([DEPENDS_PATTERN]);
   }, 60_000);
+
+  it('uses source order within a function whose replay exceeds the depth limit', async () => {
+    const factory = [
+      'def factory():',
+      `    ${LOCAL_IMPORT}`,
+      '    def install():',
+      '        nonlocal Depends',
+      `        ${FASTAPI_IMPORT}`,
+      '    chain_0()',
+      '    def route(db=Depends(get_db)):',
+      '        return db',
+      '    return route'
+    ].join('\n');
+    const source = (length: number) =>
+      ['def finish():\n    pass', pythonCallChain(length, 'finish'), factory].join('\n');
+
+    expect(await detectPythonConventions(source(2))).toEqual([]);
+    expect(await detectPythonConventions(source(501))).toEqual([DEPENDS_PATTERN]);
+  });
 
   it.each(
     withPythonLineEndings([

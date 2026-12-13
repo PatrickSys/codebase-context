@@ -207,21 +207,32 @@ function resolveFastApiBinding(
   return undefined;
 }
 
-function addBinding(bindings: FastApiBindings, write: FastApiBindingEvent): void {
+function addBinding(bindings: FastApiBindings, write: FastApiBindingEvent): FastApiBindingEvent[] {
   const events = bindings.get(write.name);
-  if (events) events.push(write);
-  else bindings.set(write.name, [write]);
+  if (events) {
+    events.push(write);
+    return events;
+  }
+  const first = [write];
+  bindings.set(write.name, first);
+  return first;
+}
+
+interface ReplayBudget {
+  remaining: number;
+  checkpoint?: Map<FastApiBindingEvent[], number>;
 }
 
 function buildTimeline(
   root: FastApiScope,
   module: FastApiScope,
-  owners: ReadonlyMap<FastApiBindingEvent, FastApiScope>,
-  budget: { remaining: number }
+  owners: ReadonlyMap<FastApiBindingEvent, FastApiScope>
 ): boolean {
   // Each replay has fresh local bindings. Calls can also change an active enclosing scope.
   const active = new Map<FastApiScope, Map<FastApiScope, FastApiBindings>>();
+  const rootBindings = new Map<FastApiScope, FastApiBindings>();
   const enclosing = new Map<FastApiScope, FastApiBindings>();
+  const moduleBudgets = new Map<FastApiScope, ReplayBudget>();
 
   function findFunction(call: FastApiSite): FastApiScope | undefined {
     for (let scope: FastApiScope | null = call.scope; scope; scope = scope.parent) {
@@ -239,52 +250,89 @@ function buildTimeline(
     return undefined;
   }
 
+  function replayModuleCall(
+    callee: FastApiScope,
+    activation: Pick<FastApiSite, 'order' | 'branches'>
+  ) {
+    // Keep repeated invocations of the same function bounded while allowing other functions
+    // to replay independently. The module's own events always run in order.
+    let budget = moduleBudgets.get(callee);
+    if (!budget) {
+      budget = { remaining: MAX_REPLAY_EVENTS };
+      moduleBudgets.set(callee, budget);
+    }
+    const checkpoint = new Map<FastApiBindingEvent[], number>();
+    budget.checkpoint = checkpoint;
+    if (!run(callee, budget, activation)) {
+      // Only writes that outlive a call need undoing. Its own timeline is built separately.
+      for (const [writes, length] of checkpoint) writes.length = length;
+    }
+    budget.checkpoint = undefined;
+  }
+
   function run(
     execution: FastApiScope,
+    budget?: ReplayBudget,
     activation?: Pick<FastApiSite, 'order' | 'branches'>
   ): boolean {
     if (active.has(execution)) return true;
-    if (active.size >= MAX_REPLAY_DEPTH) return false;
-    active.set(execution, new Map());
+    const depth = active.size - (root === module ? 1 : 0);
+    if (depth >= MAX_REPLAY_DEPTH) return false;
+    active.set(execution, execution === root ? rootBindings : new Map());
     const callees = new Map<FastApiSite, FastApiScope>();
-    for (const event of execution.events) {
-      if (budget.remaining === 0) return false;
-      budget.remaining--;
-      const { site } = event;
-      // Body events inherit definition-site arms for final-state reads. In a replay,
-      // replace those arms with the call-site arms and retain the body's own branches.
-      const branches = activation
-        ? new Map([
-            ...activation.branches,
-            ...[...site.branches].filter(([group]) => !execution.definitionBranches.has(group))
-          ])
-        : site.branches;
-      if (event.type === 'callee') {
-        const callee = findFunction({ ...site, branches });
-        if (callee) callees.set(site, callee);
-      } else if (event.type === 'invoke') {
-        const callee = callees.get(site);
-        if (callee) {
-          if (!run(callee, { order: activation?.order ?? event.order, branches })) return false;
-          callees.delete(site);
+    try {
+      for (const event of execution.events) {
+        if (budget) {
+          if (budget.remaining === 0) return false;
+          budget.remaining--;
         }
-      } else {
-        const owner = owners.get(event.site);
-        if (!owner) continue;
-        const ownerRun = executionScope(owner);
-        const frame = active.get(ownerRun) ?? enclosing;
-        const bindings = frame.get(owner) ?? new Map();
-        frame.set(owner, bindings);
-        const write = { ...event.site, branches, order: activation?.order ?? site.order };
-        addBinding(bindings, write);
-        if (ownerRun === root) addBinding(owner.timeline, write);
+        const { site } = event;
+        // Body events inherit definition-site arms for final-state reads. In a replay,
+        // replace those arms with the call-site arms and retain the body's own branches.
+        const branches = activation
+          ? new Map([
+              ...activation.branches,
+              ...[...site.branches].filter(([group]) => !execution.definitionBranches.has(group))
+            ])
+          : site.branches;
+        if (event.type === 'callee') {
+          const callee = findFunction({ ...site, branches });
+          if (callee) callees.set(site, callee);
+        } else if (event.type === 'invoke') {
+          const callee = callees.get(site);
+          if (!callee) continue;
+          callees.delete(site);
+          const call = { order: activation?.order ?? event.order, branches };
+          if (!budget) replayModuleCall(callee, call);
+          else if (!run(callee, budget, call)) return false;
+        } else {
+          const owner = owners.get(event.site);
+          if (!owner) continue;
+          const ownerRun = executionScope(owner);
+          const frame = active.get(ownerRun) ?? enclosing;
+          const bindings = frame.get(owner) ?? new Map();
+          frame.set(owner, bindings);
+          const write = { ...event.site, branches, order: activation?.order ?? site.order };
+          const events = addBinding(bindings, write);
+          const checkpoint = budget?.checkpoint;
+          if (
+            checkpoint &&
+            (frame === rootBindings || frame === enclosing) &&
+            !checkpoint.has(events)
+          ) {
+            checkpoint.set(events, events.length - 1);
+          }
+        }
       }
+      return true;
+    } finally {
+      active.delete(execution);
     }
-    active.delete(execution);
-    return true;
   }
 
-  return run(root);
+  if (!run(root, root === module ? undefined : { remaining: MAX_REPLAY_EVENTS })) return false;
+  for (const [owner, bindings] of rootBindings) owner.timeline = bindings;
+  return true;
 }
 
 function usesFastApiDependencyInjection(root: Node): boolean {
@@ -448,23 +496,26 @@ function usesFastApiDependencyInjection(root: Node): boolean {
   visit(root, module, new Map());
   // Redirects can follow a binding in the tree. Resolve them after collecting every scope.
   const owners = new Map<FastApiBindingEvent, FastApiScope>();
-  let hasDeferredWrites = false;
+  const scopesByExecution = new Map<FastApiScope, Set<FastApiScope>>();
+  const deferredExecutions = new Set<FastApiScope>();
   for (const write of writes) {
     const owner = bindingScope(write.scope, write.name, module);
     if (!owner) continue;
     owners.set(write, owner);
     addBinding(owner.bindings, write);
-    if (executionScope(write.scope) !== executionScope(owner)) hasDeferredWrites = true;
+    const execution = executionScope(owner);
+    const scopes = scopesByExecution.get(execution) ?? new Set();
+    scopes.add(owner);
+    scopesByExecution.set(execution, scopes);
+    if (executionScope(write.scope) !== execution) deferredExecutions.add(execution);
   }
-  const budget = { remaining: MAX_REPLAY_EVENTS };
-  if (
-    !hasDeferredWrites ||
-    !executions.every((execution) => buildTimeline(execution, module, owners, budget))
-  ) {
-    if (hasDeferredWrites) {
-      for (const owner of owners.values()) owner.timeline.clear();
+  for (const execution of executions) {
+    if (deferredExecutions.has(execution) && buildTimeline(execution, module, owners)) continue;
+    // Source order is exact without deferred writes. If replay ran out of budget,
+    // use source order only for the scopes that execute as part of this function.
+    for (const owner of scopesByExecution.get(execution) ?? []) {
+      owner.timeline = owner.bindings;
     }
-    for (const [write, owner] of owners) addBinding(owner.timeline, write);
   }
   return calls.some((call) => resolveFastApiBinding(call, module) === call.kind);
 }

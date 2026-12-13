@@ -243,7 +243,7 @@ function buildTimeline(
   const active = new Map<FastApiScope, Map<FastApiScope, FastApiBindings>>();
   const rootBindings = new Map<FastApiScope, FastApiBindings>();
   const enclosing = new Map<FastApiScope, FastApiBindings>();
-  // Repeated calls to the same entry share a budget. Separate entries can replay independently.
+  // Charge each function for its own events across invocations to bound fan-out.
   const callBudgets = new Map<FastApiScope, ReplayBudget>();
 
   function findFunction(call: FastApiSite): FastApiScope | undefined {
@@ -296,14 +296,13 @@ function buildTimeline(
     addBinding(bindings, { ...site, branches, order });
   }
 
-  function replayCall(callee: FastApiScope, activation: Activation, budget: ReplayBudget): void {
+  function replayCall(callee: FastApiScope, activation: Activation): void {
     if (active.has(callee)) return;
     const depth = active.size - Number(root === module);
+    const budget = callBudget(callee);
     if (depth < MAX_REPLAY_DEPTH && callee.events.length <= budget.remaining) {
-      // Reserve the callee's own events up front. Descendants can use the remaining budget
-      // without preventing this frame from finishing its own statements.
       budget.remaining -= callee.events.length;
-      run(callee, activation, budget);
+      run(callee, activation);
       return;
     }
 
@@ -317,12 +316,7 @@ function buildTimeline(
     }
   }
 
-  function run(
-    execution: FastApiScope,
-    activation?: Activation,
-    budget?: ReplayBudget,
-    sourceOrder = false
-  ): void {
+  function run(execution: FastApiScope, activation?: Activation, sourceOrder = false): void {
     active.set(execution, execution === root ? rootBindings : new Map());
     const callees = new Map<FastApiSite, FastApiScope>();
     try {
@@ -348,7 +342,7 @@ function buildTimeline(
             order: activation?.order ?? event.order,
             branches: branchesAtCall(execution, site, activation)
           };
-          replayCall(callee, call, budget ?? callBudget(callee));
+          replayCall(callee, call);
         }
       }
     } finally {
@@ -358,7 +352,7 @@ function buildTimeline(
 
   const sourceOrder = root !== module && root.events.length > MAX_REPLAY_EVENTS;
   if (sourceOrder) reportFallback(root, 'events');
-  run(root, undefined, undefined, sourceOrder);
+  run(root, undefined, sourceOrder);
   for (const [owner, bindings] of rootBindings) owner.timeline = bindings;
 }
 

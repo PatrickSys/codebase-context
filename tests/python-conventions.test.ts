@@ -352,6 +352,38 @@ describe('detectPythonConventions', () => {
     expect(await detectPythonConventions(source)).toEqual([DEPENDS_PATTERN]);
   }, 60_000);
 
+  it.each([
+    [
+      'a binary call tree',
+      [
+        'def f0(): pass',
+        ...Array.from({ length: 14 }, (_, index) => `def f${index + 1}(): f${index}(); f${index}()`)
+      ].join('\n'),
+      'f14'
+    ],
+    ['49,996 local assignments', `def big():\n${'    n = 0\n'.repeat(49_996).trimEnd()}`, 'big']
+  ])(
+    'replays a sibling’s nested global write after %s',
+    async (_label, largeSibling, callee) => {
+      const source = [
+        LOCAL_IMPORT,
+        largeSibling,
+        'def install():',
+        '    global Depends',
+        `    ${FASTAPI_IMPORT}`,
+        'def small(): install()',
+        `def outer(): ${callee}(); small()`,
+        'outer()',
+        'def route(db=Depends()): pass'
+      ].join('\n');
+
+      const { metadata } = await new GenericAnalyzer().analyze('/repo/routes.py', source);
+      expect(metadata.detectedPatterns).toEqual([DEPENDS_PATTERN]);
+      expect(metadata.pythonConventionDiagnostics).toBeUndefined();
+    },
+    60_000
+  );
+
   it('preserves nonlocal call order in the caller after a deep callee', async () => {
     const factory = [
       'def factory():',

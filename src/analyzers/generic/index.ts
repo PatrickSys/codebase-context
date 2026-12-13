@@ -39,7 +39,8 @@ import {
 import {
   detectPythonConventions,
   pythonConventionSnippetPattern,
-  maskPythonNonCode
+  maskPythonNonCode,
+  type PythonConventionDiagnostic
 } from './python-conventions.js';
 
 export class GenericAnalyzer implements FrameworkAnalyzer {
@@ -209,8 +210,10 @@ export class GenericAnalyzer implements FrameworkAnalyzer {
       metadata.symbolAware = true;
     }
     if (language === 'python') {
-      const detectedPatterns = await detectPythonConventions(content);
+      const diagnostics: PythonConventionDiagnostic[] = [];
+      const detectedPatterns = await detectPythonConventions(content, diagnostics);
       if (detectedPatterns.length > 0) metadata.detectedPatterns = detectedPatterns;
+      if (diagnostics.length > 0) metadata.pythonConventionDiagnostics = diagnostics;
     }
 
     let chunks: CodeChunk[];

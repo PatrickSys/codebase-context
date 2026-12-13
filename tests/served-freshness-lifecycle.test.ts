@@ -1020,6 +1020,27 @@ describe('publication lifecycle', { timeout: 60000 }, () => {
     );
   });
 
+  it('auto-refreshes edits after a first refresh rejected for missing semantic peers', async () => {
+    const original = await publish();
+    const s = await open({ preserveMode: true });
+    expect(
+      await s.connected.callTool({ name: 'refresh_index', arguments: { skipEmbedding: false } })
+    ).toMatchObject({
+      isError: true,
+      content: [{ type: 'text', text: expect.stringContaining('@lancedb/lancedb') }]
+    });
+    expect((await readIndexMeta(root)).buildId).toBe(original.buildId);
+
+    await edit(3);
+    await expect
+      .poll(async () => (await readIndexMeta(root)).buildId, poll)
+      .not.toBe(original.buildId);
+    expect(await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf-8')).toContain(
+      'export const catalogLookup = 3;'
+    );
+    expect((await readIndexMeta(root)).artifacts.vectorDb.embeddingEnabled).toBe(false);
+  });
+
   it.each(['first call', 'warm project with a pattern read'])(
     'reports a failed manual refresh on a %s until recovery',
     async (scenario) => {

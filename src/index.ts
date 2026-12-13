@@ -1032,8 +1032,13 @@ export function registerHandlers(target: Server): void {
         if (consumesIndex || name === 'get_indexing_status') {
           return await withProjectIndex(project, invoke, consumesIndex ? 'read' : 'status');
         }
-        // Manual refresh starts watching after reserving the writer.
-        if (name !== 'refresh_index') await watchProject(project);
+        if (name === 'refresh_index') {
+          // Accepted refreshes reserve the writer before starting the watcher.
+          const result = await invoke();
+          if (result.isError) await watchProject(project);
+          return result;
+        }
+        await watchProject(project);
         return await invoke();
       } catch (error) {
         return {

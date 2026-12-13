@@ -1041,6 +1041,42 @@ describe('publication lifecycle', { timeout: 60000 }, () => {
     expect((await readIndexMeta(root)).artifacts.vectorDb.embeddingEnabled).toBe(false);
   });
 
+  it('auto-refreshes edits after a first refresh rejected during the startup build', async () => {
+    const release = path.join(fixture, 'finish-startup');
+    const pauseBuild = `data:text/javascript,${encodeURIComponent(`
+      import { existsSync, promises as fs } from 'node:fs';
+      import { setTimeout as delay } from 'node:timers/promises';
+      const readFile = fs.readFile;
+      fs.readFile = async (file, ...args) => {
+        if (file === ${JSON.stringify(catalog)} && !existsSync(${JSON.stringify(release)})) {
+          console.error('Paused initial build');
+          while (!existsSync(${JSON.stringify(release)})) await delay(25);
+        }
+        return readFile(file, ...args);
+      };
+    `)}`;
+    const { connected, stderr } = await connect([root], env, [pauseBuild]);
+    await expect.poll(stderr, poll).toContain('Paused initial build');
+    expect(await connected.callTool({ name: 'refresh_index', arguments: {} })).toMatchObject({
+      isError: true,
+      content: [
+        { type: 'text', text: expect.stringContaining('An index build is already running') }
+      ]
+    });
+    await fs.writeFile(release, '');
+    await expect.poll(stderr, poll).toContain('Complete:');
+    const initialBuild = (await readIndexMeta(root)).buildId;
+    expect(await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf-8')).toContain(
+      'export const catalogLookup = 1;'
+    );
+
+    await edit(3);
+    await expect.poll(async () => (await readIndexMeta(root)).buildId, poll).not.toBe(initialBuild);
+    expect(await fs.readFile(await resolveIndexArtifact(root, 'index.json'), 'utf-8')).toContain(
+      'export const catalogLookup = 3;'
+    );
+  });
+
   it.each(['first call', 'warm project with a pattern read'])(
     'reports a failed manual refresh on a %s until recovery',
     async (scenario) => {

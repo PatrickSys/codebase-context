@@ -612,6 +612,17 @@ it.each(['startup', 'explicit incremental reindex'])(
     const angularBuild = (await readIndexMeta(root)).buildId;
     await first.client.close();
 
+    const expectGenericIndex = async () => {
+      const updated = await readIndexMeta(root);
+      expect(updated.buildId).not.toBe(angularBuild);
+      const indexPath = await resolveIndexArtifact(root, 'index.json');
+      const { chunks } = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
+        chunks: { framework: string }[];
+      };
+      expect(new Set(chunks.map((chunk) => chunk.framework))).toEqual(new Set(['generic']));
+      expect(updated.indexingInputs?.preferredAnalyzer).toBe('generic');
+    };
+
     const projectConfig = { analyzerHints: { analyzer: 'generic' } };
     if (mode === 'explicit incremental reindex') {
       const { home, config } = await configure(projectConfig);
@@ -632,19 +643,12 @@ it.each(['startup', 'explicit incremental reindex'])(
         }
       );
       expect(JSON.parse(output)).toMatchObject({ status: 'ready' });
-      expect((await readIndexMeta(root)).buildId).not.toBe(angularBuild);
+      await expectGenericIndex();
     }
 
     const restarted = await server(projectConfig);
     await status(restarted.client, 'ready');
-    const updated = await readIndexMeta(root);
-    expect(updated.buildId).not.toBe(angularBuild);
-    expect(updated.indexingInputs?.preferredAnalyzer).toBe('generic');
-    const indexPath = await resolveIndexArtifact(root, 'index.json');
-    const { chunks } = JSON.parse(await fs.readFile(indexPath, 'utf8')) as {
-      chunks: { framework: string }[];
-    };
-    expect(new Set(chunks.map((chunk) => chunk.framework))).toEqual(new Set(['generic']));
+    await expectGenericIndex();
     expect((await search(restarted.client, 'angular')).results).toEqual([]);
     expect((await search(restarted.client)).results).toEqual([
       expect.objectContaining({

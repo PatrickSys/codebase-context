@@ -97,7 +97,6 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
   };
 
   if (subcommand === 'list') {
-    const memories = await readMemoriesFile(memoryPath);
     const opts: { category?: CliMemoryCategory; type?: CliMemoryType; query?: string } = {};
 
     for (let i = 1; i < tokens.length; i++) {
@@ -144,6 +143,11 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       }
     }
 
+    const memories = await readMemoriesFile(memoryPath, { strict: true }).catch((error: unknown) =>
+      exitWithUsageError(
+        `Error reading memories: ${error instanceof Error ? error.message : String(error)}`
+      )
+    );
     const filtered = filterMemories(memories, opts);
     const enriched = withConfidence(filtered);
 
@@ -266,6 +270,8 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       exitWithUsageError('Error: required flags missing: --category, --memory, --reason', addUsage);
       return;
     }
+    if (!memory.trim()) exitWithUsageError('Error: --memory must be non-blank.', addUsage);
+    if (!reason.trim()) exitWithUsageError('Error: --reason must be non-blank.', addUsage);
 
     const requiredCategory = category;
     const requiredMemory = memory;
@@ -306,7 +312,10 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       date: new Date().toISOString(),
       ...(scope && { scope })
     };
-    const result = await appendMemoryFile(memoryPath, newMemory);
+    const result = await appendMemoryFile(memoryPath, newMemory).catch((error: unknown) => {
+      if (!useJson || !(error instanceof SyntaxError)) throw error;
+      return exitWithUsageError(`Error adding memory: ${error.message}`);
+    });
 
     if (useJson) {
       console.log(JSON.stringify(result, null, 2));
@@ -339,7 +348,11 @@ export async function handleMemoryCli(rawArgs: string[]): Promise<void> {
       return;
     }
 
-    const result = await removeMemory(memoryPath, id);
+    const result = await removeMemory(memoryPath, id, { strict: true }).catch((error: unknown) =>
+      exitWithUsageError(
+        `Error removing memory: ${error instanceof Error ? error.message : String(error)}`
+      )
+    );
     if (result.status === 'not_found') {
       if (useJson) {
         console.log(JSON.stringify({ status: 'not_found', id }, null, 2));

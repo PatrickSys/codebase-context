@@ -18,6 +18,13 @@ export interface PythonConventionPattern {
   definition?: boolean;
 }
 
+export interface PythonConventionDiagnostic {
+  code: 'fastapi-replay-limit';
+  line: number;
+  limit: 'events' | 'depth';
+  message: string;
+}
+
 interface PythonConvention {
   category: string;
   name: string;
@@ -25,7 +32,11 @@ interface PythonConvention {
   framework: RegExp;
   use: RegExp;
   /** Stricter use test for conventions where the spelling must be import-bound. */
-  isUsed?: (content: string, maskedCode: string) => Promise<boolean>;
+  isUsed?: (
+    content: string,
+    maskedCode: string,
+    diagnostics?: PythonConventionDiagnostic[]
+  ) => Promise<boolean>;
   definition?: RegExp;
 }
 
@@ -41,6 +52,7 @@ type Branches = ReadonlyMap<number, number>;
 interface FastApiScope {
   kind: 'module' | 'class' | 'function';
   parent: FastApiScope | null;
+  line: number;
   locals: Set<string>;
   redirects: Map<string, 'global' | 'nonlocal'>;
   bindings: FastApiBindings;
@@ -115,11 +127,13 @@ function callBinding(node: Node | null): Pick<FastApiBindingEvent, 'name' | 'kin
 function createScope(
   kind: FastApiScope['kind'],
   parent: FastApiScope | null,
-  definitionBranches: Branches = new Map()
+  definitionBranches: Branches = new Map(),
+  line = 1
 ): FastApiScope {
   return {
     kind,
     parent,
+    line,
     locals: new Set(),
     redirects: new Map(),
     bindings: new Map(),
@@ -213,15 +227,24 @@ function addBinding(bindings: FastApiBindings, write: FastApiBindingEvent): void
   else bindings.set(write.name, [write]);
 }
 
+interface ReplayBudget {
+  remaining: number;
+  fallbackWrites: number;
+}
+
 function buildTimeline(
   root: FastApiScope,
   module: FastApiScope,
   owners: ReadonlyMap<FastApiBindingEvent, FastApiScope>,
-  budget: { remaining: number }
-): boolean {
+  escapingWrites: ReadonlyMap<FastApiScope, FastApiBindingEvent[]>,
+  reportFallback: (scope: FastApiScope, limit: PythonConventionDiagnostic['limit']) => void
+): void {
   // Each replay has fresh local bindings. Calls can also change an active enclosing scope.
   const active = new Map<FastApiScope, Map<FastApiScope, FastApiBindings>>();
+  const rootBindings = new Map<FastApiScope, FastApiBindings>();
   const enclosing = new Map<FastApiScope, FastApiBindings>();
+  // Charge each function for its own events across invocations to bound fan-out.
+  const callBudgets = new Map<FastApiScope, ReplayBudget>();
 
   function findFunction(call: FastApiSite): FastApiScope | undefined {
     for (let scope: FastApiScope | null = call.scope; scope; scope = scope.parent) {
@@ -239,55 +262,104 @@ function buildTimeline(
     return undefined;
   }
 
-  function run(
-    execution: FastApiScope,
-    activation?: Pick<FastApiSite, 'order' | 'branches'>
-  ): boolean {
-    if (active.has(execution)) return true;
-    if (active.size >= MAX_REPLAY_DEPTH) return false;
-    active.set(execution, new Map());
-    const callees = new Map<FastApiSite, FastApiScope>();
-    for (const event of execution.events) {
-      if (budget.remaining === 0) return false;
-      budget.remaining--;
-      const { site } = event;
-      // Body events inherit definition-site arms for final-state reads. In a replay,
-      // replace those arms with the call-site arms and retain the body's own branches.
-      const branches = activation
-        ? new Map([
-            ...activation.branches,
-            ...[...site.branches].filter(([group]) => !execution.definitionBranches.has(group))
-          ])
-        : site.branches;
-      if (event.type === 'callee') {
-        const callee = findFunction({ ...site, branches });
-        if (callee) callees.set(site, callee);
-      } else if (event.type === 'invoke') {
-        const callee = callees.get(site);
-        if (callee) {
-          if (!run(callee, { order: activation?.order ?? event.order, branches })) return false;
-          callees.delete(site);
-        }
-      } else {
-        const owner = owners.get(event.site);
-        if (!owner) continue;
-        const ownerRun = executionScope(owner);
-        const frame = active.get(ownerRun) ?? enclosing;
-        const bindings = frame.get(owner) ?? new Map();
-        frame.set(owner, bindings);
-        const write = { ...event.site, branches, order: activation?.order ?? site.order };
-        addBinding(bindings, write);
-        if (ownerRun === root) addBinding(owner.timeline, write);
-      }
+  type Activation = Pick<FastApiSite, 'order' | 'branches'>;
+
+  function callBudget(callee: FastApiScope): ReplayBudget {
+    let budget = callBudgets.get(callee);
+    if (!budget) {
+      budget = { remaining: MAX_REPLAY_EVENTS, fallbackWrites: MAX_REPLAY_EVENTS };
+      callBudgets.set(callee, budget);
     }
-    active.delete(execution);
-    return true;
+    return budget;
   }
 
-  return run(root);
+  function branchesAtCall(
+    execution: FastApiScope,
+    site: FastApiSite,
+    activation?: Activation
+  ): Branches {
+    // Replace definition-site arms with call-site arms while retaining the body's own arms.
+    return activation
+      ? new Map([
+          ...activation.branches,
+          ...[...site.branches].filter(([group]) => !execution.definitionBranches.has(group))
+        ])
+      : site.branches;
+  }
+
+  function replayWrite(site: FastApiBindingEvent, branches: Branches, order: number): void {
+    const owner = owners.get(site);
+    if (!owner) return;
+    const frame = active.get(executionScope(owner)) ?? enclosing;
+    const bindings = frame.get(owner) ?? new Map();
+    frame.set(owner, bindings);
+    addBinding(bindings, { ...site, branches, order });
+  }
+
+  function replayCall(callee: FastApiScope, activation: Activation): void {
+    if (active.has(callee)) return;
+    const depth = active.size - Number(root === module);
+    const budget = callBudget(callee);
+    if (depth < MAX_REPLAY_DEPTH && callee.events.length <= budget.remaining) {
+      budget.remaining -= callee.events.length;
+      run(callee, activation);
+      return;
+    }
+
+    reportFallback(callee, depth >= MAX_REPLAY_DEPTH ? 'depth' : 'events');
+    // Only direct writes to enclosing scopes can affect the caller in source-order mode.
+    // Pre-index and cap these writes so repeated fallback cannot re-expand the call tree.
+    for (const site of escapingWrites.get(callee) ?? []) {
+      if (budget.fallbackWrites === 0) break;
+      budget.fallbackWrites--;
+      replayWrite(site, branchesAtCall(callee, site, activation), activation.order);
+    }
+  }
+
+  function run(execution: FastApiScope, activation?: Activation, sourceOrder = false): void {
+    active.set(execution, execution === root ? rootBindings : new Map());
+    const callees = new Map<FastApiSite, FastApiScope>();
+    try {
+      for (const event of execution.events) {
+        const { site } = event;
+        if (event.type === 'write') {
+          replayWrite(
+            event.site,
+            branchesAtCall(execution, site, activation),
+            activation?.order ?? site.order
+          );
+        } else if (sourceOrder) {
+          continue;
+        } else if (event.type === 'callee') {
+          const branches = branchesAtCall(execution, site, activation);
+          const callee = findFunction({ ...site, branches });
+          if (callee) callees.set(site, callee);
+        } else {
+          const callee = callees.get(site);
+          if (!callee) continue;
+          callees.delete(site);
+          const call = {
+            order: activation?.order ?? event.order,
+            branches: branchesAtCall(execution, site, activation)
+          };
+          replayCall(callee, call);
+        }
+      }
+    } finally {
+      active.delete(execution);
+    }
+  }
+
+  const sourceOrder = root !== module && root.events.length > MAX_REPLAY_EVENTS;
+  if (sourceOrder) reportFallback(root, 'events');
+  run(root, undefined, sourceOrder);
+  for (const [owner, bindings] of rootBindings) owner.timeline = bindings;
 }
 
-function usesFastApiDependencyInjection(root: Node): boolean {
+function usesFastApiDependencyInjection(
+  root: Node,
+  diagnostics?: PythonConventionDiagnostic[]
+): boolean {
   const module = createScope('module', null);
   const executions = [module];
   const writes: FastApiBindingEvent[] = [];
@@ -360,7 +432,7 @@ function usesFastApiDependencyInjection(root: Node): boolean {
         } else {
           let parent = scope;
           while (parent.kind === 'class' && parent.parent) parent = parent.parent;
-          const fn = createScope('function', parent, branches);
+          const fn = createScope('function', parent, branches, node.startPosition.row + 1);
           executions.push(fn);
           const parameters = node.childForFieldName('parameters');
           for (const parameter of namedChildren(parameters)) {
@@ -448,23 +520,49 @@ function usesFastApiDependencyInjection(root: Node): boolean {
   visit(root, module, new Map());
   // Redirects can follow a binding in the tree. Resolve them after collecting every scope.
   const owners = new Map<FastApiBindingEvent, FastApiScope>();
-  let hasDeferredWrites = false;
+  const scopesByExecution = new Map<FastApiScope, Set<FastApiScope>>();
+  const deferredExecutions = new Set<FastApiScope>();
+  const escapingWrites = new Map<FastApiScope, FastApiBindingEvent[]>();
   for (const write of writes) {
     const owner = bindingScope(write.scope, write.name, module);
     if (!owner) continue;
     owners.set(write, owner);
     addBinding(owner.bindings, write);
-    if (executionScope(write.scope) !== executionScope(owner)) hasDeferredWrites = true;
-  }
-  const budget = { remaining: MAX_REPLAY_EVENTS };
-  if (
-    !hasDeferredWrites ||
-    !executions.every((execution) => buildTimeline(execution, module, owners, budget))
-  ) {
-    if (hasDeferredWrites) {
-      for (const owner of owners.values()) owner.timeline.clear();
+    const execution = executionScope(owner);
+    const scopes = scopesByExecution.get(execution) ?? new Set();
+    scopes.add(owner);
+    scopesByExecution.set(execution, scopes);
+    const writer = executionScope(write.scope);
+    if (writer !== execution) {
+      deferredExecutions.add(execution);
+      const escaping = escapingWrites.get(writer) ?? [];
+      escaping.push(write);
+      escapingWrites.set(writer, escaping);
     }
-    for (const [write, owner] of owners) addBinding(owner.timeline, write);
+  }
+  const reported = new Set<string>();
+  function reportFallback(scope: FastApiScope, limit: PythonConventionDiagnostic['limit']): void {
+    if (!diagnostics) return;
+    const key = `${scope.line}:${limit}`;
+    if (reported.has(key)) return;
+    reported.add(key);
+    diagnostics.push({
+      code: 'fastapi-replay-limit',
+      line: scope.line,
+      limit,
+      message:
+        'FastAPI binding replay used source order here. Global and nonlocal effects may be incomplete.'
+    });
+  }
+  for (const execution of executions) {
+    if (deferredExecutions.has(execution)) {
+      buildTimeline(execution, module, owners, escapingWrites, reportFallback);
+      continue;
+    }
+    // Source order is exact without deferred writes.
+    for (const owner of scopesByExecution.get(execution) ?? []) {
+      owner.timeline = owner.bindings;
+    }
   }
   return calls.some((call) => resolveFastApiBinding(call, module) === call.kind);
 }
@@ -816,9 +914,12 @@ function usesFastApiDependencyInjectionWithoutTree(code: string): boolean {
 
 async function detectFastApiDependencyInjection(
   content: string,
-  maskedCode: string
+  maskedCode: string,
+  diagnostics?: PythonConventionDiagnostic[]
 ): Promise<boolean> {
-  const detected = await withTreeSitterTree(content, 'python', usesFastApiDependencyInjection);
+  const detected = await withTreeSitterTree(content, 'python', (root) =>
+    usesFastApiDependencyInjection(root, diagnostics)
+  );
   return (
     detected ??
     (exceedsTreeSitterParseLimit(content) && usesFastApiDependencyInjectionWithoutTree(maskedCode))
@@ -881,7 +982,10 @@ export function maskPythonNonCode(content: string): string {
   return content.replace(PYTHON_NON_CODE, (token) => token.replace(/[^\n]/g, ' '));
 }
 
-export async function detectPythonConventions(content: string): Promise<PythonConventionPattern[]> {
+export async function detectPythonConventions(
+  content: string,
+  diagnostics?: PythonConventionDiagnostic[]
+): Promise<PythonConventionPattern[]> {
   const detected: PythonConventionPattern[] = [];
   const code = maskPythonNonCode(content);
   for (const convention of CONVENTIONS) {
@@ -891,7 +995,7 @@ export async function detectPythonConventions(content: string): Promise<PythonCo
       const candidate =
         convention.use.test(code) || (convention.isUsed && hasAliasedFastApiCall(code));
       if (!candidate) continue;
-      if (convention.isUsed && !(await convention.isUsed(content, code))) continue;
+      if (convention.isUsed && !(await convention.isUsed(content, code, diagnostics))) continue;
     }
     detected.push({
       category: convention.category,

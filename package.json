@@ -1,6 +1,6 @@
 {
   "name": "codebase-context",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Local repository maps, code search and symbol references for coding agents. MCP server with model-free keyword search and optional embeddings.",
   "type": "module",
   "main": "./dist/lib.js",
@@ -138,7 +138,7 @@
   "dependencies": {
     "@inquirer/prompts": "^3.0.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
-    "@typescript-eslint/typescript-estree": "^8.51.0",
+    "@typescript-eslint/typescript-estree": "8.51.0",
     "chokidar": "^4.0.3",
     "fuse.js": "^7.0.0",
     "glob": "^10.3.10",

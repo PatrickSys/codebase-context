@@ -35,6 +35,14 @@ const LOCAL_IMPORT = 'from myapp.params import Depends';
 const DI_CALL = 'db = Depends(get_db)';
 const ROUTE_DEFAULT = 'def route(db=Depends(get_db)):\n    return db';
 const ROUTE_ANNOTATION = 'def route(db: Annotated[DB, Depends(get_db)]):\n    return db';
+const DEPENDS_PATTERN = { category: 'dependencyInjection', name: 'FastAPI Depends()' };
+
+function pythonCallChain(length: number, leaf: string): string {
+  return Array.from({ length }, (_, index) => {
+    const callee = index === length - 1 ? leaf : `chain_${index + 1}`;
+    return `def chain_${index}():\n    ${callee}()`;
+  }).join('\n');
+}
 
 function withPythonLineEndings(cases: Array<[string, string, boolean]>) {
   return cases.flatMap(([label, code, expected]) => [
@@ -221,7 +229,33 @@ describe('detectPythonConventions', () => {
     }
   );
 
-  it('bounds the work of replaying deep call chains', async () => {
+  it.each([
+    [
+      'decorators',
+      `${FASTAPI_IMPORT}\ndef shadow():\n    global Depends\n    ${LOCAL_IMPORT}\n@Depends(get_db)\ndef route():\n    pass\nshadow()`
+    ],
+    [
+      'if/else',
+      `${FASTAPI_IMPORT}\ndef shadow():\n    global Depends\n    ${LOCAL_IMPORT}\nif flag:\n    shadow()\nelse:\n    ${DI_CALL}`
+    ],
+    [
+      '__init_subclass__',
+      `${FASTAPI_IMPORT}\nclass Base:\n    def __init_subclass__(cls):\n        global Depends\n        ${LOCAL_IMPORT}\nclass Child(Base):\n    pass\n${ROUTE_DEFAULT}`
+    ],
+    [
+      'asyncio.run',
+      `import asyncio\nasync def load():\n    global Depends\n    ${FASTAPI_IMPORT}\n${LOCAL_IMPORT}\nasyncio.run(load())\n${ROUTE_DEFAULT}`
+    ]
+  ])('keeps master detection for %s alongside an over-depth function', async (_label, code) => {
+    expect(await detectPythonConventions(code)).toEqual([DEPENDS_PATTERN]);
+
+    const overflow = ['def finish():\n    pass', pythonCallChain(501, 'finish'), 'chain_0()'];
+    expect(await detectPythonConventions([...overflow, code].join('\n'))).toEqual([
+      DEPENDS_PATTERN
+    ]);
+  });
+
+  it('bounds replay fan-out and keeps the global shadow applied by the callee', async () => {
     const functions = Array.from({ length: 22 }, (_, index) => {
       const callee = index === 0 ? 'leaf' : `f${index - 1}`;
       return `def f${index}():\n    ${callee}()\n    ${callee}()`;
@@ -238,32 +272,136 @@ describe('detectPythonConventions', () => {
     const patterns = await detectPythonConventions(code);
     const elapsed = performance.now() - started;
 
-    expect(patterns.some(({ name }) => name === 'FastAPI Depends()')).toBe(false);
+    expect(patterns).toEqual([]);
     expect(elapsed).toBeLessThan(2000);
   }, 60_000);
 
-  it('falls back to source order when a call chain is too deep to replay', async () => {
-    const length = 5_000;
-    const chain = Array.from({ length }, (_, index) => {
-      const callee = index === length - 1 ? 'get_engine' : `f${index + 1}`;
-      return `def f${index}():\n    ${callee}()`;
-    }).join('\n');
+  it('keeps module source order when a call chain is too deep to replay', async () => {
+    const chain = pythonCallChain(5_000, 'get_engine');
     const engineWrite = '_engine = None\ndef get_engine():\n    global _engine\n    _engine = 1';
     const dependsWrite = `def get_engine():\n    global Depends\n    ${LOCAL_IMPORT}`;
 
-    const beforeDefault = [FASTAPI_IMPORT, engineWrite, chain, 'f0()', ROUTE_DEFAULT].join('\n');
-    expect(
-      (await detectPythonConventions(beforeDefault)).some(
-        ({ name }) => name === 'FastAPI Depends()'
-      )
-    ).toBe(true);
+    const beforeDefault = [FASTAPI_IMPORT, engineWrite, chain, 'chain_0()', ROUTE_DEFAULT];
+    expect(await detectPythonConventions(beforeDefault.join('\n'))).toEqual([DEPENDS_PATTERN]);
 
-    const afterDefault = [FASTAPI_IMPORT, dependsWrite, chain, ROUTE_DEFAULT, 'f0()'].join('\n');
-    // The source-order fallback sees the local import before the route default.
-    expect(
-      (await detectPythonConventions(afterDefault)).some(({ name }) => name === 'FastAPI Depends()')
-    ).toBe(false);
+    const afterDefault = [FASTAPI_IMPORT, dependsWrite, chain, ROUTE_DEFAULT, 'chain_0()'];
+    expect(await detectPythonConventions(afterDefault.join('\n'))).toEqual([DEPENDS_PATTERN]);
   }, 60_000);
+
+  it('keeps module and sibling analysis when a called function exceeds the depth limit', async () => {
+    const chain = pythonCallChain(501, 'finish');
+    const source = [
+      FASTAPI_IMPORT,
+      'def finish():\n    pass',
+      chain,
+      'def oversized():\n    chain_0()',
+      'def caller():\n    oversized()',
+      `def unrelated():\n    global Depends\n    ${LOCAL_IMPORT}`,
+      'caller()',
+      ROUTE_DEFAULT
+    ].join('\n');
+
+    expect(await detectPythonConventions(source)).toEqual([DEPENDS_PATTERN]);
+    const { metadata } = await new GenericAnalyzer().analyze('/repo/routes.py', source);
+    expect(metadata.detectedPatterns).toEqual([DEPENDS_PATTERN]);
+    expect(metadata.pythonConventionDiagnostics).toEqual([
+      expect.objectContaining({ code: 'fastapi-replay-limit', limit: 'depth', line: 1000 })
+    ]);
+  });
+
+  it.each([
+    [LOCAL_IMPORT, FASTAPI_IMPORT, [DEPENDS_PATTERN]],
+    [FASTAPI_IMPORT, LOCAL_IMPORT, undefined]
+  ])(
+    'replays an overflowing callee’s global write after %s',
+    async (initial, write, expected) => {
+      const source = [
+        initial,
+        'def oversized():',
+        '    global Depends',
+        '    n = 0\n'.repeat(50_001).trimEnd(),
+        `    ${write}`,
+        'oversized()',
+        ROUTE_DEFAULT
+      ].join('\n');
+
+      const { metadata } = await new GenericAnalyzer().analyze('/repo/routes.py', source);
+      expect(metadata.detectedPatterns).toEqual(expected);
+      expect(metadata.pythonConventionDiagnostics).toEqual([
+        expect.objectContaining({ code: 'fastapi-replay-limit', limit: 'events', line: 2 })
+      ]);
+    },
+    60_000
+  );
+
+  it('runs the caller and its next callee after an oversized callee', async () => {
+    const source = [
+      LOCAL_IMPORT,
+      'def oversized():',
+      '    n = 0\n'.repeat(50_001).trimEnd(),
+      'def install():',
+      '    global Depends',
+      `    ${FASTAPI_IMPORT}`,
+      'def caller():',
+      '    oversized()',
+      '    install()',
+      'caller()',
+      ROUTE_DEFAULT
+    ].join('\n');
+
+    expect(await detectPythonConventions(source)).toEqual([DEPENDS_PATTERN]);
+  }, 60_000);
+
+  it.each([
+    [
+      'a binary call tree',
+      [
+        'def f0(): pass',
+        ...Array.from({ length: 14 }, (_, index) => `def f${index + 1}(): f${index}(); f${index}()`)
+      ].join('\n'),
+      'f14'
+    ],
+    ['49,996 local assignments', `def big():\n${'    n = 0\n'.repeat(49_996).trimEnd()}`, 'big']
+  ])(
+    'replays a sibling’s nested global write after %s',
+    async (_label, largeSibling, callee) => {
+      const source = [
+        LOCAL_IMPORT,
+        largeSibling,
+        'def install():',
+        '    global Depends',
+        `    ${FASTAPI_IMPORT}`,
+        'def small(): install()',
+        `def outer(): ${callee}(); small()`,
+        'outer()',
+        'def route(db=Depends()): pass'
+      ].join('\n');
+
+      const { metadata } = await new GenericAnalyzer().analyze('/repo/routes.py', source);
+      expect(metadata.detectedPatterns).toEqual([DEPENDS_PATTERN]);
+      expect(metadata.pythonConventionDiagnostics).toBeUndefined();
+    },
+    60_000
+  );
+
+  it('preserves nonlocal call order in the caller after a deep callee', async () => {
+    const factory = [
+      'def factory():',
+      `    ${LOCAL_IMPORT}`,
+      '    def install():',
+      '        nonlocal Depends',
+      `        ${FASTAPI_IMPORT}`,
+      '    chain_0()',
+      '    def route(db=Depends(get_db)):',
+      '        return db',
+      '    return route'
+    ].join('\n');
+    const source = (length: number) =>
+      ['def finish():\n    pass', pythonCallChain(length, 'finish'), factory].join('\n');
+
+    expect(await detectPythonConventions(source(2))).toEqual([]);
+    expect(await detectPythonConventions(source(501))).toEqual([]);
+  });
 
   it.each(
     withPythonLineEndings([
@@ -853,6 +991,7 @@ describe('detectPythonConventions', () => {
     const analyzer = new GenericAnalyzer();
     const python = await analyzer.analyze('/repo/app/routers/items.py', ROUTER_MODULE);
     expect(python.metadata.detectedPatterns).toEqual(await detectPythonConventions(ROUTER_MODULE));
+    expect(python.metadata.pythonConventionDiagnostics).toBeUndefined();
     const javascript = await analyzer.analyze(
       '/repo/app/routes.js',
       '// fastapi docs: router = APIRouter()\nexport const x = 1;'

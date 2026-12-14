@@ -34,6 +34,15 @@ it('rejects an append to a damaged memory file and preserves its bytes', async (
   expect(result.status).toBe('rejected');
 });
 
+it('rejects an append that would make a valid store unreadable', async () => {
+  const contents = JSON.stringify([memory]);
+  await fs.writeFile(memoryPath, contents);
+  await expect(
+    appendMemoryFile(memoryPath, { ...memory, id: 'other', scope: { kind: 'file', file: ' ' } })
+  ).rejects.toThrow(/invalid.*scope/i);
+  expect(await fs.readFile(memoryPath, 'utf8')).toBe(contents);
+});
+
 it('reports not_found for a remove on a damaged memory file and preserves its bytes', async () => {
   await expect(removeMemory(memoryPath, 'interrupted')).resolves.toEqual({ status: 'not_found' });
   expect(await fs.readFile(memoryPath)).toEqual(damaged);

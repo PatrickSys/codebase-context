@@ -1,8 +1,8 @@
 # Capabilities Reference
 
-This reference describes the unpublished source candidate (Node.js 22+). The npm release checked on 3 November 2026 is `2.2.0`; unpinned npx commands select that registry package, not the local candidate. Use a built checkout or installed local tarball for the candidate commands below.
+This reference covers Codebase Context 2.4.0 on Node.js 22 or newer. Check the installed version with `codebase-context --version`. See [the setup instructions](../README.md) to use a build or tarball before npm publication.
 
-Start with the repository map, then search for relevant code. For an overview, see [README.md](../README.md). Candidate functionality is not implied by the current registry version.
+Start with the repository map, then search for relevant code.
 
 ## Transport Modes
 
@@ -17,7 +17,7 @@ HTTP defaults to `127.0.0.1:3100`. Override with `--port`, `CODEBASE_CONTEXT_POR
 
 Config-registered project roots (from `~/.codebase-context/config.json`) are loaded at startup in both modes.
 
-Per-project config overrides in the candidate:
+Per-project configuration
 
 - `projects[].excludePatterns`: merged with the built-in exclusion set for that project at index time
 - `projects[].analyzerHints.analyzer`: prefers a registered analyzer by name for that project and falls back safely when the name is missing or invalid
@@ -53,7 +53,7 @@ For a command gallery with examples, see `docs/cli.md`.
 | `memory add`           | `--type`, `--category`, `--memory`, `--reason`                                                             | `remember`                             |
 | `memory remove <id>`   | —                                                                                                          | —                                      |
 
-Commands that list `--json` above support raw JSON output. Follow the [client setup guide](./client-setup.md) to connect your client. The candidate `init` command detects Claude Code, Codex, Cursor and OpenCode and writes selected project registrations; registration alone does not establish native-client task completion. Errors go to stderr with exit code 1.
+Commands that list `--json` above support raw JSON output. Follow the [client setup guide](./client-setup.md) to connect your client. The `init` command detects Claude Code, Codex, Cursor and OpenCode and writes selected project registrations; registration alone does not establish native-client task completion. Errors go to stderr with exit code 1.
 
 ```bash
 # Quick examples
@@ -95,7 +95,7 @@ Shared selector inputs:
 | `refresh_index`                | Full or incremental re-index + git memory extraction |
 | `get_indexing_status`          | Index state, progress, last stats                    |
 
-### File navigation in the unreleased candidate
+### File navigation
 
 `get_code_relationships` follows verified TypeScript/JavaScript file imports and re-exports. Supply `file`, optional `direction` (`outgoing` or `incoming`), `max_hops` (1 to 3, default 2) and `max_nodes` (1 to 100, default 50). It checks current source snapshots and reports stale or unresolved edges. Python and Go import navigation are not supported.
 
@@ -195,7 +195,7 @@ Fresh indexes use the keyword path. Existing indexes retain their recorded mode.
 12. **Payload budgeting** — final serialized search responses include `searchQuality.tokenEstimate`; warnings only appear above the 4K-token threshold and differ between compact and full mode.
 13. **Full-mode chunk metadata** — when available, full-mode results surface chunk-level `imports` (top 5), `exports` (top 5), and cyclomatic `complexity`.
 
-### Defaults in the unreleased candidate
+### Defaults
 
 - **Chunk size**: 50 lines, 0 overlap
 - **Reranker trigger when enabled**: top-3 results within 0.08 score of each other; disabled for keyword-only indexes
@@ -267,7 +267,7 @@ Impact is 2-hop transitive: direct importers (hop 1) and their importers (hop 2)
 - Git auto-extraction: conventional commits from last 90 days
 - Surface locations: `search_codebase` results (as `relatedMemories`), `get_team_patterns` responses, preflight analysis
 
-## Indexing in the unreleased candidate
+## Indexing
 
 - Initial: full scan → chunking (50 lines, 0 overlap) → keyword index (Fuse.js). Explicit semantic mode also creates embeddings and a LanceDB vector index.
 - Incremental: SHA-256 manifest diffing, selective embed/delete, full intelligence regeneration
@@ -290,7 +290,7 @@ Impact is 2-hop transitive: direct importers (hop 1) and their importers (hop 2)
 - **Angular**: signals, standalone components, control flow syntax, lifecycle hooks, DI patterns, component metadata
 - **React**: function/class components, custom hooks, context usage, memoization, Suspense, ecosystem signal extraction
 - **Next.js**: App Router and Pages Router detection, route/API classification, route paths, `"use client"`, metadata exports
-- **NestJS** (unpublished source candidate): modules, controllers, providers and route handlers, contributed by Aaron Olin. Matching NestJS source is detected automatically.
+- **NestJS**: modules, controllers, providers and route handlers, contributed by Aaron Olin. Matching NestJS source is detected automatically.
 - **Generic**: other source and text files use the generic analyzer. AST and symbol support depend on the available language grammar; fallback indexing is not proof of equivalent symbol or retrieval support across languages.
 
 Notes:
@@ -300,7 +300,7 @@ Notes:
 
 ## Evaluation Harness
 
-Historical public evidence: [benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) and [comparison table](https://github.com/PatrickSys/codebase-context/blob/master/docs/comparison-table.md). These reports do not certify the current candidate.
+Historical public evidence: [benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) and [comparison table](https://github.com/PatrickSys/codebase-context/blob/master/docs/comparison-table.md). These reports do not certify 2.4.0.
 
 The source checkout contains an evaluation entrypoint backed by shared scoring and reporting code. Its scripts and fixtures are not included in the npm tarball.
 
@@ -323,6 +323,6 @@ The source checkout contains an evaluation entrypoint backed by shared scoring a
 
 - **Symbol refs are not a call-graph.** `get_symbol_references` counts identifier-node occurrences in the AST (comments/strings excluded via Tree-sitter). It does not distinguish call sites from type annotations, variable assignments, or imports. Full call-site-specific analysis (`call_expression` nodes only) is a roadmap item.
 - **Impact is 2-hop max.** `computeImpactCandidates` walks direct importers then their importers. Full BFS reachability is on the roadmap.
-- **Publication boundary:** the source candidate includes a NestJS analyzer and changes to React/Next.js detection and reranker behavior. The dated npm 2.2.0 documentation describes the older Angular, React and Next.js analyzers. These source changes do not imply a published release or measured retrieval improvement. Other languages use the Generic analyzer for indexing and retrieval; available symbol extraction depends on parser support. File import resolution and multi-hop navigation currently support TypeScript and JavaScript. Python and Go import navigation are not supported.
-- **The unreleased candidate defaults new indexes to model-free mode. Published 2.2.0 enables embeddings by default.** The source candidate supports Transformers, native Ollama and OpenAI when semantic indexing is enabled. OpenAI is opt-in via `EMBEDDING_PROVIDER=openai` with `OPENAI_API_KEY`. `OPENAI_BASE_URL` changes the default `https://api.openai.com/v1` base for OpenAI-compatible endpoints, including Ollama's compatibility API, LiteLLM and proxies.
+- **Language support.** The generic analyzer handles languages without a dedicated analyzer. Symbol extraction depends on parser support. File import resolution and multi-hop navigation support TypeScript and JavaScript.
+- **New indexes default to keyword search.** Older 2.2.0 indexes can have embeddings enabled. After installing missing optional dependencies or switching with `reindex --no-embeddings`, restart the affected MCP server. Semantic indexing supports Transformers, native Ollama and OpenAI. OpenAI is opt-in via `EMBEDDING_PROVIDER=openai` with `OPENAI_API_KEY`. `OPENAI_BASE_URL` changes the default `https://api.openai.com/v1` base for OpenAI-compatible endpoints, including Ollama's compatibility API, LiteLLM and proxies.
 - **Patterns are file-level frequency counts.** Not semantic clustering. Rising/Declining trend is derived from git commit recency for files using each pattern, not from usage semantics.

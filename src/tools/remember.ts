@@ -1,11 +1,13 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolContext, ToolResponse } from './types.js';
-import type { Memory, MemoryCategory, MemoryScope, MemoryType } from '../types/index.js';
+import type { Memory, MemoryCategory, MemoryType } from '../types/index.js';
 import {
   appendMemoryFile,
   buildMemoryIdentityParts,
   normalizeMemoryScope
 } from '../memory/store.js';
+
+const nonBlankString = { type: 'string', pattern: '\\S' };
 
 export const definition: Tool = {
   name: 'remember',
@@ -37,11 +39,11 @@ export const definition: Tool = {
         enum: ['tooling', 'architecture', 'testing', 'dependencies', 'conventions']
       },
       memory: {
-        type: 'string',
+        ...nonBlankString,
         description: 'What to remember (concise)'
       },
       reason: {
-        type: 'string',
+        ...nonBlankString,
         description: 'Why this matters or what breaks otherwise'
       },
       scope: {
@@ -53,13 +55,21 @@ export const definition: Tool = {
             type: 'string',
             enum: ['global', 'file', 'symbol']
           },
-          file: {
-            type: 'string'
+          file: { type: 'string' },
+          symbol: { type: 'string' }
+        },
+        required: ['kind'],
+        oneOf: [
+          { properties: { kind: { const: 'global' } } },
+          {
+            properties: { kind: { const: 'file' }, file: nonBlankString },
+            required: ['file']
           },
-          symbol: {
-            type: 'string'
+          {
+            properties: { kind: { const: 'symbol' }, file: nonBlankString, symbol: nonBlankString },
+            required: ['file', 'symbol']
           }
-        }
+        ]
       }
     },
     required: ['type', 'category', 'memory', 'reason']
@@ -75,13 +85,18 @@ export async function handle(
     category: MemoryCategory;
     memory: string;
     reason: string;
-    scope?: MemoryScope;
   };
 
   const { type = 'decision', category, memory, reason } = args_typed;
-  const scope = normalizeMemoryScope(args_typed.scope);
 
   try {
+    const scope = normalizeMemoryScope(args.scope);
+    if (args.scope !== undefined && !scope) {
+      throw new Error(
+        'Invalid memory scope. File scope requires a file. Symbol scope requires a file and a symbol.'
+      );
+    }
+
     const crypto = await import('crypto');
     const memoryPath = ctx.paths.memory;
 

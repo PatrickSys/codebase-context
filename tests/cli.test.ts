@@ -518,6 +518,94 @@ describe('CLI', () => {
     expect(errorSpy).toHaveBeenCalled();
   });
 
+  it('memory list --json exits with a parse error only when the store is damaged', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-memory-list-'));
+    const file = path.join(root, '.codebase-context', 'memory.json');
+    process.env.CODEBASE_ROOT = root;
+    try {
+      await handleMemoryCli(['list', '--json']);
+      expect(logSpy).toHaveBeenCalledWith('[]');
+
+      await fs.mkdir(path.dirname(file));
+      await fs.writeFile(file, '[{"id":');
+      logSpy.mockClear();
+      await expect(handleMemoryCli(['list', '--json'])).rejects.toThrow(/process\.exit:1/);
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/invalid JSON/i)
+      });
+      expect(await fs.readFile(file, 'utf8')).toBe('[{"id":');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('memory add --json reports a blank reason as a JSON error before writing', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-memory-add-'));
+    process.env.CODEBASE_ROOT = root;
+    try {
+      await expect(
+        handleMemoryCli([
+          'add',
+          '--type',
+          'decision',
+          '--category',
+          'tooling',
+          '--memory',
+          'Use pnpm',
+          '--reason',
+          '  ',
+          '--json'
+        ])
+      ).rejects.toThrow(/process\.exit:1/);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/reason/i)
+      });
+      await expect(
+        fs.stat(path.join(root, '.codebase-context', 'memory.json'))
+      ).rejects.toMatchObject({
+        code: 'ENOENT'
+      });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('memory add --json reports a damaged store as a JSON error', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-memory-add-damaged-'));
+    const file = path.join(root, '.codebase-context', 'memory.json');
+    process.env.CODEBASE_ROOT = root;
+    try {
+      await fs.mkdir(path.dirname(file));
+      await fs.writeFile(file, '[{"id":');
+
+      await expect(
+        handleMemoryCli([
+          'add',
+          '--type',
+          'decision',
+          '--category',
+          'tooling',
+          '--memory',
+          'Use pnpm',
+          '--reason',
+          'Keep installs consistent',
+          '--json'
+        ])
+      ).rejects.toThrow(/process\.exit:1/);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/invalid JSON/i)
+      });
+      expect(await fs.readFile(file, 'utf8')).toBe('[{"id":');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('memory add and list honor --flag=value options', async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cli-memory-inline-'));
     const originalEnvRoot = process.env.CODEBASE_ROOT;
@@ -582,6 +670,28 @@ describe('CLI', () => {
       if (originalEnvRoot === undefined) delete process.env.CODEBASE_ROOT;
       else process.env.CODEBASE_ROOT = originalEnvRoot;
       await fs.rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('memory remove --json distinguishes a damaged store from a missing id', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-memory-remove-'));
+    const file = path.join(root, '.codebase-context', 'memory.json');
+    process.env.CODEBASE_ROOT = root;
+    try {
+      const args = ['remove', 'abc', '--json'];
+      await expect(handleMemoryCli(args)).rejects.toThrow(/process\.exit:1/);
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toEqual({ status: 'not_found', id: 'abc' });
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, '[{"id":');
+      logSpy.mockClear();
+      await expect(handleMemoryCli(args)).rejects.toThrow(/process\.exit:1/);
+      expect(JSON.parse(logSpy.mock.calls[0][0])).toMatchObject({
+        status: 'error',
+        message: expect.stringMatching(/invalid JSON/i)
+      });
+      expect(await fs.readFile(file, 'utf8')).toBe('[{"id":');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 

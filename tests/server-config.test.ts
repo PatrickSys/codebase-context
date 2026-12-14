@@ -487,7 +487,9 @@ describe('HTTP IPv6 loopback', () => {
   it.skipIf(!hasIpv6Loopback)('serves health and MCP initialization over IPv6', async () => {
     await withHttpFixture(
       async ({ port }) => {
-        expect((await httpFixtureRequest(port, undefined, undefined, false, '::1')).status).toBe(200);
+        expect((await httpFixtureRequest(port, undefined, undefined, false, '::1')).status).toBe(
+          200
+        );
         const init = await httpFixtureRequest(port, initializeBody, undefined, false, '::1');
         expect(init.status).toBe(200);
         expect(typeof init.session).toBe('string');

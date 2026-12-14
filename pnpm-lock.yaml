@@ -36,7 +36,7 @@ importers:
         specifier: ^1.32.0
         version: 1.32.0(zod@4.6.6)
       '@typescript-eslint/typescript-estree':
-        specifier: ^8.51.0
+        specifier: 8.51.0
         version: 8.51.0(typescript@5.9.3)
       chokidar:
         specifier: ^4.0.3

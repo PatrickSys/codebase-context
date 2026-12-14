@@ -1,6 +1,28 @@
 # Changelog
 
-## 2.3.1-beta.0 (published beta; stable remains 2.2.0)
+## [2.4.0](https://github.com/PatrickSys/codebase-context/compare/v2.3.0...v2.4.0)
+
+### Upgrading from npm 2.2.0
+
+- Use Node.js 22 or newer. The previous stable package declared Node.js 18 or newer.
+- New indexes use keyword search without downloading models. Existing indexes keep their mode. To switch an older semantic index, run `codebase-context reindex --no-embeddings` from the project directory and restart any connected MCP server. To keep semantic search, install the optional LanceDB runtime and the Transformers runtime if you use the local Transformers provider.
+- The previous GitHub tag `v2.3.0` contains package version 2.2.0. The November beta is listed separately below.
+
+### What changed
+
+- Run `map` in a new project to build an index and see the repository structure. The CLI recognizes npm launchers and reports its version with `--version`.
+- Use `init` to configure Claude Code, Codex, Cursor or OpenCode. The wizard saves the running Node executable and package location. Rerun it if either moves.
+- Follow TypeScript and JavaScript imports and re-exports with `relationships`. Symbol references report which sources were checked. Use `codebase-context-review` to gather context for a committed Git diff.
+- Detect NestJS projects, Python framework conventions and React context usage. Configure per-project file and chunk limits. Optional semantic indexing supports native Ollama and OpenAI-compatible endpoints.
+- Recheck stored indexes against project inputs on startup. Concurrent memory writes use a lock, damaged stores report errors and older records survive later saves.
+
+### Known issues
+
+- A live MCP session can miss a change made after its initial build and before its first tool call, or while another project has displaced its file watcher. Results can still include newly ignored files. Rebuild and restart the server after changing exclusions.
+- Verify search results against the source. Files differing only in case and methods with the same name can be confused. React helpers can be missed, and pattern examples and test hints can be inaccurate.
+- Saving project memory needs a writable filesystem with hard links. Another writer can temporarily make the store busy.
+
+## 2.3.1-beta.0 (November 2026 beta)
 
 This entry describes the published `2.3.1-beta.0` npm beta. It is not a stable release or proof of end-to-end client acceptance.
 

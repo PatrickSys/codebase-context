@@ -4,7 +4,7 @@
 
 It is deliberately **not** an AI reviewer. It does not call an LLM, decide whether code is correct, or post comments. Its job is narrower and testable: compile the changed surface, stable diff signals, related codebase context, and current conventions into a versioned input for a reviewer or evaluation harness.
 
-The packaged review CLI requires the unpublished 2.4.0 release (the `codebase-context-review` executable does not exist in published 2.2.0); until then, use the source-build command shown below.
+The packaged review CLI requires 2.4.0. Version 2.2.0 lacks this executable. Use the source-build command below before npm publication.
 
 ## Why this exists
 
@@ -25,13 +25,13 @@ pnpm build
 node dist/review-bin.js --base origin/main --head HEAD
 ```
 
-Requires 2.4.0 (not yet published): after package publication, the package also exposes:
+The following npm command requires 2.4.0 to be available on the registry.
 
 ```bash
 npm exec --yes --package=codebase-context@2.4.0 -- codebase-context-review --base origin/main --head HEAD
 ```
 
-Use `--json` for the complete machine-readable packet (requires 2.4.0, not yet published):
+Use `--json` for the complete machine-readable packet. This npm command also requires 2.4.0.
 
 ```bash
 npm exec --yes --package=codebase-context@2.4.0 -- codebase-context-review \

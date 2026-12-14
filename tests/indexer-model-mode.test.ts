@@ -393,7 +393,7 @@ describe('persisted embedding mode', () => {
     });
     try {
       await expect(indexer.index()).rejects.toThrow(
-        /npm install "@lancedb\/lancedb@\^0\.4\.0".*reindex --no-embeddings/
+        /npm install "@lancedb\/lancedb@\^0\.4\.0".*codebase-context reindex --no-embeddings\. After either repair, restart the affected MCP server before retrying\./
       );
     } finally {
       storageRuntimeAssert.mockClear();

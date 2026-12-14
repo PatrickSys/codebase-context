@@ -1,4 +1,4 @@
-# CLI Guide (Local Candidate)
+# CLI Guide for 2.4.0
 
 `codebase-context` exposes its tools as a local CLI so humans can follow the same map-first workflow the MCP server gives to agents:
 
@@ -10,11 +10,9 @@
 
 > Output depends on the repo you run it against. The examples below are illustrative (paths, counts, and detected frameworks will vary).
 >
-> Commands below point to the actual entrypoint of a built checkout or installed local candidate; replace the path with your installation. The npm release checked on 3 November 2026 is `2.2.0`, which does not contain these candidate changes.
+> Replace the example paths with your installed entrypoint or built checkout. Output illustrations come from earlier versions.
 >
-> Retained output illustrations come from earlier CLI runs. They are not measurements of this candidate or proof of an MCP connection.
->
-> The candidate requires Node.js 22 or newer. The CLI is intentionally single-project per invocation and targets one root via `CODEBASE_ROOT` or the current working directory. MCP registration and project selection are covered in the [client setup guide](./client-setup.md).
+> Version 2.4.0 requires Node.js 22 or newer. The CLI is intentionally single-project per invocation and targets one root via `CODEBASE_ROOT` or the current working directory. MCP registration and project selection are covered in the [client setup guide](./client-setup.md).
 
 ## How to run
 
@@ -47,9 +45,9 @@ CODEBASE_CONTEXT_ASCII=1 node /path/to/codebase-context/dist/index.js patterns
 - `reindex` — rebuild index (full or incremental)
 - `style-guide` — find style guide sections in docs
 - `memory list|add|remove` — manage team memory (stored in `.codebase-context/memory.json`)
-- MCP client registration — use the recipes in the [client setup guide](./client-setup.md). Published 2.2.0 has the older interactive HTTP wizard; the four-client wizard below requires the unreleased candidate.
+- MCP client registration — use the recipes in the [client setup guide](./client-setup.md). Version 2.2.0 uses the older interactive HTTP wizard.
 
-## `init` in the unreleased candidate
+## `init`
 
 `init` detects Claude Code, Codex, Cursor and OpenCode, then configures the selected tools together. In a terminal, detected tools start selected; use Space to change the selection and Enter to apply it. Without a terminal, it configures all detected tools.
 
@@ -60,15 +58,15 @@ node /path/to/codebase-context/dist/index.js init --yes
 node /path/to/codebase-context/dist/index.js init --client codex --client cursor --root "C:\path\to\project"
 ```
 
-Use repeatable `--client` options to choose tools explicitly. `--yes` configures every detected tool when no clients are named. `--root` selects another repository; otherwise `CODEBASE_ROOT` or the current directory is used. Setup writes client registrations but does not build an index or change agent instructions. The first search creates the index. The multi-tool flow is not in published npm `2.2.0` yet; see the [main setup guide](../README.md#set-up-your-ai-client) for its publication status and the [client setup guide](./client-setup.md) for current manual recipes.
+Use repeatable `--client` options to choose tools explicitly. `--yes` configures every detected tool when no clients are named. `--root` selects another repository; otherwise `CODEBASE_ROOT` or the current directory is used. Setup writes client registrations but does not build an index or change agent instructions. The first search creates the index. See the [main setup guide](../README.md#set-up-your-ai-client) for registration instructions.
 
-The built candidate also supports `--version` and builds a missing index when you run `map`. New indexes use keyword search without a model download; `reindex --embeddings` explicitly enables semantic indexing with the configured provider. The default local provider uses Transformers; an explicitly configured remote provider does not require that local model runtime. Preview, reindex, and map apply the same project exclusions and analyzer hints. A low-confidence search result means the matches are weak; it does not establish that code is absent.
+Version 2.4.0 also supports `--version` and builds a missing index when you run `map`. New indexes use keyword search without a model download; `reindex --embeddings` explicitly enables semantic indexing with the configured provider. The default local provider uses Transformers; an explicitly configured remote provider does not require that local model runtime. Preview, reindex, and map apply the same project exclusions and analyzer hints. A low-confidence search result means the matches are weak; it does not establish that code is absent.
 
 ---
 
 ## First use
 
-Run these candidate commands from the project root. A fresh index defaults to keyword-only mode without an embedding or reranker download. An existing index keeps its recorded mode, which may use embeddings. Indexing time depends on the repository and machine; no cold-start timing is promised here. Then inspect the map and search:
+Run these commands from the project root. A fresh index defaults to keyword-only mode without an embedding or reranker download. An existing index keeps its recorded mode, which may use embeddings. Indexing time depends on the repository and machine; no cold-start timing is promised here. Then inspect the map and search:
 
 ```bash
 node /path/to/codebase-context/dist/index.js reindex
@@ -222,7 +220,7 @@ node /path/to/codebase-context/dist/index.js status
 
 Persisted generation counts and timestamps are available in a fresh process. In-memory run details are used only when their build id matches. Cap fields distinguish total from searchable chunks.
 
-Historical illustration (not candidate measurements):
+Example from an earlier version
 
 ```text
 ┌─ Index Status ───────────────────────────────────────────────────────┐
@@ -237,7 +235,7 @@ Historical illustration (not candidate measurements):
 
 ## `reindex`
 
-In the unreleased model-free candidate, use the locally installed package:
+Run the installed package from your project directory.
 
 ```bash
 CODEBASE_ROOT=/path/to/repository node /path/to/cbc/node_modules/codebase-context/dist/index.js reindex
@@ -248,7 +246,7 @@ CODEBASE_ROOT=/path/to/repository node /path/to/cbc/node_modules/codebase-contex
 CODEBASE_ROOT=/path/to/repository node /path/to/cbc/node_modules/codebase-context/dist/index.js reindex --embeddings
 ```
 
-New projects default to model-free. Omit mode flags to preserve the successful mode; explicit changes require a full rebuild even with `--incremental`. The two mode flags are mutually exclusive and index failures return nonzero. The examples below also target the local candidate.
+New projects default to model-free. Omit mode flags to preserve the successful mode; explicit changes require a full rebuild even with `--incremental`. The two mode flags are mutually exclusive and index failures return nonzero. Restart the affected MCP server after repairing an index from the CLI.
 
 ```bash
 node /path/to/codebase-context/dist/index.js reindex

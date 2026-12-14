@@ -4,15 +4,15 @@
 
 Local repository maps, code search and symbol references for coding agents. Codebase Context exposes these through MCP and a CLI so an agent can inspect the repository before editing it.
 
-## Published beta: 2.3.1-beta.0 (stable: 2.2.0)
+## Getting started with 2.4.0
 
-As checked on **6 November 2026**, npm `beta` points to **`2.3.1-beta.0`**, while npm `latest` remains **`2.2.0`**. The beta requires **Node.js 22 or newer**. An unpinned `npx -y codebase-context` may use an already installed local version; without one, it resolves npm `latest` (currently the stable `2.2.0`). To select the published beta explicitly, use `npx -y codebase-context@2.3.1-beta.0 --version`. A source checkout or a local tarball is separate from a verified registry release.
+Use **Node.js 22 or newer**. Run `codebase-context --version` to check your installation. An unpinned `npx -y codebase-context` can select an existing local installation or npm's latest version. To try 2.4.0 before it reaches npm, build this checkout with `pnpm install --frozen-lockfile` and `pnpm build`, or install its tarball.
 
-**Fresh beta indexes use keyword search without downloading an embedding or reranker model.** Existing indexes keep their recorded mode. Semantic indexing is an explicit option; its optional runtimes and model downloads are separate from the default path.
+New projects start with keyword search. No embedding or reranker model is downloaded. If you have an older semantic index, install the optional runtimes or run `codebase-context reindex --no-embeddings` in your project to switch to keyword search. Restart the affected MCP server after either repair.
 
-### Try the beta or a local build from the terminal
+### Try it from the terminal
 
-Use an explicitly installed `2.3.1-beta.0`, a built checkout (`pnpm install`, then `pnpm build` in the CBC checkout) or an installed local tarball. From the repository you want to inspect, point Node at that installation's actual entrypoint:
+From the repository you want to inspect, point Node at your installation's entrypoint:
 
 ```bash
 node /path/to/codebase-context/dist/index.js --version
@@ -29,7 +29,7 @@ To refresh the index, use `reindex`. Omitting mode flags preserves the recorded 
 
 ## Set up your AI client
 
-From the target repository, the installed beta or built source can write project registrations for selected detected clients:
+From the target repository, the installed package or built source can write project registrations for selected detected clients:
 
 ```bash
 node /path/to/codebase-context/dist/index.js init
@@ -39,17 +39,17 @@ node /path/to/codebase-context/dist/index.js init --client codex --root /path/to
 
 The wizard recognizes Claude Code, Codex, Cursor and OpenCode. It saves the Node binary and package entrypoint that ran setup. If that installation or its npx cache is moved or removed, rerun setup. Writing a config does not prove that a native client connected or completed a coding task.
 
-For manual Codex registration, the CLI help selects the published beta explicitly:
+For manual Codex registration, use the same installation:
 
 ```bash
-codex mcp add codebase-context -- npx -y codebase-context@2.3.1-beta.0
+codex mcp add codebase-context -- node /path/to/codebase-context/dist/index.js
 ```
 
 After registration, restart the client and ask:
 
 > Use Codebase Context to find [feature] in this repository. Pass this repository's absolute path as project, wait for indexing if needed, and open the relevant source files.
 
-The [client setup guide](./docs/client-setup.md) contains beta setup instructions and dated checks for the older stable package. Historical manual recipes, including Windsurf, retain their dated verification limits. For example, the following manual registration leaves the package version unpinned; it may use an already installed local version or fall back to npm `latest`, so it does **not** reliably select the beta:
+The [client setup guide](./docs/client-setup.md) includes manual setup for Windsurf and dated checks for older releases. This manual Claude Code registration uses an unpinned version:
 
 ```bash
 claude mcp add --scope user --transport stdio codebase-context -- npx -y codebase-context
@@ -65,7 +65,7 @@ The default transport is stdio: the client starts the server. HTTP is an advance
 - **File relationships:** TypeScript/JavaScript imports and re-exports, with unresolved or stale edges reported. Python and Go import navigation are not supported.
 - **Team patterns:** file-level frequencies and example files. These are observations about the repository, not prescriptions about code quality.
 - **Project memory:** `remember` and `get_memory` store and retrieve project conventions, decisions, gotchas and failures.
-- **Review context:** `codebase-context-review` builds a bounded packet from a committed Git diff. It does not review code or establish reviewer quality. The [review-context guide](./docs/review-context.md) retains a separate historical version preview; it is not evidence of this candidate's publication.
+- **Review context:** `codebase-context-review` builds a bounded packet from a committed Git diff. It does not review code or establish reviewer quality. The [review-context guide](./docs/review-context.md) explains the inputs and output limits.
 
 Dedicated analyzers in the source cover Angular, React, Next.js and NestJS. Other files use the generic analyzer and available parsers. See the [capabilities reference](./docs/capabilities.md) for scope and limitations.
 
@@ -73,7 +73,7 @@ Dedicated analyzers in the source cover Angular, React, Next.js and NestJS. Othe
 
 The default keyword index is built locally. Docker, a GPU and an API key are not required. Optional local embeddings also run on the machine. If you explicitly configure a remote embedding provider, code chunks are sent to that provider.
 
-The source candidate supports native Ollama embeddings. Start Ollama and pull `nomic-embed-text` (or set `EMBEDDING_MODEL` to another installed embedding model). From the project root, run:
+Version 2.4.0 supports native Ollama embeddings. Start Ollama and pull `nomic-embed-text` (or set `EMBEDDING_MODEL` to another installed embedding model). From the project root, run:
 
 ```bash
 EMBEDDING_PROVIDER=ollama node /path/to/codebase-context/dist/index.js reindex --embeddings
@@ -94,12 +94,17 @@ Generated index data should stay out of version control. To share project memory
 
 ## Evidence and limits
 
-The [benchmark report](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) and [prior report archive](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark-prior-public-report.md) describe separate historical experiments. These are retrieval observations, not a winner or a coding-quality claim. This historical evidence does not establish patch correctness or end-to-end coding quality. Versions, fixtures and failure records matter; these reports do not certify this candidate. This draft makes no claim that CBC beats text search, improves coding outcomes, or reduces time or tokens.
+The [benchmark report](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) and [prior report archive](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark-prior-public-report.md) describe separate historical experiments. These are retrieval observations, not a winner or a coding-quality claim. This historical evidence does not establish patch correctness or end-to-end coding quality.
 
-The default keyword path can miss natural-language questions when their vocabulary differs from the code. A returned file and a high score are not proof that an answer is correct. Inspect the cited implementation. Optional semantic search has not established a retrieval-quality advantage for this candidate.
+The default keyword path can miss natural-language questions when their vocabulary differs from the code. A returned file and a high score are not proof that an answer is correct. Inspect the cited implementation. Optional semantic search has not established a retrieval-quality advantage for 2.4.0.
 
-Other practical limits:
+A live MCP session can miss edits between the initial build and the first tool call, or while a project's watcher is inactive. Newly ignored files can still appear in results. Run `reindex` and restart the server after changing exclusions. Check the source when files differ only in case or methods share a name.
 
+Project memory writes require a filesystem that supports hard links. Retry a busy write after the other writer finishes.
+
+### Other limits
+
+- TypeScript import resolution can lead to a declaration file such as `index.d.ts` even when the import names `index.js`. Open the JavaScript file to check runtime behavior.
 - The default keyword index holds at most 5,000 searchable chunks per project. `projects[].parsing.maxChunks` can raise that limit.
 - Search has bounded candidate inspection. Narrow a query when the candidate budget is exhausted; refresh when source files changed or became unavailable.
 - Existing formats or incomplete generations can require an explicit rebuild or recovery choice. A failed operation is not a successful recovery.
@@ -108,11 +113,11 @@ Other practical limits:
 
 ## Reference
 
-- [Client setup](./docs/client-setup.md) — candidate registration, dated checks and limits
+- [Client setup](./docs/client-setup.md) — registration, dated checks and limits
 - [Capabilities](./docs/capabilities.md) — tools, routing, configuration and optional modes
-- [CLI](./docs/cli.md) — local-candidate commands and historical illustrations
+- [CLI](./docs/cli.md) — commands and historical illustrations
 - [Benchmark](https://github.com/PatrickSys/codebase-context/blob/master/docs/benchmark.md) — historical methods, observations and failures
 - [Contributing](https://github.com/PatrickSys/codebase-context/blob/master/CONTRIBUTING.md) — local development and evaluation commands
-- [Changelog](https://github.com/PatrickSys/codebase-context/blob/master/CHANGELOG.md) — candidate changes and historical entries
+- [Changelog](https://github.com/PatrickSys/codebase-context/blob/master/CHANGELOG.md) — changes and historical entries
 
 Elastic-2.0. See [LICENSE](./LICENSE).

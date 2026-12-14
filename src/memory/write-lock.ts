@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { v7 as uuidv7 } from 'uuid';
@@ -82,7 +82,7 @@ async function waitForTurn(lockDir: string, id: string, deadline: number): Promi
     if (performance.now() >= turnUntil) return;
     const candidate = path.join(lockDir, name);
     const owner = await readLockOwner(candidate).catch(() => null);
-    if (owner === undefined || (owner && ownerHasExited(owner.pid))) continue;
+    if (!owner || ownerHasExited(owner.pid)) continue;
 
     const poll = index === earlier.length - 1 ? NEXT_WRITER_POLL_MS : LOCK_POLL_MS;
     for (;;) {
@@ -103,7 +103,15 @@ async function waitForTurn(lockDir: string, id: string, deadline: number): Promi
 async function readLockOwner(lockPath: string): Promise<LockOwner | null | undefined> {
   let contents: string;
   try {
-    contents = await fs.readFile(lockPath, 'utf8');
+    // Open without waiting on special files, and check the opened object
+    // before reading so a replacement cannot race a separate path stat.
+    const handle = await fs.open(lockPath, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      if (!(await handle.stat()).isFile()) return null;
+      contents = await handle.readFile('utf8');
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
     if (isErrno(error, 'ENOENT')) return undefined;
     if (isTransientLockError(error)) return null;

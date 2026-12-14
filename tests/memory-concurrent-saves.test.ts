@@ -303,17 +303,22 @@ it('retries sharing errors when reading and rechecking the memory lock owner', a
     const owner = JSON.stringify({ pid: Number(stdout), id: ownerId });
     const reapLock = path.join(`${memoryPath}.locks`, `${ownerId}.reap`);
     await writeFile(lockPath, owner);
-    const read = vi.spyOn(fs, 'readFile');
-    for (const code of sharingErrorCodes) read.mockRejectedValueOnce(sharingError(code));
-    read.mockResolvedValueOnce(owner).mockRejectedValueOnce(sharingError('EBUSY'));
+    const originalOpen = fs.open;
+    let attempts = 0;
+    const permissions = [...sharingErrorCodes, null, 'EBUSY'];
+    const read = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      if (file === lockPath) {
+        const code = permissions[attempts++];
+        if (code) throw sharingError(code);
+      }
+      return originalOpen(file, flags, mode);
+    });
     const unlink = vi.spyOn(fs, 'unlink').mockRejectedValueOnce(sharingError('EACCES'));
 
     await expect(appendMemoryFile(memoryPath, testMemory)).resolves.toMatchObject({
       status: 'added'
     });
-    for (let call = 1; call <= 5; call++) {
-      expect(read).toHaveBeenNthCalledWith(call, lockPath, 'utf8');
-    }
+    expect(read.mock.calls.filter(([file]) => file === lockPath).length).toBeGreaterThanOrEqual(5);
     expect(unlink).toHaveBeenNthCalledWith(1, reapLock);
     expect(unlink).toHaveBeenNthCalledWith(2, reapLock);
     expect(await readdir(`${memoryPath}.locks`)).toEqual([]);

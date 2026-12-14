@@ -77,6 +77,36 @@ it('reads core.ignorecase once across repeated style guide requests', async () =
   }
 });
 
+it('uses Git defaults and reloads a changed global case setting', async () => {
+  const rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-style-global-case-'));
+  const configPath = path.join(rootPath, 'global-config');
+  const ctx: ToolContext = {
+    rootPath,
+    paths: makePaths(rootPath),
+    indexState: { status: 'ready' },
+    performIndexing: () => undefined
+  };
+  vi.stubEnv('GIT_CONFIG_GLOBAL', configPath);
+  vi.stubEnv('GIT_CONFIG_NOSYSTEM', '1');
+  try {
+    execFileSync('git', ['init', '--quiet'], { cwd: rootPath });
+    const repositoryConfig = path.join(rootPath, '.git', 'config');
+    const config = await fs.readFile(repositoryConfig, 'utf8');
+    await fs.writeFile(repositoryConfig, config.replace(/^\s*ignorecase\s*=.*$/im, ''));
+    await fs.writeFile(path.join(rootPath, '.gitignore'), 'style_guide.md\n');
+    await fs.writeFile(path.join(rootPath, 'STYLE_GUIDE.md'), '## Naming\nVisible rule.\n');
+
+    const before = JSON.parse((await handle({}, ctx)).content![0].text);
+    expect(before.results).toEqual([expect.objectContaining({ file: 'STYLE_GUIDE.md' })]);
+    await fs.writeFile(configPath, '[core]\nignorecase = true\n');
+    const after = JSON.parse((await handle({}, ctx)).content![0].text);
+    expect(after.status).toBe('no_results');
+  } finally {
+    vi.unstubAllEnvs();
+    await fs.rm(rootPath, { recursive: true, force: true });
+  }
+});
+
 it('finds a matching category beyond the unfiltered heading preview', async () => {
   const rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-style-category-'));
   const ctx: ToolContext = {

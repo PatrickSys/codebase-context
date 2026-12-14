@@ -60,7 +60,8 @@ async function readLocalConfig(file: string, settings: LocalSettings, depth = 0)
 async function gitIgnoresCase(
   root: string,
   config: string,
-  worktreeConfig: string
+  worktreeConfig: string,
+  inRepository: boolean
 ): Promise<boolean> {
   try {
     const { stdout } = await execFileAsync(
@@ -72,8 +73,11 @@ async function gitIgnoresCase(
     );
     return stdout.trim() !== 'false';
   } catch (error) {
-    // A numeric exit status means Git ran but couldn't supply a boolean.
-    if (error instanceof Error && 'code' in error && typeof error.code === 'number') return true;
+    if (error instanceof Error && 'code' in error && typeof error.code === 'number') {
+      // Git treats an unset core.ignorecase as false. Keep the existing
+      // fallback for an ordinary directory with no repository.
+      return error.code !== 1 || !inRepository;
+    }
     // Without Git, use only explicit local values. Unknown keeps ignore's case folding.
     const settings: LocalSettings = {};
     try {
@@ -96,7 +100,11 @@ async function hasIncludes(file: string): Promise<boolean> {
   return /^\s*\[include(?:if\b|\])/im.test(contents);
 }
 
-async function projectIgnoreCase(root: string, gitFile: boolean): Promise<boolean> {
+async function projectIgnoreCase(
+  root: string,
+  gitFile: boolean,
+  inRepository: boolean
+): Promise<boolean> {
   let gitDir = path.join(root, '.git');
   let common = '';
   if (gitFile) {
@@ -108,20 +116,29 @@ async function projectIgnoreCase(root: string, gitFile: boolean): Promise<boolea
     common = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => '');
   }
 
-  // Share the lookup across requests, but pick up config edits on the next scan.
   const config = path.resolve(gitDir, common.trim(), 'config');
   const worktreeConfig = path.join(gitDir, 'config.worktree');
-  const version = `${config}:${await configVersion(config)}:${await configVersion(worktreeConfig)}`;
-  const cached = caseSettings.get(root);
-  if (cached?.version === version) return cached.value;
-
-  const value = gitIgnoresCase(root, config, worktreeConfig);
-  // Included files and includeIf conditions can change without either config
-  // changing. Share those results only within the current scan.
-  if (!(await hasIncludes(config)) && !(await hasIncludes(worktreeConfig))) {
-    caseSettings.set(root, { version, value });
+  const settings: LocalSettings = {};
+  // Only an explicit repository value can supersede global configuration.
+  // Includes and command-line overrides can change its effective precedence.
+  if (
+    !process.env.GIT_CONFIG &&
+    !process.env.GIT_CONFIG_COUNT &&
+    !process.env.GIT_CONFIG_PARAMETERS &&
+    !(await hasIncludes(config)) &&
+    !(await hasIncludes(worktreeConfig))
+  ) {
+    await readLocalConfig(config, settings).catch(() => undefined);
+    if (settings.ignoreCase !== undefined) {
+      const version = `${config}:${await configVersion(config)}:${await configVersion(worktreeConfig)}`;
+      const cached = caseSettings.get(root);
+      if (cached?.version === version) return cached.value;
+      const value = gitIgnoresCase(root, config, worktreeConfig, inRepository);
+      caseSettings.set(root, { version, value });
+      return value;
+    }
   }
-  return value;
+  return gitIgnoresCase(root, config, worktreeConfig, inRepository);
 }
 
 function scopePatterns(contents: string, directory: string): string[] {
@@ -166,7 +183,11 @@ export function createGitignoreMatcher(
     const value =
       !marker && directory !== parent
         ? await caseFor(parent)
-        : await projectIgnoreCase(marker ? directory : rootPath, marker?.isFile() ?? false);
+        : await projectIgnoreCase(
+            marker ? directory : rootPath,
+            marker?.isFile() ?? false,
+            !!marker
+          );
     settings.set(directory, value);
     return value;
   }

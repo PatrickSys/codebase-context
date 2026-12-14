@@ -13,7 +13,7 @@ export class IndexCorruptedError extends Error {
 export class OptionalDependencyError extends Error {
   constructor(packageName: string, versionRange: string) {
     super(
-      `Semantic mode needs ${packageName}. In the environment where CBC is installed, run npm install "${packageName}@${versionRange}", then retry. To switch to keyword-only indexing, run codebase-context reindex --no-embeddings.`
+      `Semantic mode needs ${packageName}. In the environment where CBC is installed, run npm install "${packageName}@${versionRange}". To switch to keyword-only indexing, run codebase-context reindex --no-embeddings. After either repair, restart the affected MCP server before retrying.`
     );
     this.name = 'OptionalDependencyError';
   }

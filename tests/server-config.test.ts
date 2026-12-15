@@ -358,6 +358,7 @@ describe('loadServerConfig', () => {
 // Body limits belong to the transport options, not persisted server configuration.
 import http, { type Server as NodeHttpServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
+import { networkInterfaces } from 'node:os';
 import type { Server as McpServer } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -375,7 +376,8 @@ async function withHttpFixture(
     closed: ReturnType<typeof vi.fn>;
   }) => Promise<void>,
   maxRequestBodySize = 512,
-  configureServer?: (server: McpServer) => void
+  configureServer?: (server: McpServer) => void,
+  host = '127.0.0.1'
 ) {
   let listener: NodeHttpServer | undefined;
   const create = http.createServer;
@@ -394,6 +396,7 @@ async function withHttpFixture(
     handle = await startHttpServer({
       name: 'body-limit-test',
       version: '1',
+      host,
       port: 0,
       maxRequestBodySize,
       registerHandlers(server) {
@@ -417,7 +420,13 @@ async function withHttpFixture(
   }
 }
 
-function httpFixtureRequest(port: number, body?: string, session?: string, chunked = false) {
+function httpFixtureRequest(
+  port: number,
+  body?: string,
+  session?: string,
+  chunked = false,
+  host = '127.0.0.1'
+) {
   return new Promise<{ status: number; body: string; session?: string }>((resolve, reject) => {
     const headers: Record<string, string> = {
       'content-type': 'application/json',
@@ -428,7 +437,7 @@ function httpFixtureRequest(port: number, body?: string, session?: string, chunk
     if (body !== undefined && !chunked) headers['content-length'] = String(Buffer.byteLength(body));
     const request = http.request(
       {
-        host: '127.0.0.1',
+        host,
         port,
         path: body === undefined ? '/' : '/mcp',
         method: body === undefined ? 'GET' : 'POST',
@@ -468,6 +477,28 @@ const initializeBody = JSON.stringify({
     capabilities: {},
     clientInfo: { name: 'fixture', version: '1' }
   }
+});
+
+const hasIpv6Loopback = Object.values(networkInterfaces()).some((interfaces) =>
+  interfaces?.some(({ address }) => address === '::1')
+);
+
+describe('HTTP IPv6 loopback', () => {
+  it.skipIf(!hasIpv6Loopback)('serves health and MCP initialization over IPv6', async () => {
+    await withHttpFixture(
+      async ({ port }) => {
+        expect((await httpFixtureRequest(port, undefined, undefined, false, '::1')).status).toBe(
+          200
+        );
+        const init = await httpFixtureRequest(port, initializeBody, undefined, false, '::1');
+        expect(init.status).toBe(200);
+        expect(typeof init.session).toBe('string');
+      },
+      512,
+      undefined,
+      '::1'
+    );
+  });
 });
 
 describe('HTTP request body limit', () => {

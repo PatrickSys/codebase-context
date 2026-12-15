@@ -68,6 +68,10 @@ node dist/index.js /path/to/test/project
 
 The server logs to stderr, so you can see what it's doing.
 
+After building, run `pnpm mcp:inspect` from the repository root. In the
+Inspector, connect to the preconfigured `node dist/index.js .` server to inspect
+the MCP tools and resources for this checkout.
+
 ## Evaluation Harness
 
 Run `pnpm eval` to measure search/ranking quality against frozen fixtures. Use this before releases or after changing search/ranking/chunking logic.

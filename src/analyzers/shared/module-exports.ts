@@ -1,7 +1,7 @@
 import path from 'path';
 import ts from 'typescript';
 import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
-import { createLexicalScope } from './lexical-scope.js';
+import { createLexicalScope, unwrapExpression } from './lexical-scope.js';
 
 const compilerOptions = {
   module: ts.ModuleKind.Preserve,
@@ -105,16 +105,21 @@ export function createModuleExportResolver(
     active: Set<string>
   ): Origin {
     const follow = (source: string, imported: string) => resolve(file, source, imported, active);
-    function followLocal(local: TSESTree.Node): Origin {
+    function followLocal(local: TSESTree.Node, aliases = new Set<TSESTree.Identifier>()): Origin {
       if (local.type !== 'Identifier') return null;
       const scope = getScope(ast);
       const binding = scope.resolve(local, local.name);
-      const specifier = binding && scope.parentOf(binding);
-      if (binding) {
-        const constant = scope.constSource(binding);
-        const value = constant?.initializer;
+      if (!binding || aliases.has(binding)) return null;
+      const specifier = scope.parentOf(binding);
+      const constant = scope.constSource(binding);
+      if (constant && constant.property === undefined) {
+        const value = unwrapExpression(constant.initializer);
+        if (value.type === 'Identifier') {
+          aliases.add(binding);
+          return followLocal(value, aliases);
+        }
         if (
-          value?.type === 'MemberExpression' &&
+          value.type === 'MemberExpression' &&
           !value.computed &&
           value.object.type === 'Identifier' &&
           value.property.type === 'Identifier'

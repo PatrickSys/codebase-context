@@ -84,6 +84,27 @@ it.each([
     isAngularComponent: true
   },
   {
+    label: 'an exported const bound to an imported alias',
+    core: "import { Component as C } from '@angular/core'; export const Component = C;",
+    extra: '',
+    source: barrelComponent,
+    isAngularComponent: true
+  },
+  {
+    label: 'a chain of const aliases before a namespace re-export',
+    core: "import * as ng from '@angular/core'; const C = ng.Component; export const Component = C;",
+    extra: '',
+    source: namespaceBarrelComponent,
+    isAngularComponent: true
+  },
+  {
+    label: 'a cyclic const alias',
+    core: 'const C = Component; export const Component = C;',
+    extra: '',
+    source: barrelComponent,
+    isAngularComponent: false
+  },
+  {
     label: 'a local export overriding a star',
     core: "export * from '@angular/core'; export const Component = () => () => {};",
     extra: '',

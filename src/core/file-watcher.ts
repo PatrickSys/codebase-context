@@ -11,8 +11,11 @@ export interface FileWatcherOptions {
   extraExtensions?: string[];
   /** Called once chokidar finishes initial scan and starts emitting change events */
   onReady?: () => void;
+  onError?: () => void;
+  /** Called for every tracked change as soon as chokidar reports it */
+  onChangeDetected?: () => void;
   /** Called once the debounce window expires after the last detected change */
-  onChanged: () => void;
+  onChanged: (defer: () => void) => void;
 }
 
 const TRACKED_METADATA_FILES = new Set(['.gitignore']);
@@ -30,7 +33,15 @@ function isTrackedSourcePath(filePath: string, trackedExtensions: Set<string>): 
  * Returns a stop() function that cancels pending work and resolves when the watcher closes.
  */
 export function startFileWatcher(opts: FileWatcherOptions): () => Promise<void> {
-  const { rootPath, debounceMs = 2000, extraExtensions, onReady, onChanged } = opts;
+  const {
+    rootPath,
+    debounceMs = 2000,
+    extraExtensions,
+    onReady,
+    onError,
+    onChangeDetected,
+    onChanged
+  } = opts;
   const trackedExtensions = new Set(
     getSupportedExtensions(extraExtensions).map((extension) => extension.toLowerCase())
   );
@@ -38,14 +49,19 @@ export function startFileWatcher(opts: FileWatcherOptions): () => Promise<void> 
   let stopped = false;
   let closePromise: Promise<void> | undefined;
 
-  const trigger = (filePath: string) => {
+  const schedule = () => {
     if (stopped) return;
-    if (!isTrackedSourcePath(filePath, trackedExtensions)) return;
     if (debounceTimer !== undefined) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       debounceTimer = undefined;
-      onChanged();
+      onChanged(schedule);
     }, debounceMs);
+  };
+
+  const trigger = (filePath: string) => {
+    if (stopped || !isTrackedSourcePath(filePath, trackedExtensions)) return;
+    onChangeDetected?.();
+    schedule();
   };
 
   const watcher = chokidar.watch(rootPath, {
@@ -69,7 +85,10 @@ export function startFileWatcher(opts: FileWatcherOptions): () => Promise<void> 
     .on('add', trigger)
     .on('change', trigger)
     .on('unlink', trigger)
-    .on('error', (err: unknown) => console.error('[file-watcher] error:', err));
+    .on('error', (err: unknown) => {
+      console.error('[file-watcher] error:', err);
+      if (!stopped) onError?.();
+    });
 
   return () => {
     if (closePromise) return closePromise;

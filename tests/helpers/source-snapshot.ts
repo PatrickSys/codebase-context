@@ -10,9 +10,29 @@ import {
 } from '../../src/core/manifest.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
+  INDEX_META_FILENAME,
+  KEYWORD_INDEX_FILENAME,
   MANIFEST_FILENAME
 } from '../../src/constants/codebase-context.js';
 import type { CodeChunk } from '../../src/types/index.js';
+
+/** Seed a real keyword publication before overriding individual search artifacts. */
+export async function buildSearchFixture(rootPath: string, generatedAt?: string) {
+  const { CodebaseIndexer } = await import('../../src/core/indexer.js');
+  const { readIndexMeta } = await import('../../src/core/index-meta.js');
+  const { resolveIndexArtifact } = await import('../../src/core/index-generation.js');
+  await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
+  const meta = await readIndexMeta(rootPath);
+  if (generatedAt) {
+    meta.generatedAt = generatedAt;
+    await fs.writeFile(
+      path.join(rootPath, CODEBASE_CONTEXT_DIRNAME, INDEX_META_FILENAME),
+      JSON.stringify(meta)
+    );
+  }
+  const ctxDir = path.dirname(await resolveIndexArtifact(rootPath, KEYWORD_INDEX_FILENAME));
+  return { ctxDir, buildId: meta.buildId, generatedAt: meta.generatedAt };
+}
 
 export interface SourceSnapshot {
   rootPath: string;

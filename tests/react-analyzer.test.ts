@@ -267,6 +267,18 @@ export function plainControl(value: number) { return value + 1; }
       'renderCard',
       "import { React } from './vendor.js'; export function renderCard() { return React.createElement('div'); }",
       "export * as React from 'react';"
+    ],
+    [
+      'card.js',
+      'renderCard',
+      "import * as React from './vendor.js'; export function renderCard() { return React.createElement('div'); }",
+      "export { createElement } from 'react';"
+    ],
+    [
+      'card.cjs',
+      'renderCard',
+      "const React = require('./vendor.cjs'); exports.renderCard = function renderCard() { return React.createElement('div'); };",
+      "module.exports = require('react');"
     ]
   ])('keeps %s in React-filtered search', async (file, query, source, vendor?: string) => {
     const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-loader-'));
@@ -279,7 +291,11 @@ export function plainControl(value: number) { return value + 1; }
         JSON.stringify({ dependencies: { react: '^19.0.0' } })
       );
       await mkdir(path.dirname(filePath));
-      if (vendor) await writeFile(path.join(path.dirname(filePath), 'vendor.js'), vendor);
+      if (vendor)
+        await writeFile(
+          path.join(path.dirname(filePath), file.endsWith('.cjs') ? 'vendor.cjs' : 'vendor.js'),
+          vendor
+        );
       await writeFile(filePath, source);
       expect.soft(analyzer.canAnalyze(filePath, source)).toBe(true);
       await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();

@@ -193,7 +193,7 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
 
     const jsx = supportsJsx(extension);
     // Cheap negative screen only. Strings and comments are not framework evidence.
-    if (!/\b(?:react|React|import)\b/.test(content) && !(jsx && content.includes('<'))) {
+    if (!/\b(?:react|React|import|require)\b/.test(content) && !(jsx && content.includes('<'))) {
       return false;
     }
 
@@ -209,27 +209,39 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       if (found) return true;
 
       // Local import names need not contain the package name or use any JSX.
-      let resolveImport: ReturnType<typeof createModuleExportResolver>['resolveImport'] | undefined;
-      return program.body.some((node) => {
-        if (
-          node.type !== 'ImportDeclaration' ||
-          node.importKind === 'type' ||
-          !/^\.\.?\//.test(node.source.value)
-        ) {
-          return false;
-        }
-        const resolve = (resolveImport ??= createModuleExportResolver(
-          filePath,
-          program,
-          'react'
-        ).resolveImport);
-        return node.specifiers.some(
-          (specifier) =>
-            specifier.type !== 'ImportNamespaceSpecifier' &&
-            (specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type') &&
-            typeof resolve(node.source.value, importedName(specifier)) === 'string'
+      let exports: ReturnType<typeof createModuleExportResolver> | undefined;
+      const resolver = () => (exports ??= createModuleExportResolver(filePath, program, 'react'));
+      const hasReactNamespace = (source: string) => {
+        if (!/^\.\.?\//.test(source)) return false;
+        const { resolveImport, resolveMember } = resolver();
+        const namespace = resolveImport(source, '*');
+        return ['createElement', 'useState', 'Component'].some(
+          (name) => resolveMember(namespace, name) === name
         );
+      };
+      walkAst(program, (node) => {
+        if (found || node.type !== 'CallExpression' || node.arguments[0]?.type !== 'Literal')
+          return;
+        const source = node.arguments[0].value;
+        found =
+          typeof source === 'string' &&
+          isNodeRequire(unwrapExpression(node.callee), getScope()) &&
+          hasReactNamespace(source);
       });
+      if (found) return true;
+      return program.body.some(
+        (node) =>
+          node.type === 'ImportDeclaration' &&
+          node.importKind !== 'type' &&
+          /^\.\.?\//.test(node.source.value) &&
+          node.specifiers.some((specifier) =>
+            specifier.type === 'ImportNamespaceSpecifier'
+              ? hasReactNamespace(node.source.value)
+              : (specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type') &&
+                typeof resolver().resolveImport(node.source.value, importedName(specifier)) ===
+                  'string'
+          )
+      );
     } catch {
       return false;
     }

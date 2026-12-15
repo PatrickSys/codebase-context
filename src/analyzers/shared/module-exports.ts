@@ -110,6 +110,27 @@ export function createModuleExportResolver(
       const scope = getScope(ast);
       const binding = scope.resolve(local, local.name);
       const specifier = binding && scope.parentOf(binding);
+      if (binding) {
+        const constant = scope.constSource(binding);
+        const value = constant?.initializer;
+        if (
+          value?.type === 'MemberExpression' &&
+          !value.computed &&
+          value.object.type === 'Identifier' &&
+          value.property.type === 'Identifier'
+        ) {
+          const object = scope.resolve(value.object, value.object.name);
+          const namespace = object && scope.parentOf(object);
+          const declaration = namespace && scope.parentOf(namespace);
+          if (
+            namespace?.type === 'ImportNamespaceSpecifier' &&
+            declaration?.type === 'ImportDeclaration' &&
+            declaration.importKind !== 'type'
+          ) {
+            return follow(declaration.source.value, value.property.name);
+          }
+        }
+      }
       if (
         specifier?.type !== 'ImportSpecifier' &&
         specifier?.type !== 'ImportDefaultSpecifier' &&
@@ -131,6 +152,30 @@ export function createModuleExportResolver(
     const stars: TSESTree.ExportAllDeclaration[] = [];
     let valueDeclaration: TSESTree.ExportNamedDeclaration | undefined;
     for (const statement of ast.body) {
+      if (
+        statement.type === 'ExpressionStatement' &&
+        statement.expression.type === 'AssignmentExpression'
+      ) {
+        const { left, right, operator } = statement.expression;
+        if (
+          operator === '=' &&
+          left.type === 'MemberExpression' &&
+          !left.computed &&
+          left.object.type === 'Identifier' &&
+          left.object.name === 'module' &&
+          left.property.type === 'Identifier' &&
+          left.property.name === 'exports' &&
+          right.type === 'CallExpression' &&
+          right.callee.type === 'Identifier' &&
+          right.callee.name === 'require' &&
+          right.arguments[0]?.type === 'Literal' &&
+          typeof right.arguments[0].value === 'string' &&
+          !getScope(ast).resolve(left.object, 'module') &&
+          !getScope(ast).resolve(right.callee, 'require')
+        ) {
+          return follow(right.arguments[0].value, name);
+        }
+      }
       if (statement.type === 'ExportNamedDeclaration' && statement.exportKind !== 'type') {
         if (statement.declaration) valueDeclaration = statement;
         for (const specifier of statement.specifiers) {
@@ -155,7 +200,10 @@ export function createModuleExportResolver(
       const scope = getScope(ast);
       let definition: TSESTree.Node | undefined = scope.resolve(valueDeclaration, name);
       while (definition) {
-        if (definition.type === 'ExportNamedDeclaration') return null;
+        if (definition.type === 'ExportNamedDeclaration') {
+          const local = scope.resolve(valueDeclaration, name);
+          return local ? followLocal(local) : null;
+        }
         definition = scope.parentOf(definition);
       }
     }

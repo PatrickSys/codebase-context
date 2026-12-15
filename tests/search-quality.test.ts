@@ -56,6 +56,26 @@ describe('assessSearchQuality', () => {
     ).toBe('low_confidence');
   });
 
+  it('matches a Next.js route group and a hidden workflow by their full paths', () => {
+    for (const file of ['app/(catalog)/shop/opengraph-image.tsx', '.github/workflows/test.yml']) {
+      expect(
+        assessSearchQuality(file, [makeResult(`/project/${file}`, 0.6)], '/project').status
+      ).toBe('ok');
+    }
+  });
+
+  it('accepts short framework topics and actual dotted identifier uses', () => {
+    expect(
+      assessSearchQuality('Next.js metadata', [makeResult('src/analyzers/nextjs/index.ts', 0.6)])
+        .status
+    ).toBe('ok');
+    const hit = makeResult('src/core/codebase-map.ts', 0.6);
+    hit.snippet = "const ascii = process.env.CODEBASE_CONTEXT_ASCII === '1';";
+    expect(
+      assessSearchQuality('where is process.env.CODEBASE_CONTEXT_ASCII used', [hit]).status
+    ).toBe('ok');
+  });
+
   it('recognizes a bracketed route basename as a requested file', () => {
     const query = 'pages/blog/[[...slug]].tsx';
     expect(assessSearchQuality(query, [makeResult(query, 0.6)])).toMatchObject({

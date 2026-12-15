@@ -4,11 +4,12 @@ import { CODEBASE_CONTEXT_DIRNAME } from '../constants/codebase-context.js';
 import type { ChunkMetadata } from '../types/index.js';
 
 const bracketedPathSegment = String.raw`(?:\[[\w.-]+\]|\[\[[\w.-]+\]\])`;
+const routeGroup = String.raw`\([\w.-]+\)`;
 // Capture absolute prefixes and keep bracketed route names within their paths.
 // Treat dollar signs as part of dotted identifiers, including at the boundary.
 const dottedQueryToken = new RegExp(
-  String.raw`(?:(?<![\w./:-])(?:[a-z]:)?/{1,2}|(?<![\w$])(?=[\w$]|\[))` +
-    String.raw`(?:[\w.-]+/|${bracketedPathSegment}/)*(?:[\w$][\w.$-]*|${bracketedPathSegment})\.[a-z_$][\w$]*(?![\w$])`,
+  String.raw`(?:(?<![\w./:-])(?:[a-z]:)?/{1,2}|(?<![\w$])(?=[\w$.]|\[|\())` +
+    String.raw`(?:[\w.-]+/|${bracketedPathSegment}/|${routeGroup}/)*(?:[\w$][\w.$-]*|${bracketedPathSegment})\.[a-z_$][\w$]*(?![\w$])`,
   'gi'
 );
 
@@ -42,6 +43,12 @@ export function projectIgnoresCase(rootPath: string): boolean {
   }
 }
 
+function normalizeSearchPath(value: string): string {
+  const slash = value.replace(/\\/g, '/');
+  const normalized = path.posix.normalize(slash);
+  return slash.startsWith('//') && !normalized.startsWith('//') ? `/${normalized}` : normalized;
+}
+
 /** Exact project paths outrank whole-segment suffixes and basenames. */
 export function pathMatchStrength(
   file: string,
@@ -50,10 +57,16 @@ export function pathMatchStrength(
   ignoreCase = rootPath ? projectIgnoresCase(rootPath) : false
 ): number {
   if (!tokens.length) return 0;
-  const normalizedFile = file.replace(/\\/g, '/');
+  const normalizedFile = normalizeSearchPath(file);
+  const normalizedRoot = rootPath && normalizeSearchPath(rootPath);
   const normalized =
-    rootPath && path.isAbsolute(file)
-      ? path.relative(rootPath, file).replace(/\\/g, '/')
+    normalizedRoot && path.win32.isAbsolute(normalizedFile)
+      ? (normalizedRoot.startsWith('/') && !normalizedRoot.startsWith('//')
+          ? path.posix
+          : path.win32
+        )
+          .relative(normalizedRoot, normalizedFile)
+          .replace(/\\/g, '/')
       : normalizedFile;
   const folded = normalized.toLowerCase();
   const key = ignoreCase ? folded : normalized;
@@ -61,13 +74,14 @@ export function pathMatchStrength(
   const stem = base.replace(/\.[^.]+$/, '');
   let strength = 0;
   for (const token of tokens) {
-    const lower = token.toLowerCase();
-    const requested = ignoreCase ? lower : token;
+    const normalizedToken = normalizeSearchPath(token);
+    const lower = normalizedToken.toLowerCase();
+    const requested = ignoreCase ? lower : normalizedToken;
     if (path.win32.isAbsolute(token)) {
       // The parser normalizes separators. An absolute query must match the full path.
       const absolute =
-        rootPath && !path.win32.isAbsolute(normalizedFile)
-          ? path.resolve(rootPath, normalizedFile).replace(/\\/g, '/')
+        normalizedRoot && !path.win32.isAbsolute(normalizedFile)
+          ? normalizeSearchPath(`${normalizedRoot}/${normalizedFile}`)
           : normalizedFile;
       if ((ignoreCase ? absolute.toLowerCase() : absolute) === requested) return 3;
       continue;

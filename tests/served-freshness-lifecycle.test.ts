@@ -112,7 +112,12 @@ function run(root: string, args: string[], env: NodeJS.ProcessEnv) {
   execFileSync(process.execPath, ['--import', tsx, ...args], { cwd: root, env, timeout: 20000 });
 }
 
-async function connect(projects: string[], env: Record<string, string>, imports: string[]) {
+async function connect(
+  projects: string[],
+  env: Record<string, string>,
+  imports: string[],
+  args: string[] = []
+) {
   transport = new StdioClientTransport({
     command: process.execPath,
     args: [
@@ -120,7 +125,8 @@ async function connect(projects: string[], env: Record<string, string>, imports:
       '--import',
       tsx,
       entrypoint,
-      projects[0]
+      ...args,
+      ...projects.slice(0, 1)
     ],
     cwd: projects[0],
     env,
@@ -1181,6 +1187,29 @@ describe('publication lifecycle', { timeout: 60000 }, () => {
       project: { indexStatus: 'ready' }
     });
     expect(await s.patterns()).toMatchObject({ status: 'success', index: served });
+  });
+
+  it('extracts Git memories after the first memory-only request for an explicit project', async () => {
+    const subject = 'fix: preserve the local catalog convention';
+    execFileSync('git', ['init', '-q'], { cwd: root });
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Fixture',
+        '-c',
+        'user.email=fixture',
+        'commit',
+        '--allow-empty',
+        '-qm',
+        subject
+      ],
+      { cwd: root }
+    );
+    const { connected } = await connect([], env, [], ['--no-embeddings']);
+    const memory = () => call(connected, 'get_memory', { project: root });
+    await memory();
+    await expect.poll(async () => JSON.stringify(await memory()), poll).toContain(subject);
   });
 
   it('extracts Git memories when status starts the pending refresh', async () => {

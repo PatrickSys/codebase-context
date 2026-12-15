@@ -1039,6 +1039,8 @@ export function registerHandlers(target: Server): void {
           return result;
         }
         await watchProject(project);
+        // A memory-only client still needs the initial Git memory extraction.
+        if (name === 'get_memory') await ensureProjectInitialized(project);
         return await invoke();
       } catch (error) {
         return {

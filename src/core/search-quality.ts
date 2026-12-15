@@ -69,8 +69,8 @@ export function assessSearchQuality(
     };
   }
 
-  // Dotted identifiers can look like filenames. Accept an exact filename or
-  // an indexed scope, never just a sibling with the same leaf name.
+  // Dotted identifiers can look like filenames. Accept a matching file,
+  // indexed scope, or use of the requested name and its members.
   const qualified = tokens.filter(
     (token) => !token.includes('/') && token.includes('.') && !isCodeFile(token)
   );
@@ -79,7 +79,7 @@ export function assessSearchQuality(
     !matchesQualifiedSymbol(results[0].metadata, qualified) &&
     !qualified.every((token) => {
       const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(?<![\\w$.])${escaped}(?![\\w$.])`).test(results[0].snippet ?? '');
+      return new RegExp(`(?<![\\w$.])${escaped}(?![\\w$])`).test(results[0].snippet ?? '');
     }) &&
     pathMatchStrength(results[0].filePath, qualified, rootPath, ignorePathCase) < 2
   ) {

@@ -87,6 +87,17 @@ describe('assessSearchQuality', () => {
     );
   });
 
+  it('accepts member access on the requested qualified name', () => {
+    const query = 'where is process.env used';
+    const hit = makeResult('src/config/runtime.ts', 0.9);
+    hit.snippet = 'const mode = process.env.NODE_ENV;';
+    expect(assessSearchQuality(query, [hit])).toMatchObject({ status: 'ok', confidence: 0.9 });
+    for (const other of ['other.process.env.NODE_ENV', 'process.environment.NODE_ENV']) {
+      hit.snippet = `const mode = ${other};`;
+      expect(assessSearchQuality(query, [hit]).status).toBe('low_confidence');
+    }
+  });
+
   it('preserves the score of an exact dotted symbol without excusing a wrong file', () => {
     const hit = makeResult('src/sessionStore.js', 0.6);
     hit.startLine = hit.endLine = 2;

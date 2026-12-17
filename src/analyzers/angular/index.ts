@@ -7,8 +7,13 @@ import { resolveIndexArtifact, withAvailableIndexSnapshot } from '../../core/ind
 
 import { promises as fs } from 'fs';
 import path from 'path';
-import { parse } from '@typescript-eslint/typescript-estree';
-import type { TSESTree } from '@typescript-eslint/typescript-estree';
+import { parse, type TSESTree } from '@typescript-eslint/typescript-estree';
+import { createLexicalScope, unwrapExpression, walkAst } from '../shared/lexical-scope.js';
+import {
+  createModuleExportResolver,
+  importedName,
+  type ModuleExport
+} from '../shared/module-exports.js';
 import {
   FrameworkAnalyzer,
   AnalysisResult,
@@ -46,6 +51,112 @@ interface IndexChunk {
   layer?: string;
 }
 
+function requireImport(statement: TSESTree.Statement) {
+  const node = statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement;
+  if (
+    node?.type === 'TSImportEqualsDeclaration' &&
+    node.moduleReference.type === 'TSExternalModuleReference'
+  ) {
+    return {
+      source: node.moduleReference.expression.value,
+      local: node.id,
+      typeOnly: node.importKind === 'type'
+    };
+  }
+}
+
+type CoreName = (expression: TSESTree.Node) => string | undefined;
+const CLASS_DECORATORS = new Set(['Component', 'Directive', 'Pipe', 'NgModule', 'Injectable']);
+
+function getClassDeclaration(statement: TSESTree.Statement): TSESTree.ClassDeclaration | undefined {
+  const declaration =
+    statement.type === 'ExportNamedDeclaration' || statement.type === 'ExportDefaultDeclaration'
+      ? statement.declaration
+      : statement;
+  return declaration?.type === 'ClassDeclaration' ? declaration : undefined;
+}
+
+function collectCoreBindings(program: TSESTree.Program, filePath: string) {
+  const bindings = new Map<TSESTree.Identifier, ModuleExport>();
+  const { resolveImport, resolveMember } = createModuleExportResolver(
+    filePath,
+    program,
+    '@angular/core',
+    (name) => (name === 'default' ? undefined : name)
+  );
+  // Only imports create local names, including when their values are re-exported elsewhere.
+  for (const node of program.body) {
+    const required = requireImport(node);
+    if (required?.source === '@angular/core' && !required.typeOnly) {
+      bindings.set(required.local, '*');
+    }
+    if (node.type !== 'ImportDeclaration' || node.importKind === 'type') continue;
+    for (const specifier of node.specifiers) {
+      if (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type') continue;
+      const name = resolveImport(node.source.value, importedName(specifier));
+      if (name) bindings.set(specifier.local, name);
+    }
+  }
+  return { bindings, resolveMember };
+}
+
+function memberName(node: TSESTree.MemberExpression): string | undefined {
+  if (!node.computed && node.property.type === 'Identifier') return node.property.name;
+  if (node.property.type === 'Literal' && typeof node.property.value === 'string') {
+    return node.property.value;
+  }
+}
+
+function createCoreResolver(
+  program: TSESTree.Program,
+  { bindings, resolveMember }: ReturnType<typeof collectCoreBindings>
+): CoreName {
+  if (!bindings.size) return () => undefined;
+  const scope = createLexicalScope(program);
+
+  function resolveValue(
+    expression: TSESTree.Node,
+    aliases?: Set<TSESTree.Identifier>
+  ): ModuleExport | undefined {
+    const node = unwrapExpression(expression);
+    if (node.type === 'MemberExpression') {
+      const name = memberName(node);
+      return name === undefined
+        ? undefined
+        : resolveMember(resolveValue(node.object, aliases), name);
+    }
+    if (node.type !== 'Identifier') return undefined;
+    const binding = scope.resolve(node, node.name);
+    if (!binding) return undefined;
+    const imported = bindings.get(binding);
+    if (imported) return imported;
+
+    const constant = scope.constSource(binding);
+    if (!constant || aliases?.has(binding)) return undefined;
+    aliases ??= new Set();
+    aliases.add(binding);
+    // Resolve the initializer where it was declared, with its own lexical bindings.
+    const origin = resolveValue(constant.initializer, aliases);
+    return constant.property === undefined ? origin : resolveMember(origin, constant.property);
+  }
+
+  return (callee) => {
+    const expression = unwrapExpression(callee);
+    const required =
+      expression.type === 'MemberExpression' && memberName(expression) === 'required';
+    const origin = resolveValue(required ? expression.object : expression);
+    const name = typeof origin === 'string' ? origin : undefined;
+    return required && !['input', 'model', 'viewChild', 'contentChild'].includes(name ?? '')
+      ? undefined
+      : name;
+  };
+}
+
+function resolveDecorator(decorator: TSESTree.Decorator, resolve: CoreName) {
+  const expr = decorator.expression;
+  return resolve(expr.type === 'CallExpression' ? expr.callee : expr);
+}
+
 export class AngularAnalyzer implements FrameworkAnalyzer {
   readonly name = 'angular';
   readonly version = '1.0.0';
@@ -76,23 +187,23 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     ngrx: /@ngrx\/store|createAction|createReducer|createSelector/,
     akita: /@datorama\/akita|Query|Store\.update/,
     elf: /@ngneat\/elf|createStore|withEntities/,
-    signals: /\bsignal\s*[<(]|\bcomputed\s*[<(]|\beffect\s*\(|\blinkedSignal\s*[<(]/,
+    signals: ['signal', 'computed', 'effect', 'linkedSignal'],
     rxjsState: /BehaviorSubject|ReplaySubject|shareReplay/
   };
 
   private modernAngularPatterns = {
-    signalInput: /\binput\s*[<(]|\binput\.required\s*[<(]/,
-    signalOutput: /\boutput\s*[<(]/,
-    signalModel: /\bmodel\s*[<(]|\bmodel\.required\s*[<(]/,
-    signalViewChild: /\bviewChild\s*[<(]|\bviewChild\.required\s*[<(]/,
-    signalViewChildren: /\bviewChildren\s*[<(]/,
-    signalContentChild: /\bcontentChild\s*[<(]|\bcontentChild\.required\s*[<(]/,
-    signalContentChildren: /\bcontentChildren\s*[<(]/,
+    signalInput: 'input',
+    signalOutput: 'output',
+    signalModel: 'model',
+    signalViewChild: 'viewChild',
+    signalViewChildren: 'viewChildren',
+    signalContentChild: 'contentChild',
+    signalContentChildren: 'contentChildren',
     controlFlowIf: /@if\s*\(/,
     controlFlowFor: /@for\s*\(/,
     controlFlowSwitch: /@switch\s*\(/,
     controlFlowDefer: /@defer\s*[({]/,
-    injectFunction: /\binject\s*[<(]/
+    injectFunction: 'inject'
   };
 
   canAnalyze(filePath: string, content?: string): boolean {
@@ -106,11 +217,22 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     if (ext === '.ts' && content) {
       try {
         const ast = parse(content);
-        return ast.body.some(
-          (node) =>
-            node.type === 'ImportDeclaration' &&
-            typeof node.source.value === 'string' &&
-            node.source.value.startsWith('@angular/')
+        const hasFrameworkImport = ast.body.some((node) => {
+          const source =
+            node.type === 'ImportDeclaration' ||
+            node.type === 'ExportAllDeclaration' ||
+            (node.type === 'ExportNamedDeclaration' && node.source)
+              ? node.source.value
+              : requireImport(node)?.source;
+          return source?.startsWith('@angular/');
+        });
+        if (hasFrameworkImport) return true;
+
+        const decorators = ast.body.flatMap((node) => getClassDeclaration(node)?.decorators ?? []);
+        if (!decorators.length) return false;
+        const resolve = createCoreResolver(ast, collectCoreBindings(ast, filePath));
+        return decorators.some((decorator) =>
+          CLASS_DECORATORS.has(resolveDecorator(decorator, resolve) ?? '')
         );
       } catch {
         return false;
@@ -162,6 +284,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     const imports: ImportStatement[] = [];
     const exports: ExportStatement[] = [];
     const dependencies: string[] = [];
+    const coreCalls = new Set<string>();
 
     try {
       const ast = parse(content, {
@@ -170,53 +293,43 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         comment: true
       });
 
-      // Extract imports
+      const coreBindings = collectCoreBindings(ast, filePath);
       for (const node of ast.body) {
-        if (node.type === 'ImportDeclaration' && node.source.value) {
-          const source = node.source.value as string;
+        const required = requireImport(node);
+        if (required) {
+          imports.push({
+            source: required.source,
+            imports: ['*'],
+            isDefault: false,
+            isDynamic: false,
+            line: node.loc?.start.line
+          });
+        } else if (node.type === 'ImportDeclaration' && node.source.value) {
+          const source = node.source.value;
           imports.push({
             source,
-            imports: node.specifiers.map((s: TSESTree.ImportClause) => {
-              if (s.type === 'ImportDefaultSpecifier') return 'default';
-              if (s.type === 'ImportNamespaceSpecifier') return '*';
-              const specifier = s as TSESTree.ImportSpecifier;
-              return specifier.imported.type === 'Identifier'
-                ? specifier.imported.name
-                : specifier.imported.value;
-            }),
+            imports: node.specifiers.map(importedName),
             isDefault: node.specifiers.some(
               (s: TSESTree.ImportClause) => s.type === 'ImportDefaultSpecifier'
             ),
             isDynamic: false,
             line: node.loc?.start.line
           });
-
-          // Track dependencies
-          if (!source.startsWith('.') && !source.startsWith('/')) {
-            dependencies.push(source.split('/')[0]);
-          }
         }
+      }
 
-        // Extract class declarations with decorators
-        if (
-          node.type === 'ExportNamedDeclaration' &&
-          node.declaration?.type === 'ClassDeclaration'
-        ) {
-          const classNode = node.declaration;
-          if (classNode.id && classNode.decorators) {
-            const component = await this.extractAngularComponent(classNode, content);
-            if (component) {
-              components.push(component);
-            }
-          }
+      for (const { source } of imports) {
+        if (!source.startsWith('.') && !source.startsWith('/')) {
+          dependencies.push(source.split('/')[0]);
         }
+      }
 
-        // Handle direct class exports
-        if (node.type === 'ClassDeclaration' && node.id && node.decorators) {
-          const component = await this.extractAngularComponent(node, content);
-          if (component) {
-            components.push(component);
-          }
+      const resolve = createCoreResolver(ast, coreBindings);
+      for (const node of ast.body) {
+        const declaration = getClassDeclaration(node);
+        if (declaration) {
+          const component = this.extractAngularComponent(declaration, content, resolve);
+          if (component) components.push(component);
         }
 
         // Extract exports
@@ -241,15 +354,23 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
           });
         }
       }
+
+      if (coreBindings.bindings.size) {
+        walkAst(ast, (node) => {
+          if (node.type !== 'CallExpression') return;
+          const name = resolve(node.callee);
+          if (name) coreCalls.add(name);
+        });
+      }
     } catch (error) {
       console.warn(`Failed to parse Angular TypeScript file ${filePath}:`, error);
     }
 
     // Detect state management
-    const statePattern = this.detectStateManagement(content);
+    const statePattern = this.detectStateManagement(content, coreCalls);
 
     // Detect Angular v17+ modern patterns
-    const modernPatterns = this.detectModernAngularPatterns(content);
+    const modernPatterns = this.detectModernAngularPatterns(content, coreCalls);
 
     // Determine architectural layer
     const layer = this.determineLayer(filePath, components);
@@ -267,7 +388,8 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         statePattern,
         dependencies,
         modernPatterns
-      }
+      },
+      { includeUncoveredLines: true }
     );
 
     // Build detected patterns for the indexer to forward
@@ -291,49 +413,52 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     if (/BehaviorSubject|ReplaySubject|Subject|Observable/.test(content)) {
       detectedPatterns.push({ category: 'stateManagement', name: 'RxJS' });
     }
-    if (modernPatterns.some((p) => p.startsWith('signal'))) {
+    const usesSignals =
+      coreCalls.has('signal') ||
+      coreCalls.has('linkedSignal') ||
+      modernPatterns.some((p) => p.startsWith('signal'));
+    if (usesSignals) {
       detectedPatterns.push({ category: 'stateManagement', name: 'Signals' });
     }
 
     // Reactivity patterns
-    if (/\beffect\s*\(/.test(content)) {
+    if (coreCalls.has('effect')) {
       detectedPatterns.push({ category: 'reactivity', name: 'Effect' });
     }
-    if (/\bcomputed\s*[<(]/.test(content)) {
+    if (coreCalls.has('computed')) {
       detectedPatterns.push({ category: 'reactivity', name: 'Computed' });
     }
 
-    // Component Style pattern detection
-    // Logic: explicit standalone: true → Standalone
-    //        explicit standalone: false → NgModule-based
-    //        no explicit flag + uses modern patterns (inject, signals) → likely Standalone (Angular v19+ default)
-    //        no explicit flag + no modern patterns → ambiguous, don't classify
-    const hasExplicitStandalone = content.includes('standalone: true');
-    const hasExplicitNgModule = content.includes('standalone: false');
+    // Read the parsed flag before applying the existing inference for omitted flags.
+    const standaloneFlags = components
+      .flatMap((component) => component.decorators ?? [])
+      .filter(({ name }) => ['Component', 'Directive', 'Pipe'].includes(name))
+      .map(({ properties }) => properties?.standalone)
+      .filter((flag): flag is boolean => typeof flag === 'boolean');
     const usesModernPatterns =
       modernPatterns.includes('injectFunction') ||
       modernPatterns.some((p) => p.startsWith('signal'));
+    const isStandalone = standaloneFlags.length
+      ? !standaloneFlags.includes(false)
+      : usesModernPatterns;
 
     if (
-      relativePath.endsWith('component.ts') ||
-      relativePath.endsWith('directive.ts') ||
-      relativePath.endsWith('pipe.ts')
+      standaloneFlags.length > 0 ||
+      (usesModernPatterns &&
+        (relativePath.endsWith('component.ts') ||
+          relativePath.endsWith('directive.ts') ||
+          relativePath.endsWith('pipe.ts')))
     ) {
-      if (hasExplicitStandalone) {
-        detectedPatterns.push({ category: 'componentStyle', name: 'Standalone' });
-      } else if (hasExplicitNgModule) {
-        detectedPatterns.push({ category: 'componentStyle', name: 'NgModule-based' });
-      } else if (usesModernPatterns) {
-        // No explicit flag but uses modern patterns → likely v19+ standalone default
-        detectedPatterns.push({ category: 'componentStyle', name: 'Standalone' });
-      }
-      // If no explicit flag and no modern patterns, don't classify (ambiguous)
+      detectedPatterns.push({
+        category: 'componentStyle',
+        name: isStandalone ? 'Standalone' : 'NgModule-based'
+      });
     }
 
     // Input style pattern
     if (modernPatterns.includes('signalInput')) {
       detectedPatterns.push({ category: 'componentInputs', name: 'Signal-based inputs' });
-    } else if (content.includes('@Input()')) {
+    } else if (coreCalls.has('Input')) {
       detectedPatterns.push({ category: 'componentInputs', name: 'Decorator-based @Input' });
     }
 
@@ -354,20 +479,14 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         layer,
         statePattern,
         modernPatterns,
-        // isStandalone: true if explicit standalone: true, or if uses modern patterns (implying v19+ default)
-        isStandalone:
-          content.includes('standalone: true') ||
-          (!content.includes('standalone: false') &&
-            (modernPatterns.includes('injectFunction') ||
-              modernPatterns.some((p) => p.startsWith('signal')))),
+        isStandalone,
         hasRoutes: content.includes('RouterModule') || content.includes('routes'),
-        usesSignals:
-          modernPatterns.length > 0 && modernPatterns.some((p) => p.startsWith('signal')),
+        usesSignals,
         usesControlFlow: modernPatterns.some((p) => p.startsWith('controlFlow')),
         usesInject: modernPatterns.includes('injectFunction'),
         usesRxJS: /BehaviorSubject|ReplaySubject|Subject|Observable/.test(content),
-        usesEffect: /\beffect\s*\(/.test(content),
-        usesComputed: /\bcomputed\s*[<(]/.test(content),
+        usesEffect: coreCalls.has('effect'),
+        usesComputed: coreCalls.has('computed'),
         componentType: components.length > 0 ? components[0].metadata.angularType : undefined,
         // NEW: Patterns for the indexer to forward generically
         detectedPatterns
@@ -379,11 +498,11 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
   /**
    * Detect Angular v17+ modern patterns in the code
    */
-  private detectModernAngularPatterns(content: string): string[] {
+  private detectModernAngularPatterns(content: string, coreCalls: ReadonlySet<string>): string[] {
     const detected: string[] = [];
 
-    for (const [patternName, regex] of Object.entries(this.modernAngularPatterns)) {
-      if (regex.test(content)) {
+    for (const [patternName, pattern] of Object.entries(this.modernAngularPatterns)) {
+      if (typeof pattern === 'string' ? coreCalls.has(pattern) : pattern.test(content)) {
         detected.push(patternName);
       }
     }
@@ -391,22 +510,20 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     return detected;
   }
 
-  private async extractAngularComponent(
+  private extractAngularComponent(
     classNode: TSESTree.ClassDeclaration,
-    content: string
-  ): Promise<CodeComponent | null> {
-    if (!classNode.id || !classNode.decorators || classNode.decorators.length === 0) {
+    content: string,
+    resolve: CoreName
+  ): CodeComponent | null {
+    if (!classNode.decorators.length) {
       return null;
     }
 
-    const decorator = classNode.decorators[0];
-    const expr = decorator.expression;
-    const decoratorName: string =
-      expr.type === 'CallExpression' && expr.callee.type === 'Identifier'
-        ? expr.callee.name
-        : expr.type === 'Identifier'
-          ? expr.name
-          : '';
+    const match = classNode.decorators
+      .map((decorator) => ({ decorator, name: resolveDecorator(decorator, resolve) }))
+      .find(({ name }) => name && CLASS_DECORATORS.has(name));
+    if (!match?.name) return null;
+    const { decorator, name: decoratorName } = match;
 
     let componentType: string | undefined;
     let angularType: string | undefined;
@@ -448,25 +565,6 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
       }
     }
 
-    // If still no type, check patterns one more time (for classes without decorators)
-    if (!componentType) {
-      const classContent = content.substring(classNode.range[0], classNode.range[1]);
-
-      if (this.angularPatterns.guard.test(classContent)) {
-        componentType = 'guard';
-        angularType = 'guard';
-      } else if (this.angularPatterns.interceptor.test(classContent)) {
-        componentType = 'interceptor';
-        angularType = 'interceptor';
-      } else if (this.angularPatterns.resolver.test(classContent)) {
-        componentType = 'resolver';
-        angularType = 'resolver';
-      } else if (this.angularPatterns.validator.test(classContent)) {
-        componentType = 'validator';
-        angularType = 'validator';
-      }
-    }
-
     // Extract decorator metadata
     const decoratorMetadata = this.extractDecoratorMetadata(decorator);
 
@@ -477,11 +575,11 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     const injectedServices = this.extractInjectedServices(classNode);
 
     // Extract inputs and outputs
-    const inputs = this.extractInputs(classNode);
-    const outputs = this.extractOutputs(classNode);
+    const inputs = this.extractInputs(classNode, resolve);
+    const outputs = this.extractOutputs(classNode, resolve);
 
     return {
-      name: classNode.id.name,
+      name: classNode.id?.name ?? 'default',
       type: 'class',
       componentType,
       startLine: classNode.loc.start.line,
@@ -517,7 +615,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
 
     try {
       if (decorator.expression.type === 'CallExpression' && decorator.expression.arguments[0]) {
-        const arg = decorator.expression.arguments[0];
+        const arg = unwrapExpression(decorator.expression.arguments[0]);
 
         if (arg.type === 'ObjectExpression') {
           for (const prop of arg.properties) {
@@ -526,14 +624,15 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
             const key = keyNode.name ?? String(keyNode.value ?? '');
             if (!key) continue;
 
-            if (prop.value.type === 'Literal') {
-              metadata[key] = prop.value.value;
-            } else if (prop.value.type === 'ArrayExpression') {
-              metadata[key] = prop.value.elements
+            const value = unwrapExpression(prop.value);
+            if (value.type === 'Literal') {
+              metadata[key] = value.value;
+            } else if (value.type === 'ArrayExpression') {
+              metadata[key] = value.elements
                 .map((el) => (el && el.type === 'Literal' ? el.value : null))
                 .filter(Boolean);
-            } else if (prop.value.type === 'Identifier') {
-              metadata[key] = prop.value.name;
+            } else if (value.type === 'Identifier') {
+              metadata[key] = value.name;
             }
           }
         }
@@ -598,7 +697,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     return services;
   }
 
-  private extractInputs(classNode: TSESTree.ClassDeclaration): AngularInput[] {
+  private extractInputs(classNode: TSESTree.ClassDeclaration, resolve: CoreName): AngularInput[] {
     const inputs: AngularInput[] = [];
 
     if (classNode.body && classNode.body.body) {
@@ -606,15 +705,9 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         if (member.type === 'PropertyDefinition') {
           // Check for decorator-based @Input()
           if (member.decorators) {
-            const hasInput = member.decorators.some((d: TSESTree.Decorator) => {
-              const expr = d.expression;
-              return (
-                (expr.type === 'CallExpression' &&
-                  expr.callee.type === 'Identifier' &&
-                  expr.callee.name === 'Input') ||
-                (expr.type === 'Identifier' && expr.name === 'Input')
-              );
-            });
+            const hasInput = member.decorators.some(
+              (d) => resolveDecorator(d, resolve) === 'Input'
+            );
 
             if (hasInput && member.key && 'name' in member.key) {
               inputs.push({
@@ -634,26 +727,12 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
             member.value.type === 'CallExpression'
           ) {
             const callee = member.value.callee;
-            let valueStr: string | null = null;
-            let isRequired = false;
-
-            if (callee.type === 'Identifier') {
-              valueStr = callee.name;
-            } else if (callee.type === 'MemberExpression') {
-              if (callee.object.type === 'Identifier') {
-                valueStr = callee.object.name;
-              }
-              if (callee.property.type === 'Identifier') {
-                isRequired = callee.property.name === 'required';
-              }
-            }
-
-            if (valueStr === 'input') {
+            if (resolve(callee) === 'input') {
               inputs.push({
                 name: member.key.name,
                 type: 'InputSignal',
                 style: 'signal',
-                required: isRequired
+                required: callee.type === 'MemberExpression' && memberName(callee) === 'required'
               });
             }
           }
@@ -664,7 +743,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     return inputs;
   }
 
-  private extractOutputs(classNode: TSESTree.ClassDeclaration): AngularOutput[] {
+  private extractOutputs(classNode: TSESTree.ClassDeclaration, resolve: CoreName): AngularOutput[] {
     const outputs: AngularOutput[] = [];
 
     if (classNode.body && classNode.body.body) {
@@ -672,15 +751,9 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
         if (member.type === 'PropertyDefinition') {
           // Check for decorator-based @Output()
           if (member.decorators) {
-            const hasOutput = member.decorators.some((d: TSESTree.Decorator) => {
-              const expr = d.expression;
-              return (
-                (expr.type === 'CallExpression' &&
-                  expr.callee.type === 'Identifier' &&
-                  expr.callee.name === 'Output') ||
-                (expr.type === 'Identifier' && expr.name === 'Output')
-              );
-            });
+            const hasOutput = member.decorators.some(
+              (d) => resolveDecorator(d, resolve) === 'Output'
+            );
 
             if (hasOutput && member.key && 'name' in member.key) {
               outputs.push({
@@ -699,9 +772,7 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
             member.value.type === 'CallExpression'
           ) {
             const callee = member.value.callee;
-            const valueStr = callee.type === 'Identifier' ? callee.name : null;
-
-            if (valueStr === 'output') {
+            if (resolve(callee) === 'output') {
               outputs.push({
                 name: member.key.name,
                 type: 'OutputEmitterRef',
@@ -773,9 +844,16 @@ export class AngularAnalyzer implements FrameworkAnalyzer {
     };
   }
 
-  private detectStateManagement(content: string): string | undefined {
-    for (const [pattern, regex] of Object.entries(this.stateManagementPatterns)) {
-      if (regex.test(content)) {
+  private detectStateManagement(
+    content: string,
+    coreCalls: ReadonlySet<string>
+  ): string | undefined {
+    for (const [pattern, evidence] of Object.entries(this.stateManagementPatterns)) {
+      if (
+        Array.isArray(evidence)
+          ? evidence.some((name) => coreCalls.has(name))
+          : evidence.test(content)
+      ) {
         return pattern;
       }
     }

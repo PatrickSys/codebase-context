@@ -276,21 +276,19 @@ export class PatternDetector {
       this.patterns.set(category, new Map());
     }
 
-    const categoryPatterns = this.patterns.get(category)!;
-    categoryPatterns.set(patternName, (categoryPatterns.get(patternName) || 0) + 1);
-
-    // Track file dates for P90 robust trend analysis
-    if (fileDate) {
-      const dateKey = `${category}:${patternName}`;
-      const dates = this.patternFileDates.get(dateKey);
-      if (dates) {
+    const exampleKey = `${category}:${patternName}`;
+    const alreadyCounted = example && this.exampleFiles.get(exampleKey)?.has(example.file);
+    if (!alreadyCounted) {
+      const categoryPatterns = this.patterns.get(category)!;
+      categoryPatterns.set(patternName, (categoryPatterns.get(patternName) ?? 0) + 1);
+      if (fileDate) {
+        const dates = this.patternFileDates.get(exampleKey) ?? [];
         dates.push(fileDate.getTime());
-      } else {
-        this.patternFileDates.set(dateKey, [fileDate.getTime()]);
+        this.patternFileDates.set(exampleKey, dates);
       }
     }
 
-    const exampleKey = `${category}:${patternName}`;
+    // A second detector may still provide a stronger example for the same file.
     if (example) {
       const files = this.exampleFiles.get(exampleKey) ?? new Map<string, number>();
       const strength =
@@ -458,7 +456,16 @@ export class PatternDetector {
     const categoryPatterns = this.patterns.get(category);
     if (!categoryPatterns || categoryPatterns.size === 0) return null;
 
-    const total = Array.from(categoryPatterns.values()).reduce((a, b) => a + b, 0);
+    // A file can use multiple patterns. Count it once across this category,
+    // before limiting the displayed examples. Anonymous observations stand alone.
+    const files = new Set<string>();
+    let anonymous = 0;
+    for (const [name, count] of categoryPatterns) {
+      const examples = this.exampleFiles.get(`${category}:${name}`);
+      anonymous += count - (examples?.size ?? 0);
+      for (const file of examples?.keys() ?? []) files.add(file);
+    }
+    const total = files.size + anonymous;
     const sorted = Array.from(categoryPatterns.entries()).sort((a, b) => b[1] - a[1]);
 
     const [primaryName, primaryCount] = sorted[0];
@@ -596,50 +603,57 @@ export class PatternDetector {
    * Detect patterns from code - FRAMEWORK-AGNOSTIC
    * Framework-specific patterns should be detected by framework analyzers
    */
-  detectFromCode(content: string, filePath: string): void {
+  detectFromCode(content: string, filePath: string, fileDate?: Date): void {
+    const track = (category: string, name: string) =>
+      this.track(category, name, { file: filePath }, fileDate);
+
     // Test file detection
-    if (filePath.includes('.spec.') || filePath.includes('.test.') || filePath.includes('/e2e/')) {
+    if (
+      filePath.includes('.spec.') ||
+      filePath.includes('.test.') ||
+      /(^|\/)e2e\//.test(filePath)
+    ) {
       const detected = this.detectTestFramework(content, filePath);
 
       if (detected.e2e) {
-        this.track('e2eFramework', detected.e2e);
+        track('e2eFramework', detected.e2e);
       }
 
       if (detected.unit) {
-        this.track('unitTestFramework', detected.unit);
+        track('unitTestFramework', detected.unit);
       }
 
       // Keep testingFramework aligned with unit tests only.
       // e2e trends are tracked separately via e2eFramework.
       if (detected.unit && detected.unit !== 'Generic Test') {
-        this.track('testingFramework', detected.unit);
+        track('testingFramework', detected.unit);
       }
 
       // Track mocking style (secondary pattern)
       if (content.includes('jest.mock(') || content.includes('jest.fn(')) {
-        this.track('testMocking', 'Jest mocks');
+        track('testMocking', 'Jest mocks');
       } else if (content.includes('.spyOn(')) {
-        this.track('testMocking', 'Spy-based mocking');
+        track('testMocking', 'Spy-based mocking');
       } else if (content.includes('vi.mock(') || content.includes('vi.fn(')) {
-        this.track('testMocking', 'Vitest mocks');
+        track('testMocking', 'Vitest mocks');
       }
 
       // Track testing utilities
       if (content.includes('MockComponent') || content.includes('ng-mocks')) {
-        this.track('testUtility', 'ng-mocks');
+        track('testUtility', 'ng-mocks');
       } else if (content.includes('msw') && content.includes('setupServer')) {
-        this.track('testUtility', 'MSW');
+        track('testUtility', 'MSW');
       } else if (content.includes('@testing-library')) {
-        this.track('testUtility', 'Testing Library');
+        track('testUtility', 'Testing Library');
       }
     }
 
     // Generic state patterns (framework-agnostic)
     if (/BehaviorSubject|ReplaySubject|Subject|Observable/.test(content)) {
-      this.track('stateManagement', 'RxJS');
+      track('stateManagement', 'RxJS');
     }
     if (content.includes('createStore') || content.includes('configureStore')) {
-      this.track('stateManagement', 'Redux-style store');
+      track('stateManagement', 'Redux-style store');
     }
   }
 }

@@ -1,13 +1,17 @@
 import { spawnSync } from 'node:child_process';
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createProjectState } from '../src/project-state.js';
+import { AngularAnalyzer } from '../src/analyzers/angular/index.js';
+import { analyzerRegistry } from '../src/core/analyzer-registry.js';
+import { CodebaseIndexer } from '../src/core/indexer.js';
+import { handle as getTeamPatterns } from '../src/tools/get-team-patterns.js';
+import { createProjectState, resolveProjectPaths } from '../src/project-state.js';
 import { buildCodebaseMap, renderMapMarkdown, renderMapPretty } from '../src/core/codebase-map.js';
 import { generateCodebaseIntelligence } from '../src/resources/codebase-intelligence.js';
-import type { CodeChunk } from '../src/types/index.js';
+import type { CodeChunk, IntelligenceGoldenFile } from '../src/types/index.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
   INTELLIGENCE_FILENAME,
@@ -41,7 +45,7 @@ type TempGraph = {
 type TempProjectOptions = {
   projectName?: string;
   graph?: TempGraph;
-  goldenFiles?: Array<{ file: string; score: number }>;
+  goldenFiles?: IntelligenceGoldenFile[];
   patterns?: Record<string, unknown>;
   chunks?: CodeChunk[];
 };
@@ -102,6 +106,67 @@ function runMapCli(args: string[], rootPath: string) {
 // ---------------------------------------------------------------------------
 // buildCodebaseMap
 // ---------------------------------------------------------------------------
+
+describe('indexed pattern evidence in the map', () => {
+  let rootPath: string;
+
+  beforeAll(async () => {
+    rootPath = await fs.mkdtemp(path.join(os.tmpdir(), 'cbc-map-patterns-'));
+    if (!analyzerRegistry.get('angular')) analyzerRegistry.register(new AngularAnalyzer());
+    await fs.writeFile(
+      path.join(rootPath, 'package.json'),
+      JSON.stringify({ name: 'demo', dependencies: { '@angular/core': '^19.0.0' } })
+    );
+    await fs.mkdir(path.join(rootPath, 'src'));
+    await fs.writeFile(
+      path.join(rootPath, 'src', 'foo.component.ts'),
+      `import { Component, inject, ChangeDetectorRef } from '@angular/core';
+@Component({selector: 'app-foo', standalone: true, template: ''})
+export class FooComponent { cdr = inject(ChangeDetectorRef); }
+`
+    );
+    await fs.writeFile(
+      path.join(rootPath, 'src', 'bar.component.ts'),
+      `import { Component, ChangeDetectorRef } from '@angular/core';
+@Component({selector: 'app-bar', standalone: false, template: ''})
+export class BarComponent { constructor(private cdr: ChangeDetectorRef) {} }
+`
+    );
+    await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
+  });
+
+  afterAll(async () => {
+    await fs.rm(rootPath, { recursive: true, force: true });
+  });
+
+  it('attributes the correct injection style to each component', async () => {
+    const map = await buildCodebaseMap(createProjectState(rootPath));
+    expect(Object.fromEntries(map.bestExamples.map(({ file, reason }) => [file, reason]))).toEqual({
+      'src/foo.component.ts': 'inject() function',
+      'src/bar.component.ts': 'Constructor injection'
+    });
+  });
+
+  it('suggests a valid di call that returns both indexed injection styles', async () => {
+    const map = await buildCodebaseMap(createProjectState(rootPath));
+    const [call] = map.suggestedNextCalls;
+    expect(call.tool).toBe('get_team_patterns');
+    expect(call.args).toEqual({ category: 'di' });
+    const response = await getTeamPatterns(call.args!, {
+      rootPath,
+      paths: await resolveProjectPaths(rootPath),
+      indexState: { status: 'ready' },
+      performIndexing: () => undefined
+    });
+    const { patterns } = JSON.parse(response.content![0].text);
+    expect(Object.keys(patterns)).toEqual(['dependencyInjection']);
+    const { primary, alsoDetected } = patterns.dependencyInjection;
+    expect([primary.name, alsoDetected[0].name].sort()).toEqual([
+      'Constructor injection',
+      'inject() function'
+    ]);
+  });
+});
 
 describe('buildCodebaseMap', () => {
   it('returns a CodebaseMapSummary with project name from rootPath', async () => {
@@ -173,12 +238,58 @@ describe('buildCodebaseMap', () => {
     ]);
   });
 
-  it('derives best examples from goldenFiles with dominant pattern as reason', async () => {
+  it('ignores false pattern flags and patterns found only in another file', async () => {
+    const rootPath = await createTempMapProject({
+      patterns: {
+        reactivity: { primary: { name: 'Computed', frequency: '100%' } },
+        dependencyInjection: { primary: { name: 'inject() function', frequency: '100%' } }
+      },
+      goldenFiles: [
+        {
+          file: 'src/ledger.component.ts',
+          score: 2,
+          patterns: { 'reactivity:Computed': false, 'dependencyInjection:inject() function': true }
+        }
+      ]
+    });
+    try {
+      const map = await buildCodebaseMap(createProjectState(rootPath));
+      expect(map.bestExamples).toEqual([
+        { file: 'src/ledger.component.ts', score: 2, reason: 'inject() function' }
+      ]);
+    } finally {
+      await removeTempMapProject(rootPath);
+    }
+  });
+
+  it.each([
+    ['stateManagement', 'state'],
+    ['unitTestFramework', 'testing'],
+    ['componentStyle', 'all']
+  ])(
+    'uses the tool category for %s even with identical display names',
+    async (category, expected) => {
+      const rootPath = await createTempMapProject({
+        patterns: {
+          dependencyInjection: { primary: { name: 'Context', frequency: '100%' } },
+          [category]: { primary: { name: 'Context', frequency: '50%' } }
+        }
+      });
+      try {
+        const map = await buildCodebaseMap(createProjectState(rootPath));
+        expect(map.suggestedNextCalls[0].args).toEqual({ category: expected });
+      } finally {
+        await removeTempMapProject(rootPath);
+      }
+    }
+  );
+
+  it('does not claim a pattern for golden files that have no recorded flags', async () => {
     const project = createProjectState(FIXTURE_ROOT);
     const map = await buildCodebaseMap(project, { mode: 'full' });
     expect(map.bestExamples).toEqual([
-      { file: 'src/core/search.ts', score: 0.95, reason: 'Injectable' },
-      { file: 'src/utils/helpers.ts', score: 0.87, reason: 'Injectable' }
+      { file: 'src/core/search.ts', score: 0.95, reason: 'No pattern recorded' },
+      { file: 'src/utils/helpers.ts', score: 0.87, reason: 'No pattern recorded' }
     ]);
   });
 
@@ -194,7 +305,7 @@ describe('buildCodebaseMap', () => {
     // Vitest at 45% triggers split-pattern suggestion
     expect(map.suggestedNextCalls[0]).toEqual({
       tool: 'get_team_patterns',
-      args: { category: 'vitest' },
+      args: { category: 'testing' },
       why: 'Team is split on Vitest'
     });
     // Top golden file triggers search suggestion
@@ -343,8 +454,8 @@ describe('buildCodebaseMap', () => {
         true
       );
       expect(map.bestExamples).toEqual([
-        { file: 'src/core/map.ts', score: 0.95, reason: 'Factory' },
-        { file: 'src/index.ts', score: 0.91, reason: 'Factory' }
+        { file: 'src/core/map.ts', score: 0.95, reason: 'No pattern recorded' },
+        { file: 'src/index.ts', score: 0.91, reason: 'No pattern recorded' }
       ]);
     } finally {
       await removeTempMapProject(rootPath);

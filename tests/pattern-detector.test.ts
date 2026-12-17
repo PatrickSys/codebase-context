@@ -67,3 +67,40 @@ describe('PatternDetector exemplars', () => {
     expect(detector.getAllPatterns().routing?.primary.examples).toEqual(['b.py', 'a.py']);
   });
 });
+
+describe('file-level pattern frequencies', () => {
+  it('counts overlapping files once per pattern and uses all category files as the denominator', () => {
+    const detector = new PatternDetector();
+    for (const file of ['a.ts', 'b.ts', 'c.ts', 'd.ts']) {
+      detector.track('routing', 'Router', { file });
+    }
+    for (const file of ['c.ts', 'd.ts', 'e.ts']) {
+      detector.track('routing', 'Routes', { file });
+    }
+    detector.track('routing', 'Router', { file: 'a.ts' });
+    detector.track('other', 'Policy', { file: 'f.ts' });
+
+    expect(detector.getConsensus('routing')).toMatchObject({
+      primary: { name: 'Router', count: 4, frequency: '80%' },
+      alsoDetected: [{ name: 'Routes', count: 3, frequency: '60%' }]
+    });
+  });
+
+  it('retains a stronger analyzer snippet without double-counting generic detections', () => {
+    const detector = new PatternDetector();
+    const example = { file: 'src/state.ts', snippet: 'const data = new Subject();' };
+    detector.detectFromCode(example.snippet, example.file);
+    detector.track('stateManagement', 'RxJS', example);
+    detector.detectFromCode('const store = configureStore();', 'src/store.ts');
+    expect(detector.getConsensus('stateManagement')).toMatchObject({
+      primary: {
+        name: 'RxJS',
+        count: 1,
+        frequency: '50%',
+        canonicalExample: example,
+        examples: [example.file]
+      },
+      alsoDetected: [{ name: 'Redux-style store', count: 1, frequency: '50%' }]
+    });
+  });
+});

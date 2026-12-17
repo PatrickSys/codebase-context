@@ -920,13 +920,10 @@ export class CodebaseIndexer {
               internalFileGraph.trackExports(file, fileExports);
             }
 
-            // Detect generic patterns from code
-            patternDetector.detectFromCode(content, file);
-
-            // Get file date for pattern momentum tracking
-            // Try multiple path formats since git uses forward slashes
+            // Generic and analyzer detections share one file identity and date.
             const normalizedRelPath = path.relative(this.rootPath, file).replace(/\\/g, '/');
             const fileDate = fileDates.get(normalizedRelPath);
+            patternDetector.detectFromCode(content, normalizedRelPath, fileDate);
 
             // GENERIC PATTERN FORWARDING
             // Framework analyzers return detectedPatterns in metadata - we just forward them

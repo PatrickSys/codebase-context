@@ -4,6 +4,10 @@ import os from 'node:os';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
 import { ReactAnalyzer } from '../src/analyzers/react/index';
+import { analyzerRegistry } from '../src/core/analyzer-registry.js';
+import { CodebaseIndexer } from '../src/core/indexer.js';
+import { resolveProjectPaths } from '../src/project-state.js';
+import { handle as searchCodebase } from '../src/tools/search-codebase.js';
 
 const REACT_CONTEXT_DI = { category: 'dependencyInjection', name: 'React Context' };
 
@@ -190,6 +194,242 @@ export function App() { return <Auth.Provider value={1}><div /></Auth.Provider>;
       }
     }
   );
+
+  it.each([
+    [
+      'src/page.js',
+      `export function renderWelcome(name) {
+  return "<strong>" + name + "</strong>";
+}
+`
+    ],
+    [
+      'src/control.ts',
+      `// example: import { useState } from "react"
+export function plainControl(value: number) { return value + 1; }
+`
+    ],
+    ['src/example.mjs', 'const sample = `require("react")`;'],
+    ['src/example.cts', '/* React.createElement("div") */ export const value = 2;']
+  ])('ignores React lookalikes in strings and comments in %s', (file, code) => {
+    expect(new ReactAnalyzer().canAnalyze(file, code)).toBe(false);
+  });
+
+  it('keeps useCounter in React-filtered search for a TypeScript require import', async () => {
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-import-'));
+    try {
+      analyzerRegistry.register(new ReactAnalyzer());
+      await writeFile(
+        path.join(rootPath, 'package.json'),
+        JSON.stringify({ dependencies: { react: '^19.0.0' } })
+      );
+      await mkdir(path.join(rootPath, 'src'));
+      await writeFile(
+        path.join(rootPath, 'src', 'useCounter.ts'),
+        'import React = require("react"); export function useCounter() { return React.useState(0); }'
+      );
+      await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
+      const response = await searchCodebase(
+        { query: 'useCounter', filters: { framework: 'react' } },
+        {
+          rootPath,
+          paths: await resolveProjectPaths(rootPath),
+          indexState: { status: 'ready' },
+          performIndexing: () => undefined
+        }
+      );
+      expect(JSON.parse(response.content![0].text).results).toMatchObject([
+        { file: `${path.join(rootPath, 'src', 'useCounter.ts')}:1-1` }
+      ]);
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      'card.js',
+      'renderCard',
+      "export async function renderCard() { const React = await import('react'); return React.createElement('div'); }"
+    ],
+    [
+      'useCounter.mjs',
+      'useCounter',
+      'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); const React = require("react"); export function useCounter() { return React.useState(0); }'
+    ],
+    [
+      'useCounter.cjs',
+      'useCounter',
+      'const React = module.require("react"); exports.useCounter = function useCounter() { return React.useState(0); };'
+    ],
+    [
+      'card.js',
+      'renderCard',
+      "import { React } from './vendor.js'; export function renderCard() { return React.createElement('div'); }",
+      "export * as React from 'react';"
+    ],
+    [
+      'card.js',
+      'renderCard',
+      "import * as React from './vendor.js'; export function renderCard() { return React.createElement('div'); }",
+      "export { createElement } from 'react';"
+    ],
+    [
+      'card.cjs',
+      'renderCard',
+      "const React = require('./vendor.cjs'); exports.renderCard = function renderCard() { return React.createElement('div'); };",
+      "module.exports = require('react');"
+    ]
+  ])('keeps %s in React-filtered search', async (file, query, source, vendor?: string) => {
+    const rootPath = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-loader-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      const filePath = path.join(rootPath, 'src', file);
+      analyzerRegistry.register(analyzer);
+      await writeFile(
+        path.join(rootPath, 'package.json'),
+        JSON.stringify({ dependencies: { react: '^19.0.0' } })
+      );
+      await mkdir(path.dirname(filePath));
+      if (vendor)
+        await writeFile(
+          path.join(path.dirname(filePath), file.endsWith('.cjs') ? 'vendor.cjs' : 'vendor.js'),
+          vendor
+        );
+      await writeFile(filePath, source);
+      expect.soft(analyzer.canAnalyze(filePath, source)).toBe(true);
+      await new CodebaseIndexer({ rootPath, config: { skipEmbedding: true } }).index();
+      const response = await searchCodebase(
+        { query, filters: { framework: 'react' } },
+        {
+          rootPath,
+          paths: await resolveProjectPaths(rootPath),
+          indexState: { status: 'ready' },
+          performIndexing: () => undefined
+        }
+      );
+      expect(JSON.parse(response.content![0].text).results).toMatchObject([
+        { file: `${filePath}:1-1` }
+      ]);
+    } finally {
+      await rm(rootPath, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves relative React imports by export origin', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-barrel-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      const file = path.join(root, 'card.js');
+      const source =
+        "import { UI } from './vendor.js'; export const card = UI.createElement('div');";
+      const barrel = path.join(root, 'vendor.js');
+      await writeFile(barrel, "export * as UI from 'react';");
+      expect.soft(analyzer.canAnalyze(file, source)).toBe(true);
+      await writeFile(barrel, 'export const UI = { createElement: (tag) => tag };');
+      expect(analyzer.canAnalyze(file, source)).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      'a named namespace re-exported through a nested module',
+      "import { React } from './vendor.js'; export const card = React.createElement('div');",
+      {
+        'vendor.js': "export * as React from './runtime.js';",
+        'runtime.js': "export * from 'react';"
+      },
+      true
+    ],
+    [
+      'a nested namespace that exposes createElement',
+      "import { UI } from './vendor.js'; export const card = UI.createElement('div');",
+      {
+        'vendor.js': "export * as UI from './react-core.js';",
+        'react-core.js': "export * from 'react';"
+      },
+      true
+    ],
+    [
+      'a namespace import using useContext',
+      "import * as hooks from './hooks.js'; export const theme = (Theme) => hooks.useContext(Theme);",
+      { 'hooks.js': "export { useContext } from 'react';" },
+      true
+    ],
+    [
+      'a required namespace using useContext',
+      "const hooks = require('./hooks.js'); exports.theme = (Theme) => hooks.useContext(Theme);",
+      { 'hooks.js': "module.exports = require('react');" },
+      true
+    ],
+    [
+      'a namespace import from a non-React module',
+      "import * as hooks from './hooks.js'; export const theme = (Theme) => hooks.useContext(Theme);",
+      { 'hooks.js': "export { useContext } from 'other-lib';" },
+      false
+    ],
+    [
+      'a destructured namespace import',
+      "import * as R from './vendor.js'; const { createElement } = R; export const card = createElement('div');",
+      { 'vendor.js': "export { createElement } from 'react';" },
+      true
+    ]
+  ])('recognizes React imports through %s', async (_label, source, modules, expected) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-namespace-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      for (const [name, code] of Object.entries(modules)) {
+        await writeFile(path.join(root, name), code);
+      }
+      expect(analyzer.canAnalyze(path.join(root, 'card.js'), source)).toBe(expected);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['import R = require("react"); export { R };', true],
+    ['export import R = require("react");', true],
+    ['export { useState as state } from "react";', true],
+    ['export * from "react";', true],
+    ['import React = require("other"); React.createElement("div");', false],
+    ['function load(require) { return require("react"); }', false],
+    ['function load(module) { return module.require("react"); }', false],
+    ['const React = module["require"]("react");', true],
+    [
+      'import { createRequire as makeLoader } from "module"; function load() { const loadModule = makeLoader(import.meta.url); return loadModule("react"); }',
+      true
+    ],
+    [
+      'import { createRequire } from "node:module"; const require = createRequire(import.meta.url); function load(require) { return require("react"); }',
+      false
+    ],
+    [
+      'import { createRequire } from "node:module"; const { load } = createRequire(import.meta.url); load("react");',
+      false
+    ],
+    [
+      'import { createRequire } from "node:module"; function load(createRequire) { const require = createRequire(import.meta.url); return require("react"); }',
+      false
+    ],
+    [
+      'import { createRequire } from "./module"; const require = createRequire(import.meta.url); require("react");',
+      false
+    ],
+    ['function render(React) { return React.createElement("div"); }', false]
+  ])('checks the module and local bindings for %s', (source, expected) => {
+    expect(new ReactAnalyzer().canAnalyze('src/module.cts', source)).toBe(expected);
+  });
+
+  it('recognizes and parses real JSX in JavaScript without a React import', async () => {
+    const analyzer = new ReactAnalyzer();
+    const code = 'export function Card() { return <article>Title</article>; }';
+    expect(analyzer.canAnalyze('src/card.js', code)).toBe(true);
+    const result = await analyzer.analyze('src/card.js', code);
+    expect(result.components.map(({ name }) => name)).toEqual(['Card']);
+  });
 
   it('canAnalyze uses heuristics for non-JSX extensions', () => {
     const analyzer = new ReactAnalyzer();

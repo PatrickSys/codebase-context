@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SearchResult } from '../src/types/index.js';
 import { assessSearchQuality } from '../src/core/search-quality.js';
+import { queryWindowStart } from '../src/core/search-query.js';
 
 function makeResult(filePath: string, score: number): SearchResult {
   return {
@@ -69,11 +70,42 @@ describe('assessSearchQuality', () => {
       assessSearchQuality('Next.js metadata', [makeResult('src/analyzers/nextjs/index.ts', 0.6)])
         .status
     ).toBe('ok');
+    expect(
+      assessSearchQuality('Ember.js metadata', [makeResult('src/analyzers/ember/index.ts', 0.6)])
+    ).toMatchObject({ status: 'ok', confidence: 0.6 });
     const hit = makeResult('src/core/codebase-map.ts', 0.6);
     hit.snippet = "const ascii = process.env.CODEBASE_CONTEXT_ASCII === '1';";
     expect(
       assessSearchQuality('where is process.env.CODEBASE_CONTEXT_ASCII used', [hit]).status
     ).toBe('ok');
+  });
+
+  it('does not require prose abbreviations to appear in the top result', () => {
+    const hit = makeResult('src/auth/token-refresh.ts', 0.8);
+    for (const query of [
+      'how do we refresh tokens, e.g. after expiry?',
+      'how are redirects configured, i.e. after login?'
+    ]) {
+      expect(assessSearchQuality(query, [hit])).toMatchObject({ status: 'ok', confidence: 0.8 });
+    }
+  });
+
+  it('keeps quoted query terms visible in bounded snippets', () => {
+    const evidence = "const ascii = process.env.CODEBASE_CONTEXT_ASCII === '1';";
+    const lines = [
+      ...Array.from({ length: 30 }, (_, i) => `const filler${i} = ${i};`),
+      evidence,
+      ...Array.from({ length: 10 }, (_, i) => `const tail${i} = ${i};`)
+    ];
+    const query = 'where is `process.env.CODEBASE_CONTEXT_ASCII` used';
+    const plain = queryWindowStart(lines, 'where is process.env.CODEBASE_CONTEXT_ASCII used', 20);
+    const quoted = queryWindowStart(lines, query, 20);
+    expect(quoted).toBe(plain);
+    expect(lines.slice(quoted, quoted + 20)).toContain(evidence);
+
+    const hit = makeResult('src/core/codebase-map.ts', 0.8);
+    hit.snippet = lines.slice(quoted, quoted + 20).join('\n');
+    expect(assessSearchQuality(query, [hit])).toMatchObject({ status: 'ok', confidence: 0.8 });
   });
 
   it('recognizes a bracketed route basename as a requested file', () => {

@@ -111,7 +111,9 @@ export function matchesQualifiedSymbol(metadata: ChunkMetadata, tokens: string[]
 /** Keep a contiguous source window around the earliest line with the most query terms. */
 export function queryWindowStart(lines: string[], query: string, limit: number): number {
   if (lines.length <= limit) return 0;
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  // Quoting a term should select the same lines as the bare term.
+  const unquoted = query.toLowerCase().replace(/[`"'“”‘’]/g, '');
+  const words = unquoted.split(/\s+/).filter(Boolean);
   const terms = [...new Set(words.filter((word) => word.length > 3 || words.length === 1))];
   if (!terms.length) return 0;
 

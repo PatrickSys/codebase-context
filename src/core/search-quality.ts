@@ -46,8 +46,6 @@ export function assessSearchQuality(
   const tokens = queryPathTokens(query);
   const paths = tokens.filter((token) => token.includes('/'));
   const proseWords = query.split(/\s+/).filter((word) => /^\p{L}+[.,!?]?$/u.test(word));
-  const hasProse = proseWords.length > 1;
-  const frameworkTopic = /^(?:next|node|nuxt|vue)\.js$/i;
   // An unquoted word-like basename in prose can name a topic instead of a file.
   // A bare dotted name can be an indexed symbol even when its leaf is a known extension.
   const files = paths.length
@@ -55,7 +53,7 @@ export function assessSearchQuality(
     : tokens.filter(
         (token) =>
           isCodeFile(token) &&
-          (!(hasProse || (proseWords.length && frameworkTopic.test(token))) ||
+          (!proseWords.length ||
             !/^[a-z]+\.[a-z]+$/i.test(token) ||
             ['`', '"', "'"].some((quote) => query.includes(`${quote}${token}${quote}`))) &&
           !matchesQualifiedSymbol(results[0].metadata, [token])
@@ -71,8 +69,13 @@ export function assessSearchQuality(
 
   // Dotted identifiers can look like filenames. Accept a matching file,
   // indexed scope, or use of the requested name and its members.
+  // Ordinary prose abbreviations are not code symbols.
   const qualified = tokens.filter(
-    (token) => !token.includes('/') && token.includes('.') && !isCodeFile(token)
+    (token) =>
+      !token.includes('/') &&
+      token.includes('.') &&
+      !isCodeFile(token) &&
+      !/^(?:e\.g|i\.e)$/i.test(token)
   );
   if (
     qualified.length &&

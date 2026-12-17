@@ -230,6 +230,25 @@ const deposit = [
   '}'
 ];
 
+it('keeps quoted identifier evidence visible in bounded snippets', async () => {
+  const evidence = "const ascii = process.env.CODEBASE_CONTEXT_ASCII === '1'; // where it is used";
+  await index({
+    'quoted.ts': [
+      ...Array.from({ length: 30 }, (_, i) => `const filler${i} = ${i};`),
+      evidence,
+      ...Array.from({ length: 10 }, (_, i) => `const tail${i} = ${i};`)
+    ].join('\n')
+  });
+  for (const query of [
+    'where is `process.env.CODEBASE_CONTEXT_ASCII` used',
+    'where is "process.env.CODEBASE_CONTEXT_ASCII" used'
+  ]) {
+    const full = await search(query);
+    expect(full.results[0].snippet).toContain(evidence);
+    expect(full.searchQuality.confidence).toBeGreaterThan(0);
+  }
+});
+
 it.each(['long.ts', 'long.test.ts'])(
   'keeps late query evidence in bounded full and compact snippets for %s',
   async (file) => {

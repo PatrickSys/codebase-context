@@ -16,7 +16,11 @@ import {
   unwrapExpression,
   walkAst
 } from '../shared/lexical-scope.js';
-import { createModuleExportResolver, importedName } from '../shared/module-exports.js';
+import {
+  createModuleExportResolver,
+  importedName,
+  type ModuleExport
+} from '../shared/module-exports.js';
 import { createChunksFromCode } from '../../utils/chunking.js';
 import { categorizeDependency } from '../../utils/dependency-detection.js';
 import {
@@ -84,9 +88,16 @@ function supportsJsx(extension: string): boolean {
 type LexicalScope = ReturnType<typeof createLexicalScope>;
 
 function memberHasName(member: TSESTree.MemberExpression, name: string): boolean {
-  return member.computed
-    ? member.property.type === 'Literal' && member.property.value === name
-    : member.property.type === 'Identifier' && member.property.name === name;
+  return memberName(member) === name;
+}
+
+function memberName(member: TSESTree.MemberExpression): string | undefined {
+  if (!member.computed) {
+    return member.property.type === 'Identifier' ? member.property.name : undefined;
+  }
+  return member.property.type === 'Literal' && typeof member.property.value === 'string'
+    ? member.property.value
+    : undefined;
 }
 
 function isNodeRequire(callee: TSESTree.Node, scope: LexicalScope): boolean {
@@ -211,22 +222,56 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       // Local import names need not contain the package name or use any JSX.
       let exports: ReturnType<typeof createModuleExportResolver> | undefined;
       const resolver = () => (exports ??= createModuleExportResolver(filePath, program, 'react'));
-      const hasReactNamespace = (source: string) => {
+      let memberUses: Map<TSESTree.Node, Set<string>> | undefined;
+      const getMemberUses = () => {
+        if (memberUses) return memberUses;
+        const uses = new Map<TSESTree.Node, Set<string>>();
+        memberUses = uses;
+        const scope = getScope();
+        walkAst(program, (node) => {
+          if (node.type !== 'MemberExpression' || node.object.type !== 'Identifier') return;
+          const name = memberName(node);
+          if (!name) return;
+          const binding = scope.resolve(node.object, node.object.name);
+          if (!binding) return;
+          const names = uses.get(binding) ?? new Set<string>();
+          names.add(name);
+          uses.set(binding, names);
+        });
+        return uses;
+      };
+      const exposesReactMember = (namespace: ModuleExport | undefined, names?: Set<string>) => {
+        if (!namespace || !names) return false;
+        const { resolveMember } = resolver();
+        for (const name of names) {
+          if (typeof resolveMember(namespace, name) === 'string') return true;
+        }
+        return false;
+      };
+      const hasReactNamespace = (source: string, names?: Set<string>) => {
         if (!/^\.\.?\//.test(source)) return false;
-        const { resolveImport, resolveMember } = resolver();
-        const namespace = resolveImport(source, '*');
-        return ['createElement', 'useState', 'Component'].some(
-          (name) => resolveMember(namespace, name) === name
+        return exposesReactMember(
+          resolver().resolveImport(source, '*'),
+          names ?? new Set(['createElement', 'useState', 'Component'])
         );
       };
-      walkAst(program, (node) => {
+      walkAst(program, (node, parent) => {
         if (found || node.type !== 'CallExpression' || node.arguments[0]?.type !== 'Literal')
           return;
         const source = node.arguments[0].value;
-        found =
-          typeof source === 'string' &&
-          isNodeRequire(unwrapExpression(node.callee), getScope()) &&
-          hasReactNamespace(source);
+        if (
+          typeof source !== 'string' ||
+          !isNodeRequire(unwrapExpression(node.callee), getScope())
+        ) {
+          return;
+        }
+        const binding =
+          parent?.type === 'VariableDeclarator' &&
+          parent.init === node &&
+          parent.id.type === 'Identifier'
+            ? parent.id
+            : undefined;
+        found = hasReactNamespace(source, binding && getMemberUses().get(binding));
       });
       if (found) return true;
       return program.body.some(
@@ -234,13 +279,14 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
           node.type === 'ImportDeclaration' &&
           node.importKind !== 'type' &&
           /^\.\.?\//.test(node.source.value) &&
-          node.specifiers.some((specifier) =>
-            specifier.type === 'ImportNamespaceSpecifier'
-              ? hasReactNamespace(node.source.value)
-              : (specifier.type !== 'ImportSpecifier' || specifier.importKind !== 'type') &&
-                typeof resolver().resolveImport(node.source.value, importedName(specifier)) ===
-                  'string'
-          )
+          node.specifiers.some((specifier) => {
+            if (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type') {
+              return false;
+            }
+            const resolved = resolver().resolveImport(node.source.value, importedName(specifier));
+            if (typeof resolved === 'string') return true;
+            return exposesReactMember(resolved, getMemberUses().get(specifier.local));
+          })
       );
     } catch {
       return false;

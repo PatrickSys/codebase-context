@@ -334,6 +334,56 @@ export function plainControl(value: number) { return value + 1; }
   });
 
   it.each([
+    [
+      'a named namespace re-exported through a nested module',
+      "import { React } from './vendor.js'; export const card = React.createElement('div');",
+      {
+        'vendor.js': "export * as React from './runtime.js';",
+        'runtime.js': "export * from 'react';"
+      },
+      true
+    ],
+    [
+      'a nested namespace that exposes createElement',
+      "import { UI } from './vendor.js'; export const card = UI.createElement('div');",
+      {
+        'vendor.js': "export * as UI from './react-core.js';",
+        'react-core.js': "export * from 'react';"
+      },
+      true
+    ],
+    [
+      'a namespace import using useContext',
+      "import * as hooks from './hooks.js'; export const theme = (Theme) => hooks.useContext(Theme);",
+      { 'hooks.js': "export { useContext } from 'react';" },
+      true
+    ],
+    [
+      'a required namespace using useContext',
+      "const hooks = require('./hooks.js'); exports.theme = (Theme) => hooks.useContext(Theme);",
+      { 'hooks.js': "module.exports = require('react');" },
+      true
+    ],
+    [
+      'a namespace import from a non-React module',
+      "import * as hooks from './hooks.js'; export const theme = (Theme) => hooks.useContext(Theme);",
+      { 'hooks.js': "export { useContext } from 'other-lib';" },
+      false
+    ]
+  ])('recognizes React imports through %s', async (_label, source, modules, expected) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-namespace-'));
+    try {
+      const analyzer = new ReactAnalyzer();
+      for (const [name, code] of Object.entries(modules)) {
+        await writeFile(path.join(root, name), code);
+      }
+      expect(analyzer.canAnalyze(path.join(root, 'card.js'), source)).toBe(expected);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
     ['import R = require("react"); export { R };', true],
     ['export import R = require("react");', true],
     ['export { useState as state } from "react";', true],

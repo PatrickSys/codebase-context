@@ -241,19 +241,17 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
         return uses;
       };
       const exposesReactMember = (namespace: ModuleExport | undefined, names?: Set<string>) => {
-        if (!namespace || !names) return false;
+        if (!namespace) return false;
         const { resolveMember } = resolver();
-        for (const name of names) {
+        const members = names?.size ? names : ['createElement', 'useState', 'Component'];
+        for (const name of members) {
           if (typeof resolveMember(namespace, name) === 'string') return true;
         }
         return false;
       };
       const hasReactNamespace = (source: string, names?: Set<string>) => {
         if (!/^\.\.?\//.test(source)) return false;
-        return exposesReactMember(
-          resolver().resolveImport(source, '*'),
-          names ?? new Set(['createElement', 'useState', 'Component'])
-        );
+        return exposesReactMember(resolver().resolveImport(source, '*'), names);
       };
       walkAst(program, (node, parent) => {
         if (found || node.type !== 'CallExpression' || node.arguments[0]?.type !== 'Literal')

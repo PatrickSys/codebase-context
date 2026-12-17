@@ -369,6 +369,12 @@ export function plainControl(value: number) { return value + 1; }
       "import * as hooks from './hooks.js'; export const theme = (Theme) => hooks.useContext(Theme);",
       { 'hooks.js': "export { useContext } from 'other-lib';" },
       false
+    ],
+    [
+      'a destructured namespace import',
+      "import * as R from './vendor.js'; const { createElement } = R; export const card = createElement('div');",
+      { 'vendor.js': "export { createElement } from 'react';" },
+      true
     ]
   ])('recognizes React imports through %s', async (_label, source, modules, expected) => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'cbc-react-namespace-'));

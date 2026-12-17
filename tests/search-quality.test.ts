@@ -191,6 +191,9 @@ describe('assessSearchQuality', () => {
     ]) {
       expect(assessSearchQuality(query, [hit]).status).toBe('low_confidence');
     }
+    // A mixed-case filename next to an identifier still asks for that file.
+    const wrongCase = makeResult('src/packet.ts', 0.6);
+    expect(assessSearchQuality('Packet.ts parsePacket', [wrongCase]).status).toBe('low_confidence');
   });
 
   it('returns low confidence when no results are returned', () => {

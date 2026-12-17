@@ -45,7 +45,10 @@ export function assessSearchQuality(
   // A strong symbol match in a different file cannot verify an explicit path.
   const tokens = queryPathTokens(query);
   const paths = tokens.filter((token) => token.includes('/'));
-  const proseWords = query.split(/\s+/).filter((word) => /^\p{L}+[.,!?]?$/u.test(word));
+  // Prose excludes mixed-case identifiers such as `parsePacket`.
+  const proseWords = query
+    .split(/\s+/)
+    .filter((word) => /^(?:\p{Lu}?\p{Ll}+|\p{Lo}+)[.,!?]?$/u.test(word));
   // An unquoted word-like basename in prose can name a topic instead of a file.
   // A bare dotted name can be an indexed symbol even when its leaf is a known extension.
   const files = paths.length

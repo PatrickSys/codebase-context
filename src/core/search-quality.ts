@@ -1,3 +1,5 @@
+import { matchesQualifiedSymbol, pathMatchStrength, queryPathTokens } from './search-query.js';
+import { isCodeFile } from '../utils/language-detection.js';
 import type { SearchResult } from '../types/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
 
@@ -23,7 +25,9 @@ const LOW_CONFIDENCE_HINT =
 
 export function assessSearchQuality(
   query: string,
-  results: SearchResult[]
+  results: SearchResult[],
+  rootPath?: string,
+  ignorePathCase?: boolean
 ): SearchQualityAssessment {
   if (results.length === 0) {
     return {
@@ -35,6 +39,61 @@ export function assessSearchQuality(
         'Apply search filters (framework/language/componentType/layer).',
         'Use get_symbol_references to find where a specific symbol is used across the codebase.'
       ]
+    };
+  }
+
+  // A strong symbol match in a different file cannot verify an explicit path.
+  const tokens = queryPathTokens(query);
+  const paths = tokens.filter((token) => token.includes('/'));
+  // Prose excludes mixed-case identifiers such as `parsePacket`.
+  const proseWords = query
+    .split(/\s+/)
+    .filter((word) => /^(?:\p{Lu}?\p{Ll}+|\p{Lo}+)[.,!?]?$/u.test(word));
+  // An unquoted word-like basename in prose can name a topic instead of a file.
+  // A bare dotted name can be an indexed symbol even when its leaf is a known extension.
+  const files = paths.length
+    ? paths
+    : tokens.filter(
+        (token) =>
+          isCodeFile(token) &&
+          (!proseWords.length ||
+            !/^[a-z]+\.[a-z]+$/i.test(token) ||
+            ['`', '"', "'"].some((quote) => query.includes(`${quote}${token}${quote}`))) &&
+          !matchesQualifiedSymbol(results[0].metadata, [token])
+      );
+  if (files.length && pathMatchStrength(results[0].filePath, files, rootPath, ignorePathCase) < 2) {
+    return {
+      status: 'low_confidence',
+      confidence: 0,
+      signals: ['top result does not match the requested file'],
+      nextSteps: ['Check the requested path and its spelling, including letter case.']
+    };
+  }
+
+  // Dotted identifiers can look like filenames. Accept a matching file,
+  // indexed scope, or use of the requested name and its members.
+  // Ordinary prose abbreviations are not code symbols.
+  const qualified = tokens.filter(
+    (token) =>
+      !token.includes('/') &&
+      token.includes('.') &&
+      !isCodeFile(token) &&
+      !/^(?:e\.g|i\.e)$/i.test(token)
+  );
+  if (
+    qualified.length &&
+    !matchesQualifiedSymbol(results[0].metadata, qualified) &&
+    !qualified.every((token) => {
+      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?<![\\w$.])${escaped}(?![\\w$])`).test(results[0].snippet ?? '');
+    }) &&
+    pathMatchStrength(results[0].filePath, qualified, rootPath, ignorePathCase) < 2
+  ) {
+    return {
+      status: 'low_confidence',
+      confidence: 0,
+      signals: ['top result does not match the requested qualified name'],
+      nextSteps: ['Check the enclosing name or search for the unqualified symbol.']
     };
   }
 

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
+import { getToolCallHandler } from './test-helpers.js';
 
 import {
   CODEBASE_CONTEXT_DIRNAME,
@@ -57,6 +58,10 @@ vi.mock('../src/core/indexer.js', async () => {
 
     constructor(options: { rootPath: string }) {
       this.rootPath = options.rootPath;
+    }
+
+    async hasStoredInputChanges() {
+      return false;
     }
 
     getProgress() {
@@ -242,7 +247,7 @@ describe('index versioning migration (MIGR-01)', () => {
     );
 
     const { server } = await import('../src/index.js');
-    const handler = (server as any)._requestHandlers.get('tools/call');
+    const handler = getToolCallHandler(server);
 
     const response = await handler({
       jsonrpc: '2.0',
@@ -303,7 +308,7 @@ describe('index versioning migration (MIGR-01)', () => {
     );
 
     const { server } = await import('../src/index.js');
-    const handler = (server as any)._requestHandlers.get('tools/call');
+    const handler = getToolCallHandler(server);
 
     const response = await handler({
       jsonrpc: '2.0',
@@ -363,7 +368,7 @@ describe('index versioning migration (MIGR-01)', () => {
     );
 
     const { server } = await import('../src/index.js');
-    const handler = (server as any)._requestHandlers.get('tools/call');
+    const handler = getToolCallHandler(server);
 
     const response = await handler({
       jsonrpc: '2.0',
@@ -499,7 +504,7 @@ describe('index-consuming allowlist enforcement', () => {
 
     // Re-import index.js with mocks applied
     const { server, INDEX_CONSUMING_TOOL_NAMES } = await import('../src/index.js');
-    const handler = (server as any)._requestHandlers.get('tools/call');
+    const handler = getToolCallHandler(server);
 
     for (const toolName of INDEX_CONSUMING_TOOL_NAMES as readonly string[]) {
       validateIndexArtifacts.mockClear();

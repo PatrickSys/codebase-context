@@ -17,3 +17,29 @@ export async function rmWithRetries(targetPath: string): Promise<void> {
     }
   }
 }
+
+type ToolCallRequest = {
+  jsonrpc: '2.0';
+  id: number;
+  method: 'tools/call';
+  params: { name: string; arguments: Record<string, unknown> };
+};
+
+type ToolCallResponse = {
+  content: Array<{ type: 'text'; text: string }>;
+  isError?: boolean;
+};
+
+export function getToolCallHandler(
+  server: unknown
+): (request: ToolCallRequest) => Promise<ToolCallResponse> {
+  const handlers = (server as { _requestHandlers?: unknown })._requestHandlers;
+  if (!(handlers instanceof Map)) {
+    throw new Error('Expected server._requestHandlers to be a Map');
+  }
+  const handler = handlers.get('tools/call');
+  if (typeof handler !== 'function') {
+    throw new Error('Expected tools/call handler to be registered');
+  }
+  return handler as (request: ToolCallRequest) => Promise<ToolCallResponse>;
+}

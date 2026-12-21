@@ -10,6 +10,17 @@ import type {
   FrameworkAnalyzer,
   ImportStatement
 } from '../../types/index.js';
+import {
+  createLexicalScope,
+  createVisibilityCheck,
+  unwrapExpression,
+  walkAst
+} from '../shared/lexical-scope.js';
+import {
+  createModuleExportResolver,
+  importedName,
+  type ModuleExport
+} from '../shared/module-exports.js';
 import { createChunksFromCode } from '../../utils/chunking.js';
 import { categorizeDependency } from '../../utils/dependency-detection.js';
 import {
@@ -69,6 +80,108 @@ interface ReactAstSummary {
   usesFormStatus: boolean;
 }
 
+// TypeScript without JSX uses angle brackets for assertions and generics.
+function supportsJsx(extension: string): boolean {
+  return !['.ts', '.mts', '.cts'].includes(extension);
+}
+
+type LexicalScope = ReturnType<typeof createLexicalScope>;
+
+function memberHasName(member: TSESTree.MemberExpression, name: string): boolean {
+  return memberName(member) === name;
+}
+
+function memberName(member: TSESTree.MemberExpression): string | undefined {
+  if (!member.computed) {
+    return member.property.type === 'Identifier' ? member.property.name : undefined;
+  }
+  return member.property.type === 'Literal' && typeof member.property.value === 'string'
+    ? member.property.value
+    : undefined;
+}
+
+function isNodeRequire(callee: TSESTree.Node, scope: LexicalScope): boolean {
+  if (callee.type === 'MemberExpression') {
+    const object = unwrapExpression(callee.object);
+    return (
+      object.type === 'Identifier' &&
+      object.name === 'module' &&
+      memberHasName(callee, 'require') &&
+      !scope.resolve(object, object.name)
+    );
+  }
+  if (callee.type !== 'Identifier') return false;
+  const binding = scope.resolve(callee, callee.name);
+  if (!binding) return callee.name === 'require';
+
+  const constant = scope.constSource(binding);
+  if (!constant || constant.property !== undefined) return false;
+  const call = unwrapExpression(constant.initializer);
+  if (call.type !== 'CallExpression') return false;
+
+  const factory = unwrapExpression(call.callee);
+  const reference =
+    factory.type === 'MemberExpression' ? unwrapExpression(factory.object) : factory;
+  if (reference.type !== 'Identifier') return false;
+  const imported = scope.resolve(reference, reference.name);
+  const specifier = imported && scope.parentOf(imported);
+  if (!specifier) return false;
+  const declaration = scope.parentOf(specifier);
+  if (
+    declaration?.type !== 'ImportDeclaration' ||
+    declaration.importKind === 'type' ||
+    !['module', 'node:module'].includes(declaration.source.value)
+  ) {
+    return false;
+  }
+
+  if (factory.type === 'MemberExpression') {
+    return (
+      (specifier.type === 'ImportDefaultSpecifier' ||
+        specifier.type === 'ImportNamespaceSpecifier') &&
+      memberHasName(factory, 'createRequire')
+    );
+  }
+  return (
+    specifier.type === 'ImportSpecifier' &&
+    specifier.importKind !== 'type' &&
+    getModuleExportedName(specifier.imported) === 'createRequire'
+  );
+}
+
+function isReactSyntax(node: TSESTree.Node, getScope: () => LexicalScope): boolean {
+  switch (node.type) {
+    case 'ImportDeclaration':
+    case 'ExportNamedDeclaration':
+    case 'ExportAllDeclaration':
+      return node.source?.value === 'react';
+    case 'ImportExpression':
+      return node.source.type === 'Literal' && node.source.value === 'react';
+    case 'TSExternalModuleReference':
+      return node.expression.value === 'react';
+    case 'JSXElement':
+    case 'JSXFragment':
+      return true;
+    case 'CallExpression':
+      return (
+        node.arguments[0]?.type === 'Literal' &&
+        node.arguments[0].value === 'react' &&
+        isNodeRequire(unwrapExpression(node.callee), getScope())
+      );
+    case 'MemberExpression':
+      return (
+        !node.computed &&
+        node.object.type === 'Identifier' &&
+        node.object.name === 'React' &&
+        node.property.type === 'Identifier' &&
+        node.property.name === 'createElement' &&
+        !getScope().resolve(node.object, node.object.name)
+      );
+    default:
+      return false;
+  }
+}
+
 export class ReactAnalyzer implements FrameworkAnalyzer {
   readonly name = 'react';
   readonly version = '1.0.0';
@@ -89,21 +202,93 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       return false;
     }
 
-    const hasReactMarker =
-      /\bfrom\s+['"]react['"]/.test(content) ||
-      /\brequire\(\s*['"]react['"]\s*\)/.test(content) ||
-      /\bReact\.createElement\b/.test(content);
-    if (hasReactMarker) {
-      return true;
-    }
-
-    // TypeScript JSX requires .tsx. Plain TypeScript angle brackets also
-    // start generics and type assertions, so they cannot identify React.
-    if (extension === '.ts' || extension === '.mts' || extension === '.cts') {
+    const jsx = supportsJsx(extension);
+    // Cheap negative screen only. Strings and comments are not framework evidence.
+    if (!/\b(?:react|React|import|require)\b/.test(content) && !(jsx && content.includes('<'))) {
       return false;
     }
 
-    return /<[A-Za-z][^>]*>/.test(content);
+    try {
+      const program = parse(content, { jsx, sourceType: 'module' });
+      // Only calls and global React references need lexical scope information.
+      let scope: LexicalScope | undefined;
+      const getScope = () => (scope ??= createLexicalScope(program));
+      let found = false;
+      walkAst(program, (node) => {
+        found ||= isReactSyntax(node, getScope);
+      });
+      if (found) return true;
+
+      // Local import names need not contain the package name or use any JSX.
+      let exports: ReturnType<typeof createModuleExportResolver> | undefined;
+      const resolver = () => (exports ??= createModuleExportResolver(filePath, program, 'react'));
+      let memberUses: Map<TSESTree.Node, Set<string>> | undefined;
+      const getMemberUses = () => {
+        if (memberUses) return memberUses;
+        const uses = new Map<TSESTree.Node, Set<string>>();
+        memberUses = uses;
+        const scope = getScope();
+        walkAst(program, (node) => {
+          if (node.type !== 'MemberExpression' || node.object.type !== 'Identifier') return;
+          const name = memberName(node);
+          if (!name) return;
+          const binding = scope.resolve(node.object, node.object.name);
+          if (!binding) return;
+          const names = uses.get(binding) ?? new Set<string>();
+          names.add(name);
+          uses.set(binding, names);
+        });
+        return uses;
+      };
+      const exposesReactMember = (namespace: ModuleExport | undefined, names?: Set<string>) => {
+        if (!namespace) return false;
+        const { resolveMember } = resolver();
+        const members = names?.size ? names : ['createElement', 'useState', 'Component'];
+        for (const name of members) {
+          if (typeof resolveMember(namespace, name) === 'string') return true;
+        }
+        return false;
+      };
+      const hasReactNamespace = (source: string, names?: Set<string>) => {
+        if (!/^\.\.?\//.test(source)) return false;
+        return exposesReactMember(resolver().resolveImport(source, '*'), names);
+      };
+      walkAst(program, (node, parent) => {
+        if (found || node.type !== 'CallExpression' || node.arguments[0]?.type !== 'Literal')
+          return;
+        const source = node.arguments[0].value;
+        if (
+          typeof source !== 'string' ||
+          !isNodeRequire(unwrapExpression(node.callee), getScope())
+        ) {
+          return;
+        }
+        const binding =
+          parent?.type === 'VariableDeclarator' &&
+          parent.init === node &&
+          parent.id.type === 'Identifier'
+            ? parent.id
+            : undefined;
+        found = hasReactNamespace(source, binding && getMemberUses().get(binding));
+      });
+      if (found) return true;
+      return program.body.some(
+        (node) =>
+          node.type === 'ImportDeclaration' &&
+          node.importKind !== 'type' &&
+          /^\.\.?\//.test(node.source.value) &&
+          node.specifiers.some((specifier) => {
+            if (specifier.type === 'ImportSpecifier' && specifier.importKind === 'type') {
+              return false;
+            }
+            const resolved = resolver().resolveImport(node.source.value, importedName(specifier));
+            if (typeof resolved === 'string') return true;
+            return exposesReactMember(resolved, getMemberUses().get(specifier.local));
+          })
+      );
+    } catch {
+      return false;
+    }
   }
 
   async analyze(filePath: string, content: string): Promise<AnalysisResult> {
@@ -127,7 +312,7 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
         loc: true,
         range: true,
         comment: true,
-        jsx: extension.includes('x'),
+        jsx: supportsJsx(extension),
         sourceType: 'module'
       });
 
@@ -208,7 +393,8 @@ export class ReactAnalyzer implements FrameworkAnalyzer {
       {
         framework: 'react',
         detectedPatterns
-      }
+      },
+      { includeUncoveredLines: true }
     );
 
     return {
@@ -481,13 +667,12 @@ function summarizeReactProgram(
     }
   });
 
-  if (
-    !injectsContext &&
-    contextProviders.length > 0 &&
-    hasUnshadowedContextProvider(program, contextProviders)
-  ) {
-    usesContext = true;
-    injectsContext = true;
+  if (!injectsContext && contextProviders.length > 0) {
+    const visible = createVisibilityCheck(program, 'module');
+    if (contextProviders.some(({ element, root }) => visible(element, root))) {
+      usesContext = true;
+      injectsContext = true;
+    }
   }
 
   return {
@@ -507,159 +692,6 @@ function summarizeReactProgram(
 interface ContextProviderCandidate {
   element: TSESTree.JSXElement;
   root: string;
-}
-
-function hasUnshadowedContextProvider(
-  program: TSESTree.Program,
-  candidates: ContextProviderCandidate[]
-): boolean {
-  const parents = new Map<TSESTree.Node, TSESTree.Node>();
-  const bindings = new Map<TSESTree.Node, Set<string>>();
-  const addBinding = (scope: TSESTree.Node | undefined, pattern: TSESTree.Node | null) => {
-    if (!scope || !pattern) return;
-    let names = bindings.get(scope);
-    if (!names) {
-      names = new Set();
-      bindings.set(scope, names);
-    }
-    addContextBindingNames(pattern, names);
-  };
-
-  // Collect declarations before resolving tags so a later declaration can shadow a root.
-  walkAst(program, (node, parent) => {
-    if (parent) parents.set(node, parent);
-    switch (node.type) {
-      case 'VariableDeclaration': {
-        const scope = contextDeclarationScope(node, parents, node.kind === 'var');
-        for (const { id } of node.declarations) addBinding(scope, id);
-        break;
-      }
-      case 'FunctionDeclaration':
-      case 'ClassDeclaration':
-        addBinding(contextDeclarationScope(node, parents), node.id);
-        break;
-      case 'TSModuleDeclaration': {
-        if (!namespaceHasValue(node)) break;
-        let name: TSESTree.Node = node.id;
-        while (name.type === 'TSQualifiedName') name = name.left;
-        addBinding(contextDeclarationScope(node, parents) ?? program, name);
-        break;
-      }
-      case 'ClassExpression':
-        addBinding(node, node.id);
-        break;
-      case 'CatchClause':
-        addBinding(node, node.param);
-        break;
-    }
-    if (
-      node.type === 'FunctionDeclaration' ||
-      node.type === 'FunctionExpression' ||
-      node.type === 'ArrowFunctionExpression'
-    ) {
-      for (const parameter of node.params) addBinding(node, parameter);
-      if (node.type === 'FunctionExpression') addBinding(node, node.id);
-    }
-  });
-
-  return candidates.some(({ element, root }) => {
-    let child: TSESTree.Node = element;
-    for (let scope = parents.get(child); scope; scope = parents.get(scope)) {
-      if (
-        bindings.get(scope)?.has(root) &&
-        (scope.type !== 'SwitchStatement' || child.type === 'SwitchCase')
-      ) {
-        return false;
-      }
-      child = scope;
-    }
-    return true;
-  });
-}
-
-function contextDeclarationScope(
-  declaration: TSESTree.Node,
-  parents: ReadonlyMap<TSESTree.Node, TSESTree.Node>,
-  isVar = false
-): TSESTree.Node | undefined {
-  for (let scope = parents.get(declaration); scope; scope = parents.get(scope)) {
-    if (scope.type === 'StaticBlock' || scope.type === 'TSModuleBlock') return scope;
-    if (isVar) {
-      if (
-        scope.type === 'FunctionDeclaration' ||
-        scope.type === 'FunctionExpression' ||
-        scope.type === 'ArrowFunctionExpression'
-      ) {
-        // Function-body vars do not shadow JSX in that function's parameter defaults.
-        return scope.body;
-      }
-    } else if (
-      scope.type === 'BlockStatement' ||
-      scope.type === 'ForStatement' ||
-      scope.type === 'ForInStatement' ||
-      scope.type === 'ForOfStatement' ||
-      scope.type === 'SwitchStatement'
-    ) {
-      return scope;
-    }
-  }
-  return undefined;
-}
-
-function addContextBindingNames(pattern: TSESTree.Node, names: Set<string>): void {
-  switch (pattern.type) {
-    case 'Identifier':
-      names.add(pattern.name);
-      break;
-    case 'AssignmentPattern':
-      addContextBindingNames(pattern.left, names);
-      break;
-    case 'RestElement':
-      addContextBindingNames(pattern.argument, names);
-      break;
-    case 'ArrayPattern':
-      for (const element of pattern.elements) {
-        if (element) addContextBindingNames(element, names);
-      }
-      break;
-    case 'ObjectPattern':
-      for (const property of pattern.properties) {
-        addContextBindingNames(property.type === 'Property' ? property.value : property, names);
-      }
-      break;
-    case 'TSParameterProperty':
-      addContextBindingNames(pattern.parameter, names);
-      break;
-  }
-}
-
-function namespaceHasValue(node: TSESTree.Node): boolean {
-  switch (node.type) {
-    case 'TSModuleDeclaration':
-      return (
-        node.kind !== 'global' &&
-        node.id.type !== 'Literal' &&
-        (node.body?.body.some(namespaceHasValue) ?? false)
-      );
-    case 'ExportNamedDeclaration':
-      return (
-        node.exportKind !== 'type' &&
-        (node.declaration
-          ? namespaceHasValue(node.declaration)
-          : node.specifiers.some((specifier) => specifier.exportKind !== 'type'))
-      );
-    case 'ExportAllDeclaration':
-      return node.exportKind !== 'type';
-    case 'ImportDeclaration':
-    case 'TSImportEqualsDeclaration':
-      return node.importKind !== 'type';
-    case 'TSInterfaceDeclaration':
-    case 'TSTypeAliasDeclaration':
-    case 'EmptyStatement':
-      return false;
-    default:
-      return true;
-  }
 }
 
 /**
@@ -693,8 +725,9 @@ function getContextFactory(program: TSESTree.Program) {
   }
 
   return (initializer: TSESTree.Node | null): 'react' | 'other' | null => {
-    const node = unwrapContextExpression(initializer);
-    if (node?.type !== 'CallExpression') return null;
+    if (!initializer) return null;
+    const node = unwrapExpression(initializer);
+    if (node.type !== 'CallExpression') return null;
     const callee = node.callee;
     if (callee.type === 'Identifier') {
       if (reactFactories.has(callee.name)) return 'react';
@@ -784,18 +817,6 @@ async function collectContextBindings(
   return { created, createdAny, imported, importedNamespaces };
 }
 
-function unwrapContextExpression(node: TSESTree.Node | null): TSESTree.Node | null {
-  while (
-    node?.type === 'TSAsExpression' ||
-    node?.type === 'TSSatisfiesExpression' ||
-    node?.type === 'TSNonNullExpression' ||
-    node?.type === 'TSTypeAssertion'
-  ) {
-    node = node.expression;
-  }
-  return node;
-}
-
 function* topLevelVariables(program: TSESTree.Program): Iterable<TSESTree.VariableDeclaration> {
   for (const statement of program.body) {
     const declaration =
@@ -813,7 +834,7 @@ function hasDefaultContextExport(program: TSESTree.Program): boolean {
   const defaultNames = new Set<string>();
   for (const statement of program.body) {
     if (statement.type === 'ExportDefaultDeclaration') {
-      const value = unwrapContextExpression(statement.declaration);
+      const value = unwrapExpression(statement.declaration);
       if (isContextCall(value)) return true;
       if (value?.type === 'Identifier') defaultNames.add(value.name);
     } else if (
@@ -839,7 +860,8 @@ function hasDefaultContextExport(program: TSESTree.Program): boolean {
         ({ id, init }) =>
           id.type === 'Identifier' &&
           defaultNames.has(id.name) &&
-          isContextCall(unwrapContextExpression(init))
+          init !== null &&
+          isContextCall(unwrapExpression(init))
       )
     ) {
       return true;
@@ -1070,52 +1092,4 @@ function dedupeComponents(components: CodeComponent[]): CodeComponent[] {
     seen.add(key);
     return true;
   });
-}
-
-function walkAst(
-  root: TSESTree.Node | TSESTree.Node[],
-  visit: (node: TSESTree.Node, parent: TSESTree.Node | null) => void
-): void {
-  const pending: Array<{ node: TSESTree.Node; parent: TSESTree.Node | null }> = [];
-  if (Array.isArray(root)) {
-    for (const node of root) {
-      pending.push({ node, parent: null });
-    }
-  } else {
-    pending.push({ node: root, parent: null });
-  }
-
-  const visited = new Set<TSESTree.Node>();
-  while (pending.length > 0) {
-    const next = pending.pop();
-    if (!next || visited.has(next.node)) {
-      continue;
-    }
-    visited.add(next.node);
-    visit(next.node, next.parent);
-
-    for (const child of getChildNodes(next.node)) {
-      pending.push({ node: child, parent: next.node });
-    }
-  }
-}
-
-function getChildNodes(node: TSESTree.Node): TSESTree.Node[] {
-  const children: TSESTree.Node[] = [];
-  for (const value of Object.values(node)) {
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (isNode(item)) {
-          children.push(item);
-        }
-      }
-    } else if (isNode(value)) {
-      children.push(value);
-    }
-  }
-  return children;
-}
-
-function isNode(value: unknown): value is TSESTree.Node {
-  return value !== null && typeof value === 'object' && 'type' in value;
 }

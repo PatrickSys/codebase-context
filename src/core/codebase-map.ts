@@ -23,6 +23,7 @@ import type {
   CodebaseMapApiSurface,
   CodebaseMapHotspot,
   IntelligenceData,
+  IntelligenceGoldenFile,
   PatternsData,
   CodeChunk
 } from '../types/index.js';
@@ -55,6 +56,8 @@ interface RelationshipsData {
     avgDependencies?: number;
   };
 }
+
+type CategorizedPattern = CodebaseMapPattern & { category: string };
 
 type CodebaseMapMode = 'bounded' | 'full';
 
@@ -103,11 +106,6 @@ export async function buildCodebaseMap(
   project: ProjectState,
   options: BuildCodebaseMapOptions = {}
 ): Promise<CodebaseMapSummary> {
-  if (project.startupReconciliationPending) {
-    throw new Error(
-      project.indexState.error ?? 'Checking the stored index against current sources.'
-    );
-  }
   return withAvailableIndexSnapshot(project.rootPath, async () =>
     buildPinnedCodebaseMap(
       { ...project, paths: await resolveProjectPaths(project.rootPath) },
@@ -220,13 +218,14 @@ async function buildPinnedCodebaseMap(
 
   // --- Active patterns ---
   const patterns: PatternsData = intelligence.patterns ?? {};
-  const activePatterns: CodebaseMapPattern[] = [];
-  for (const [, entry] of Object.entries(patterns)) {
+  const activePatterns: CategorizedPattern[] = [];
+  for (const [category, entry] of Object.entries(patterns)) {
     const primary = entry.primary;
     if (!primary) continue;
     const adoptionPct = Number.parseInt(primary.frequency, 10);
     if (Number.isNaN(adoptionPct)) continue;
     activePatterns.push({
+      category,
       name: primary.name,
       adoption: primary.frequency,
       trend: primary.trend ?? 'Stable'
@@ -241,8 +240,6 @@ async function buildPinnedCodebaseMap(
   });
 
   // --- Best examples ---
-  const dominantPatternName =
-    activePatterns.length > 0 ? activePatterns[0].name : 'high-quality example';
   const goldenFiles = (intelligence.goldenFiles ?? []).filter((gf) =>
     isMapEligiblePath(gf.file, mode)
   );
@@ -253,7 +250,7 @@ async function buildPinnedCodebaseMap(
   ).map((gf) => ({
     file: gf.file,
     score: gf.score,
-    reason: dominantPatternName
+    reason: exampleReason(gf, activePatterns)
   }));
 
   // --- Graph stats ---
@@ -292,7 +289,7 @@ async function buildPinnedCodebaseMap(
       apiSurface,
       hotspots
     },
-    activePatterns,
+    activePatterns: activePatterns.map(({ name, adoption, trend }) => ({ name, adoption, trend })),
     bestExamples,
     graphStats,
     suggestedNextCalls
@@ -425,9 +422,40 @@ function enrichLayers(
 // Suggested next calls
 // ---------------------------------------------------------------------------
 
+function exampleReason(file: IntelligenceGoldenFile, patterns: CategorizedPattern[]): string {
+  const flags = file.patterns ?? {};
+  const primary = patterns.find(({ category, name }) => flags[`${category}:${name}`] === true);
+  if (primary) return primary.name;
+
+  // A file can use only alternatives, including ones outside the top three.
+  for (const [key, detected] of Object.entries(flags)) {
+    const separator = key.indexOf(':');
+    if (detected === true && separator > 0 && separator < key.length - 1) {
+      return key.slice(separator + 1);
+    }
+  }
+  return 'No pattern recorded';
+}
+
+function teamPatternCategory(category: string): string {
+  switch (category) {
+    case 'dependencyInjection':
+      return 'di';
+    case 'stateManagement':
+      return 'state';
+    case 'unitTestFramework':
+    case 'e2eFramework':
+    case 'testingFramework':
+    case 'testMocking':
+      return 'testing';
+    default:
+      return 'all';
+  }
+}
+
 function buildSuggestedNextCalls(
   indexStatus: string,
-  patterns: CodebaseMapPattern[],
+  patterns: CategorizedPattern[],
   examples: CodebaseMapExample[]
 ): CodebaseMapNextCall[] {
   const calls: CodebaseMapNextCall[] = [];
@@ -443,7 +471,7 @@ function buildSuggestedNextCalls(
     if (splitPattern) {
       calls.push({
         tool: 'get_team_patterns',
-        args: { category: splitPattern.name.toLowerCase().replace(/\s+/g, '-') },
+        args: { category: teamPatternCategory(splitPattern.category) },
         why: `Team is split on ${splitPattern.name}`
       });
     }

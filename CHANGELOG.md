@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.4.1](https://github.com/PatrickSys/codebase-context/compare/v2.4.0...v2.4.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* address review on [#248](https://github.com/PatrickSys/codebase-context/issues/248) ([4a59225](https://github.com/PatrickSys/codebase-context/commit/4a59225be1a1d046a9fc4795e434a08173617271))
+* address review on [#248](https://github.com/PatrickSys/codebase-context/issues/248) ([5712354](https://github.com/PatrickSys/codebase-context/commit/5712354c12874fe22718060cae6375a0ab2ab9f2))
+* **analyzers:** follow Angular aliases and React module wrappers ([ffe3b21](https://github.com/PatrickSys/codebase-context/commit/ffe3b21660c96116c158f1b2592c19d734c5963c))
+* **analyzers:** follow exported const import aliases ([fffc466](https://github.com/PatrickSys/codebase-context/commit/fffc466558edd41b308fc8eef19350a4a07ed8b2))
+* **analyzers:** resolve framework namespaces and aliases ([8f9e49f](https://github.com/PatrickSys/codebase-context/commit/8f9e49ff557d56101484445f54a9a7ffa48ddc64))
+* **ignore:** honor Git case settings in file scans ([#244](https://github.com/PatrickSys/codebase-context/issues/244)) ([1af7906](https://github.com/PatrickSys/codebase-context/commit/1af7906bc21571244694117120552a02498da7fd))
+* **memory:** keep pending lock entries from stalling saves ([#245](https://github.com/PatrickSys/codebase-context/issues/245)) ([647ada6](https://github.com/PatrickSys/codebase-context/commit/647ada6dcc6ced29a9ceb98b13433fd59fdc54dc))
+* verify index freshness before serving every project request ([#240](https://github.com/PatrickSys/codebase-context/issues/240)) ([aed32de](https://github.com/PatrickSys/codebase-context/commit/aed32de0354fc29c785809a0316d0f8ab1b61c02))
+
 ## [2.4.0](https://github.com/PatrickSys/codebase-context/compare/v2.3.0...v2.4.0)
 
 ### Upgrading from npm 2.2.0

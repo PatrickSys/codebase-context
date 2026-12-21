@@ -32,20 +32,44 @@ export async function createChunksFromCode(
   relativePath: string,
   language: string,
   components: CodeComponent[],
-  metadata?: Record<string, any>
+  metadata?: Record<string, unknown>,
+  options: { includeUncoveredLines?: boolean } = {}
 ): Promise<CodeChunk[]> {
-  const chunks: CodeChunk[] = [];
-  const _lines = content.split('\n');
-
-  // If we have components, create component-aware chunks
-  if (components.length > 0) {
-    chunks.push(
-      ...createComponentChunks(content, filePath, relativePath, language, components, metadata)
-    );
-  } else {
-    // Fall back to line-based chunking
-    chunks.push(...createLineChunks(content, filePath, relativePath, language, metadata));
+  if (components.length === 0) {
+    return createLineChunks(content, filePath, relativePath, language, metadata);
   }
+
+  const componentChunks = createComponentChunks(
+    content,
+    filePath,
+    relativePath,
+    language,
+    components,
+    metadata
+  );
+  if (!options.includeUncoveredLines) return componentChunks;
+
+  // Use the union of the padded ranges. Helpers outside them have no component owner.
+  const chunks: CodeChunk[] = [];
+  const lines = content.split('\n');
+  let coveredThrough = 0;
+  function appendGap(end: number): void {
+    if (end <= coveredThrough) return;
+    const source = lines.slice(coveredThrough, end).join('\n');
+    for (const chunk of createLineChunks(source, filePath, relativePath, language, metadata)) {
+      if (!chunk.content.trim()) continue;
+      chunk.startLine += coveredThrough;
+      chunk.endLine += coveredThrough;
+      chunks.push(chunk);
+    }
+  }
+
+  for (const chunk of componentChunks.sort((a, b) => a.startLine - b.startLine)) {
+    appendGap(chunk.startLine - 1);
+    chunks.push(chunk);
+    coveredThrough = Math.max(coveredThrough, chunk.endLine);
+  }
+  appendGap(lines.length);
 
   return chunks;
 }

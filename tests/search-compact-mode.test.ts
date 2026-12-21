@@ -2,20 +2,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
+import { buildSearchFixture } from './helpers/source-snapshot.js';
 import { hashFileContent, writeManifest } from '../src/core/manifest.js';
-import { IndexMetaSchema } from '../src/core/index-meta.js';
 import type { SearchResponse } from '../src/tools/types.js';
 import structuralContextFixture from './fixtures/structural-context-regressions.json';
 import {
   CODEBASE_CONTEXT_DIRNAME,
   INDEX_FORMAT_VERSION,
-  INDEX_META_FILENAME,
-  INDEX_META_VERSION,
   INTELLIGENCE_FILENAME,
   KEYWORD_INDEX_FILENAME,
   MANIFEST_FILENAME,
-  RELATIONSHIPS_FILENAME,
-  VECTOR_DB_DIRNAME
+  RELATIONSHIPS_FILENAME
 } from '../src/constants/codebase-context.js';
 
 const searchMocks = vi.hoisted(() => ({
@@ -64,6 +61,8 @@ function parseSearchResponse(text: string): SearchResponse {
 const SLOW_WINDOWS_TEST_TIMEOUT_MS = 60000;
 
 describe('search_codebase compact/full mode', () => {
+  let ctxDir: string;
+  let buildId: string;
   let tempRoot: string | null = null;
   let originalArgv: string[] | null = null;
   let originalEnvRoot: string | undefined;
@@ -79,46 +78,8 @@ describe('search_codebase compact/full mode', () => {
     process.env.CODEBASE_ROOT = tempRoot;
     process.argv[2] = tempRoot;
 
-    const ctxDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
-    await fs.mkdir(ctxDir, { recursive: true });
-
-    const buildId = 'test-build-compact';
+    ({ ctxDir, buildId } = await buildSearchFixture(tempRoot));
     const generatedAt = new Date().toISOString();
-
-    await fs.mkdir(path.join(ctxDir, VECTOR_DB_DIRNAME), { recursive: true });
-    await fs.writeFile(
-      path.join(ctxDir, VECTOR_DB_DIRNAME, 'index-build.json'),
-      JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION }),
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(ctxDir, KEYWORD_INDEX_FILENAME),
-      JSON.stringify({ header: { buildId, formatVersion: INDEX_FORMAT_VERSION }, chunks: [] }),
-      'utf-8'
-    );
-
-    await fs.writeFile(
-      path.join(ctxDir, INDEX_META_FILENAME),
-      JSON.stringify(
-        {
-          metaVersion: INDEX_META_VERSION,
-          formatVersion: INDEX_FORMAT_VERSION,
-          buildId,
-          generatedAt,
-          toolVersion: 'test',
-          artifacts: {
-            keywordIndex: { path: KEYWORD_INDEX_FILENAME },
-            // This keyword-only fixture has no semantic table.
-            vectorDb: { path: VECTOR_DB_DIRNAME, provider: 'lancedb', embeddingEnabled: false },
-            intelligence: { path: INTELLIGENCE_FILENAME }
-          }
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
 
     await fs.writeFile(
       path.join(ctxDir, INTELLIGENCE_FILENAME),
@@ -375,7 +336,7 @@ describe('search_codebase compact/full mode', () => {
   });
 
   it('omits stale pattern examples from summaries, advice, and evidence', async () => {
-    const intelligencePath = path.join(tempRoot!, CODEBASE_CONTEXT_DIRNAME, INTELLIGENCE_FILENAME);
+    const intelligencePath = path.join(ctxDir, INTELLIGENCE_FILENAME);
     const intelligence = JSON.parse(await fs.readFile(intelligencePath, 'utf-8')) as {
       patterns: Record<
         string,
@@ -803,7 +764,6 @@ describe('search_codebase compact/full mode', () => {
     async () => {
       if (!tempRoot) throw new Error('tempRoot not initialized');
 
-      const ctxDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
       const actualChunk = {
         id: 'auth-chunk',
         content:
@@ -835,7 +795,7 @@ describe('search_codebase compact/full mode', () => {
         path.join(ctxDir, KEYWORD_INDEX_FILENAME),
         JSON.stringify(
           {
-            header: { buildId: 'test-build-compact', formatVersion: INDEX_FORMAT_VERSION },
+            header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
             chunks: [actualChunk]
           },
           null,
@@ -851,13 +811,9 @@ describe('search_codebase compact/full mode', () => {
       await writeManifest(path.join(ctxDir, MANIFEST_FILENAME), {
         version: 1,
         generatedAt: new Date().toISOString(),
-        header: { buildId: 'test-build-compact', formatVersion: INDEX_FORMAT_VERSION },
+        header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
         files: { [actualChunk.relativePath]: hashFileContent(actualChunk.content) }
       });
-      const metaPath = path.join(ctxDir, INDEX_META_FILENAME);
-      const meta = IndexMetaSchema.parse(JSON.parse(await fs.readFile(metaPath, 'utf8')));
-      meta.artifacts.manifest = { path: MANIFEST_FILENAME };
-      await fs.writeFile(metaPath, JSON.stringify(meta));
 
       const actualSearchModule =
         await vi.importActual<typeof import('../src/core/search.js')>('../src/core/search.js');
@@ -1011,9 +967,8 @@ describe('search_codebase compact/full mode', () => {
     if (!tempRoot) throw new Error('tempRoot not initialized');
 
     // Seed a memory file with a weak (single-term) match memory
-    const ctxDir = path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME);
     await fs.writeFile(
-      path.join(ctxDir, 'memories.json'),
+      path.join(tempRoot, CODEBASE_CONTEXT_DIRNAME, 'memories.json'),
       JSON.stringify([
         {
           id: 'mem001',

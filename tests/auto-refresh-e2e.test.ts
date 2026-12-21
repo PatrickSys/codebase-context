@@ -4,13 +4,10 @@ import { promises as fs } from 'fs';
 import os from 'os';
 import path from 'path';
 import { startFileWatcher } from '../src/core/file-watcher.js';
-import { createAutoRefreshController } from '../src/core/auto-refresh.js';
+import { AutoRefreshController } from '../src/core/auto-refresh.js';
 import { CodebaseIndexer } from '../src/core/indexer.js';
 import { rmWithRetries } from './test-helpers.js';
-import {
-  CODEBASE_CONTEXT_DIRNAME,
-  KEYWORD_INDEX_FILENAME
-} from '../src/constants/codebase-context.js';
+import { KEYWORD_INDEX_FILENAME } from '../src/constants/codebase-context.js';
 
 type IndexStatus = 'idle' | 'indexing' | 'ready' | 'error';
 
@@ -88,13 +85,14 @@ describe('Auto-refresh E2E', () => {
     expect(initialContent).toContain('INITIAL_TOKEN');
     expect(initialContent).not.toContain('UPDATED_TOKEN');
 
-    const autoRefresh = createAutoRefreshController();
+    const autoRefresh = new AutoRefreshController();
     let indexStatus: IndexStatus = 'ready';
     let incrementalRuns = 0;
 
     const runIncrementalIndex = async (): Promise<void> => {
       if (indexStatus === 'indexing') return;
       indexStatus = 'indexing';
+      const revision = autoRefresh.changeRevision;
 
       try {
         await new CodebaseIndexer({
@@ -102,13 +100,14 @@ describe('Auto-refresh E2E', () => {
           config: { skipEmbedding: true },
           incrementalOnly: true
         }).index();
+        autoRefresh.acknowledge(revision);
         indexStatus = 'ready';
       } catch (error) {
         indexStatus = 'error';
         throw error;
       }
 
-      if (autoRefresh.consumeQueuedRefresh(indexStatus)) {
+      if (autoRefresh.pending) {
         incrementalRuns++;
         void runIncrementalIndex();
       }
@@ -123,9 +122,9 @@ describe('Auto-refresh E2E', () => {
       rootPath: tempDir,
       debounceMs: 200,
       onReady: () => resolveReady(),
+      onChangeDetected: () => autoRefresh.onFileChange(),
       onChanged: () => {
-        const shouldRunNow = autoRefresh.onFileChange(indexStatus === 'indexing');
-        if (!shouldRunNow) return;
+        if (indexStatus === 'indexing' || !autoRefresh.pending) return;
         incrementalRuns++;
         void runIncrementalIndex();
       }

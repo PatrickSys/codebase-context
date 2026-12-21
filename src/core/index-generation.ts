@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
+import type { FileManifest } from './manifest.js';
 import { atomicWrite } from '../utils/atomic-write.js';
 import {
   CODEBASE_CONTEXT_DIRNAME,
@@ -46,6 +47,9 @@ type Snapshot = {
   realRoot: string;
   meta: IndexMeta;
   directory: string;
+  // Successful checks belong to this operation's pin, never to the build ID.
+  validated?: { hasIntelligence: boolean };
+  manifest?: FileManifest;
 };
 type UnavailableSnapshot = { kind: 'legacy' | 'unavailable'; root: string; directory: string };
 type IndexBoundary = Snapshot | UnavailableSnapshot;

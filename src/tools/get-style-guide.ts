@@ -3,6 +3,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { promises as fs } from 'fs';
 import { glob } from 'glob';
 import path from 'path';
+import { createGitignoreMatcher } from '../utils/gitignore.js';
 import type { ToolContext, ToolResponse } from './types.js';
 
 export const definition: Tool = {
@@ -63,6 +64,7 @@ async function handlePinned(
     relevantSections: string[];
   }> = [];
 
+  const isGitIgnored = createGitignoreMatcher(ctx.rootPath);
   for (const pattern of styleGuidePatterns) {
     try {
       const files = await glob(pattern, {
@@ -71,10 +73,12 @@ async function handlePinned(
       });
       for (const file of files) {
         try {
+          const relativePath = path.relative(ctx.rootPath, file);
+          if (await isGitIgnored(relativePath)) continue;
+
           // Normalize line endings to \n for consistent output
           const rawContent = await fs.readFile(file, 'utf-8');
           const content = rawContent.replace(/\r\n/g, '\n');
-          const relativePath = path.relative(ctx.rootPath, file);
           const categoryMatchesPath =
             !categoryLower || relativePath.toLowerCase().includes(categoryLower);
           const matchesCategory = (section: string): boolean =>

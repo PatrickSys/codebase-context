@@ -1,31 +1,37 @@
 import { describe, it, expect } from 'vitest';
-import { createAutoRefreshController } from '../src/core/auto-refresh.js';
+import { AutoRefreshController } from '../src/core/auto-refresh.js';
 
 describe('AutoRefreshController', () => {
-  it('runs immediately when not indexing', () => {
-    const controller = createAutoRefreshController();
-    expect(controller.onFileChange(false)).toBe(true);
+  it('marks a change pending immediately', () => {
+    const controller = new AutoRefreshController();
+    controller.onFileChange();
+    expect(controller.pending).toBe(true);
   });
 
-  it('queues when indexing and runs after ready', () => {
-    const controller = createAutoRefreshController();
-    expect(controller.onFileChange(true)).toBe(false);
-    expect(controller.consumeQueuedRefresh('indexing')).toBe(false);
-    expect(controller.consumeQueuedRefresh('ready')).toBe(true);
+  it('leaves a notification during indexing pending after completion', () => {
+    const controller = new AutoRefreshController();
+    const started = controller.changeRevision;
+    controller.onFileChange();
+    controller.acknowledge(started);
+    expect(controller.pending).toBe(true);
   });
 
-  it('does not run queued refresh if indexing failed', () => {
-    const controller = createAutoRefreshController();
-    expect(controller.onFileChange(true)).toBe(false);
-    expect(controller.consumeQueuedRefresh('error')).toBe(false);
+  it('keeps an unacknowledged revision available for retry after failure', () => {
+    const controller = new AutoRefreshController();
+    controller.onFileChange();
+    expect(controller.pending).toBe(true);
+    controller.onFileChange();
+    expect(controller.changeRevision).toBe(2);
+    expect(controller.pending).toBe(true);
   });
 
-  it('coalesces multiple changes into one queued refresh', () => {
-    const controller = createAutoRefreshController();
-    expect(controller.onFileChange(true)).toBe(false);
-    expect(controller.onFileChange(true)).toBe(false);
-    expect(controller.consumeQueuedRefresh('ready')).toBe(true);
-    expect(controller.consumeQueuedRefresh('ready')).toBe(false);
+  it('coalesces multiple covered changes even if an older check finishes late', () => {
+    const controller = new AutoRefreshController();
+    controller.onFileChange();
+    const older = controller.changeRevision;
+    controller.onFileChange();
+    controller.acknowledge(controller.changeRevision);
+    controller.acknowledge(older);
+    expect(controller.pending).toBe(false);
   });
 });
-

@@ -20,6 +20,7 @@ import {
   isComplementaryPatternConflict,
   shouldSkipLegacyTestingFrameworkCategory
 } from '../patterns/semantics.js';
+import { queryWindowStart } from '../core/search-query.js';
 import { assessSearchQuality } from '../core/search-quality.js';
 import { getRerankerStatus } from '../core/reranker.js';
 import type { IndexSignal } from '../core/index-signal.js';
@@ -666,21 +667,11 @@ async function handlePinned(
       }
     }
 
-    // testedIn: heuristic — same basename with .spec/.test extension
-    const testedIn: string[] = [];
-    const baseName = path.basename(rPathNorm).replace(/\.[^.]+$/, '');
-    const localImportsGraph = getImportsGraph();
-    if (localImportsGraph) {
-      for (const file of Object.keys(localImportsGraph)) {
-        const fileBase = path.basename(file);
-        if (
-          (fileBase.includes('.spec.') || fileBase.includes('.test.')) &&
-          fileBase.startsWith(baseName)
-        ) {
-          testedIn.push(file);
-        }
-      }
-    }
+    // A test hint requires a direct import of this file. Similar names alone
+    // do not establish a relationship or prove that a symbol was exercised.
+    const testedIn = [...importedByMap.keys()].filter((file) =>
+      /\.(?:spec|test)\./i.test(path.basename(normalizeGraphPath(file)))
+    );
 
     // Build condensed relationships
     const condensedRel: Record<string, number | boolean> = {};
@@ -877,7 +868,7 @@ async function handlePinned(
     return hops.slice(0, 2);
   }
 
-  const searchQuality = assessSearchQuality(queryStr, results);
+  const searchQuality = assessSearchQuality(queryStr, results, ctx.rootPath);
 
   // Compose preflight card for edit/refactor/migrate intents
   let preflight: DecisionCard | undefined = undefined;
@@ -1251,27 +1242,19 @@ async function handlePinned(
   function buildSignaturePreview(snippet: string | undefined): string | undefined {
     if (!snippet) return undefined;
 
-    const lines = snippet.replace(/^\r?\n+/, '').split('\n');
-    const previewTerms = [...new Set(queryTerms.filter((term) => term.length > 3))];
-    const strongestMatch = lines
-      .map((line, index) => ({
-        index,
-        matches: previewTerms.filter((term) => line.toLowerCase().includes(term)).length
-      }))
-      .filter((entry) => entry.matches > 0)
-      .sort((a, b) => b.matches - a.matches || a.index - b.index)[0];
-
-    let previewLines = lines.slice(0, 3);
-    if (strongestMatch) {
-      const windowLength = Math.min(3, lines.length);
-      const windowStart = Math.max(
-        0,
-        Math.min(strongestMatch.index - 1, lines.length - windowLength)
-      );
-      previewLines = lines.slice(windowStart, windowStart + windowLength);
-    }
-
-    return previewLines.join('\n').trim() || undefined;
+    // Exclude truncation notices from both the term match and the three source lines.
+    const lines = snippet
+      .replace(/^\.\.\. \[\d+ earlier lines\]\n/, '')
+      .replace(/\n\n\.\.\. \[\d+ more lines\]$/, '')
+      .replace(/^\r?\n+/, '')
+      .split('\n');
+    const start = queryWindowStart(lines, queryStr, 3);
+    return (
+      lines
+        .slice(start, start + 3)
+        .join('\n')
+        .trim() || undefined
+    );
   }
 
   if (isCompact) {

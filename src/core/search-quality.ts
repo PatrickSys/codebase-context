@@ -1,4 +1,9 @@
-import { matchesQualifiedSymbol, pathMatchStrength, queryPathTokens } from './search-query.js';
+import {
+  matchesQualifiedSymbol,
+  pathMatchStrength,
+  qualifiedUsePattern,
+  requestedQueryTokens
+} from './search-query.js';
 import { isCodeFile } from '../utils/language-detection.js';
 import type { SearchResult } from '../types/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
@@ -43,23 +48,13 @@ export function assessSearchQuality(
   }
 
   // A strong symbol match in a different file cannot verify an explicit path.
-  const tokens = queryPathTokens(query);
+  const tokens = requestedQueryTokens(query);
   const paths = tokens.filter((token) => token.includes('/'));
-  // Prose excludes mixed-case identifiers such as `parsePacket`.
-  const proseWords = query
-    .split(/\s+/)
-    .filter((word) => /^(?:\p{Lu}?\p{Ll}+|\p{Lo}+)[.,!?]?$/u.test(word));
-  // An unquoted word-like basename in prose can name a topic instead of a file.
   // A bare dotted name can be an indexed symbol even when its leaf is a known extension.
   const files = paths.length
     ? paths
     : tokens.filter(
-        (token) =>
-          isCodeFile(token) &&
-          (!proseWords.length ||
-            !/^[a-z]+\.[a-z]+$/i.test(token) ||
-            ['`', '"', "'"].some((quote) => query.includes(`${quote}${token}${quote}`))) &&
-          !matchesQualifiedSymbol(results[0].metadata, [token])
+        (token) => isCodeFile(token) && !matchesQualifiedSymbol(results[0].metadata, [token])
       );
   if (files.length && pathMatchStrength(results[0].filePath, files, rootPath, ignorePathCase) < 2) {
     return {
@@ -74,19 +69,12 @@ export function assessSearchQuality(
   // indexed scope, or use of the requested name and its members.
   // Ordinary prose abbreviations are not code symbols.
   const qualified = tokens.filter(
-    (token) =>
-      !token.includes('/') &&
-      token.includes('.') &&
-      !isCodeFile(token) &&
-      !/^(?:e\.g|i\.e)$/i.test(token)
+    (token) => !token.includes('/') && token.includes('.') && !isCodeFile(token)
   );
   if (
     qualified.length &&
     !matchesQualifiedSymbol(results[0].metadata, qualified) &&
-    !qualified.every((token) => {
-      const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(?<![\\w$.])${escaped}(?![\\w$])`).test(results[0].snippet ?? '');
-    }) &&
+    !qualified.every((token) => qualifiedUsePattern(token).test(results[0].snippet ?? '')) &&
     pathMatchStrength(results[0].filePath, qualified, rootPath, ignorePathCase) < 2
   ) {
     return {

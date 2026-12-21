@@ -90,6 +90,50 @@ describe('assessSearchQuality', () => {
     }
   });
 
+  it('distinguishes dotted prose topics and abbreviations from explicit references', () => {
+    const hit = makeResult('src/auth/redirects.cs', 0.8);
+    for (const query of [
+      'ASP.NET redirects',
+      'how is Next.js used?',
+      'how are redirects configured, a.k.a. login redirects?'
+    ]) {
+      expect(assessSearchQuality(query, [hit])).toMatchObject({ status: 'ok', confidence: 0.8 });
+    }
+    for (const query of [
+      'ASP.NET',
+      'where is `ASP.NET` used?',
+      'where is missing.ts used?',
+      'where is `missing.ts` used?'
+    ]) {
+      expect(assessSearchQuality(query, [hit])).toMatchObject({
+        status: 'low_confidence',
+        confidence: 0
+      });
+    }
+    expect(assessSearchQuality('where is redirects.cs used?', [hit])).toMatchObject({
+      status: 'ok',
+      confidence: 0.8
+    });
+  });
+
+  it('prefers punctuated qualified evidence over earlier prose and partial matches', () => {
+    const name = 'process.env.CODEBASE_CONTEXT_ASCII';
+    const evidence = `const ascii = ${name} === '1';`;
+    const lines = [
+      `// where used: other.${name}_EXTRA`,
+      ...Array.from({ length: 29 }, (_, i) => `const filler${i} = ${i};`),
+      evidence,
+      ...Array.from({ length: 10 }, (_, i) => `const tail${i} = ${i};`)
+    ];
+    for (const query of [`where is \`${name}\`?`, `where is ${name} used?`]) {
+      const start = queryWindowStart(lines, query, 20);
+      const hit = makeResult('src/core/codebase-map.ts', 0.8);
+      hit.snippet = lines.slice(start, start + 20).join('\n');
+      expect(hit.snippet).toContain(evidence);
+      expect(assessSearchQuality(query, [hit])).toMatchObject({ status: 'ok', confidence: 0.8 });
+    }
+  });
+
   it('keeps quoted query terms visible in bounded snippets', () => {
     const evidence = "const ascii = process.env.CODEBASE_CONTEXT_ASCII === '1';";
     const lines = [

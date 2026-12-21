@@ -241,7 +241,8 @@ it('keeps quoted identifier evidence visible in bounded snippets', async () => {
   });
   for (const query of [
     'where is `process.env.CODEBASE_CONTEXT_ASCII` used',
-    'where is "process.env.CODEBASE_CONTEXT_ASCII" used'
+    'where is "process.env.CODEBASE_CONTEXT_ASCII" used',
+    'where is `process.env.CODEBASE_CONTEXT_ASCII`?'
   ]) {
     const full = await search(query);
     expect(full.results[0].snippet).toContain(evidence);

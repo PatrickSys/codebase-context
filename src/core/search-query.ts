@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { CODEBASE_CONTEXT_DIRNAME } from '../constants/codebase-context.js';
 import type { ChunkMetadata } from '../types/index.js';
+import { isCodeFile } from '../utils/language-detection.js';
 
 const bracketedPathSegment = String.raw`(?:\[[\w.-]+\]|\[\[[\w.-]+\]\])`;
 const routeGroup = String.raw`\([\w.-]+\)`;
@@ -23,6 +24,41 @@ export function queryPathTokens(query: string): string[] {
     if (match[1].length >= 12) tokens.add(match[1]);
   }
   return [...tokens];
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Prose can contain dotted topics; only require evidence for reference-like terms. */
+export function requestedQueryTokens(query: string): string[] {
+  // Mixed-case identifiers are not prose words.
+  const hasProse = query
+    .split(/\s+/)
+    .some((word) => /^(?:\p{Lu}?\p{Ll}+|\p{Lo}+)[.,!?]?$/u.test(word));
+  return queryPathTokens(query).filter((token) => {
+    if (!hasProse || token.includes('/') || !token.includes('.')) return true;
+    if (
+      ['`', '"', "'", '“”', '‘’'].some((quote) =>
+        query.includes(`${quote[0]}${token}${quote.at(-1)}`)
+      )
+    )
+      return true;
+    const escaped = escapeRegex(token);
+    // A reference can be explicit even without quotes or directory segments.
+    const referenceCue = new RegExp(
+      String.raw`(?:\b(?:file|path)\s+${escaped}(?![\w$.])|(?<![\w$.])${escaped}\s+(?:file|path)\b|\bwhere\s+(?:is|are)\s+${escaped}(?:\s+(?:used|defined|declared|imported|called)\b|[?!.]*\s*$))`,
+      'i'
+    );
+    if (referenceCue.test(query)) return true;
+    // Initialisms and word-like names ending in an extension or acronym are ambiguous in prose.
+    if (/^(?:[a-z]\.)+[a-z]$/i.test(token)) return false;
+    return !(/^[a-z]+\.[a-z]+$/i.test(token) && (isCodeFile(token) || /\.[A-Z]{2,}$/.test(token)));
+  });
+}
+
+export function qualifiedUsePattern(token: string): RegExp {
+  return new RegExp(`(?<![\\w$.])${escapeRegex(token)}(?![\\w$])`);
 }
 
 /** Probe an existing entry inside the project, even when the root is a mount point. */
@@ -108,24 +144,33 @@ export function matchesQualifiedSymbol(metadata: ChunkMetadata, tokens: string[]
   return Array.isArray(parts) && parts.length > 1 && tokens.includes(parts.join('.'));
 }
 
-/** Keep a contiguous source window around the earliest line with the most query terms. */
+/** Keep a contiguous source window around exact references, then other query terms. */
 export function queryWindowStart(lines: string[], query: string, limit: number): number {
   if (lines.length <= limit) return 0;
   // Quoting a term should select the same lines as the bare term.
   const unquoted = query.toLowerCase().replace(/[`"'“”‘’]/g, '');
-  const words = unquoted.split(/\s+/).filter(Boolean);
+  const words = unquoted
+    .split(/\s+/)
+    .map((word) => word.replace(/[.,!?;:]+$/, ''))
+    .filter(Boolean);
   const terms = [...new Set(words.filter((word) => word.length > 3 || words.length === 1))];
-  if (!terms.length) return 0;
+  const exact = requestedQueryTokens(query)
+    .filter((token) => token.includes('.') && !token.includes('/'))
+    .map(qualifiedUsePattern);
+  if (!terms.length && !exact.length) return 0;
 
   let bestLine = 0;
   let bestCount = 0;
+  let bestExact = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].toLowerCase();
     const matches = terms.filter((term) => line.includes(term)).length;
-    if (matches > bestCount) {
+    const exactMatches = exact.filter((pattern) => pattern.test(lines[i])).length;
+    if (exactMatches > bestExact || (exactMatches === bestExact && matches > bestCount)) {
       bestLine = i;
       bestCount = matches;
-      if (matches === terms.length) break;
+      bestExact = exactMatches;
+      if (bestExact === exact.length && matches === terms.length) break;
     }
   }
   return Math.max(0, Math.min(bestLine - Math.floor(limit / 2), lines.length - limit));

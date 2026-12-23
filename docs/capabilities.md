@@ -22,7 +22,7 @@ Per-project configuration
 - `projects[].excludePatterns`: merged with the built-in exclusion set for that project at index time
 - `projects[].analyzerHints.analyzer`: prefers a registered analyzer by name for that project and falls back safely when the name is missing or invalid
 - `projects[].analyzerHints.extensions`: adds project-local source extensions for indexing and auto-refresh watching without changing defaults for other projects
-- `projects[].parsing.maxChunks`: sets the maximum number of searchable chunks indexed for that project (default 5000; configurable via `~/.codebase-context/config.json`)
+- `projects[].parsing.maxChunks`: sets the maximum number of searchable chunks indexed for that project (default 5000; configurable via `~/.codebase-context/config.json`). A project over the limit keeps source files before test files, and files take turns
 - `projects[].parsing.maxFileSize` sets the largest file the project will index, in bytes. It defaults to 1 MiB (1,048,576 bytes) and accepts positive integers up to 8 MiB (8,388,608 bytes). Invalid values are ignored with a warning.
 
 Copy-pasteable client config templates are shipped in the package:

@@ -1,10 +1,11 @@
+import path from 'path';
 import {
   matchesQualifiedSymbol,
   pathMatchStrength,
   qualifiedUsePattern,
   requestedQueryTokens
 } from './search-query.js';
-import { isCodeFile } from '../utils/language-detection.js';
+import { isCodeFile, isTestFile } from '../utils/language-detection.js';
 import type { SearchResult } from '../types/index.js';
 import { isTestingRelatedQuery } from '../preflight/query-scope.js';
 
@@ -13,16 +14,6 @@ export interface SearchQualityAssessment {
   confidence: number;
   signals: string[];
   nextSteps?: string[];
-}
-
-export function isTestArtifactPath(filePath: string): boolean {
-  const normalized = filePath.toLowerCase().replace(/\\/g, '/');
-  return (
-    normalized.includes('.spec.') ||
-    normalized.includes('.test.') ||
-    normalized.includes('/e2e/') ||
-    normalized.includes('/__tests__/')
-  );
 }
 
 const LOW_CONFIDENCE_HINT =
@@ -91,7 +82,13 @@ export function assessSearchQuality(
   const topAverage = topSlice.reduce((sum, result) => sum + result.score, 0) / topSlice.length;
   const topSeparation = Math.max(0, topScore - secondScore);
   const testRatio =
-    topSlice.filter((result) => isTestArtifactPath(result.filePath)).length / topSlice.length;
+    topSlice.filter((result) =>
+      isTestFile(
+        rootPath
+          ? path.relative(rootPath, path.resolve(rootPath, result.filePath))
+          : result.filePath
+      )
+    ).length / topSlice.length;
   const queryIsTesting = isTestingRelatedQuery(query);
 
   const signals: string[] = [];

@@ -217,16 +217,17 @@ export function isBinaryFile(filePath: string): boolean {
 }
 
 /**
- * Check if file is a test file
+ * Check if file is a test file. Pass a path relative to the project root:
+ * a project that itself lives under a `tests` folder is not all tests.
  */
 export function isTestFile(filePath: string): boolean {
-  const lowerPath = filePath.toLowerCase();
+  const normalized = filePath.toLowerCase().replace(/\\/g, '/');
   return (
-    lowerPath.includes('.spec.') ||
-    lowerPath.includes('.test.') ||
-    lowerPath.includes('__tests__') ||
-    lowerPath.includes('/test/') ||
-    lowerPath.includes('/tests/')
+    normalized.includes('.spec.') ||
+    normalized.includes('.test.') ||
+    /(^|\/)(__tests__|tests?|e2e)\//.test(normalized) ||
+    /(^|\/)(test_[^/]*|[^/]*_test|tests|conftest)\.py$/.test(normalized) ||
+    normalized.endsWith('_test.go')
   );
 }
 

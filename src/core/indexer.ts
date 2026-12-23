@@ -21,6 +21,7 @@ import {
   IntelligenceData
 } from '../types/index.js';
 import { analyzerRegistry } from './analyzer-registry.js';
+import { selectSearchableChunks } from './searchable-chunks.js';
 import type { AnalyzerSelectionOptions } from './analyzer-registry.js';
 import { getSupportedExtensions, isBinaryFile, isCodeFile } from '../utils/language-detection.js';
 import {
@@ -1049,18 +1050,22 @@ export class CodebaseIndexer {
           ? Math.round(allChunks.reduce((sum, c) => sum + c.content.length, 0) / allChunks.length)
           : 0;
 
-      // Determine which chunks to embed: in incremental mode, only changed/added file chunks
-      const chunksForEmbedding = diff ? changedChunks : allChunks;
-
-      // Memory safety: limit chunks to prevent embedding memory issues
-      let chunksToEmbed = chunksForEmbedding;
-      if (chunksForEmbedding.length > maxChunks) {
+      // Memory safety: cap the chunks that keyword and semantic search can return
+      const searchableChunks = selectSearchableChunks(allChunks, maxChunks);
+      const chunkLimitApplied = allChunks.length > maxChunks;
+      if (chunkLimitApplied) {
         console.warn(
-          `WARNING: ${chunksForEmbedding.length} chunks exceed the searchable limit (${maxChunks}). ` +
-            `Only the first ${maxChunks} chunks are indexed for search. ` +
+          `WARNING: ${allChunks.length} chunks exceed the searchable limit (${maxChunks}). ` +
+            `Only ${maxChunks} chunks are indexed for search, source files before tests. ` +
             `Raise projects[].parsing.maxChunks in ~/.codebase-context/config.json for this repo root.`
         );
-        chunksToEmbed = chunksForEmbedding.slice(0, maxChunks);
+      }
+
+      // Determine which chunks to embed: in incremental mode, only changed/added file chunks
+      let chunksToEmbed = searchableChunks;
+      if (diff) {
+        const changed = new Set(changedChunks);
+        chunksToEmbed = searchableChunks.filter((chunk) => changed.has(chunk));
       }
 
       // Phase 3: Embedding (only changed/added chunks in incremental mode)
@@ -1197,18 +1202,15 @@ export class CodebaseIndexer {
         JSON.stringify({ buildId, formatVersion: INDEX_FORMAT_VERSION })
       );
 
-      // Keyword index always uses ALL chunks (full regen)
+      // Keyword index is always regenerated in full, within the chunk limit
       const indexPath = path.join(generationDirectory, KEYWORD_INDEX_FILENAME);
-      // Memory safety: cap keyword index too
-      const chunkLimitApplied = allChunks.length > maxChunks;
-      const keywordChunks = chunkLimitApplied ? allChunks.slice(0, maxChunks) : allChunks;
-      stats.searchableChunks = keywordChunks.length;
+      stats.searchableChunks = searchableChunks.length;
       stats.chunkLimitApplied = chunkLimitApplied;
       await fs.writeFile(
         indexPath,
         JSON.stringify({
           header: { buildId, formatVersion: INDEX_FORMAT_VERSION },
-          chunks: keywordChunks
+          chunks: searchableChunks
         })
       );
 

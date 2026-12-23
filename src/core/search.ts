@@ -34,7 +34,7 @@ import { type IndexMeta, readIndexMeta, validateIndexArtifacts } from './index-m
 import { hashFileContent, readReferenceManifest, type FileManifest } from './manifest.js';
 import { isPathWithin } from '../utils/project-discovery.js';
 import { isSourceBodyWithinInterval } from '../utils/source-interval.js';
-import { detectLanguage } from '../utils/language-detection.js';
+import { detectLanguage, isTestFile } from '../utils/language-detection.js';
 import { findLexicalIdentifierOccurrences, maskComments } from '../utils/tree-sitter.js';
 import {
   InternalSourceResolver,
@@ -692,13 +692,7 @@ export class CodebaseSearcher {
   }
 
   private isTestFile(filePath: string): boolean {
-    const normalized = filePath.toLowerCase().replace(/\\/g, '/');
-    return (
-      normalized.includes('.spec.') ||
-      normalized.includes('.test.') ||
-      normalized.includes('/e2e/') ||
-      normalized.includes('/__tests__/')
-    );
+    return isTestFile(path.relative(this.rootPath, path.resolve(this.rootPath, filePath)));
   }
 
   private normalizeQueryTerms(query: string): string[] {
@@ -1450,13 +1444,19 @@ export class CodebaseSearcher {
     const theoreticalMaxRrf = totalVariantWeight / (RRF_K + 0);
     const maxRrfScore = Math.max(theoreticalMaxRrf, 0.01);
 
-    // Separate test files from implementation files before scoring
+    // Separate test files from implementation files before scoring. A file or symbol
+    // the query names is what the caller wants, even when it lives in a test folder.
     const isNonTestQuery = !isTestingRelatedQuery(query);
+    const pathTokens = queryPathTokens(query);
     const implementationChunks: Array<[string, CodeChunk]> = [];
     const testChunks: Array<[string, CodeChunk]> = [];
 
     for (const [id, chunk] of allChunks.entries()) {
-      if (this.isTestFile(chunk.filePath)) {
+      if (
+        this.isTestFile(chunk.filePath) &&
+        !this.hasExactQueryDeclaration(chunk, query) &&
+        this.pathStrength(chunk.filePath, pathTokens) < 2
+      ) {
         testChunks.push([id, chunk]);
       } else {
         implementationChunks.push([id, chunk]);
@@ -1606,7 +1606,6 @@ export class CodebaseSearcher {
       );
     }
 
-    const pathTokens = queryPathTokens(query);
     if (pathTokens.length > 0) {
       scoredResults.sort((a, b) => this.compareQueryTargets(a, b, pathTokens));
     }
@@ -1634,6 +1633,7 @@ export class CodebaseSearcher {
     ) {
       // Find the highest-scoring test file
       const bestTestChunk = testChunks
+        .filter(([, chunk]) => !seenFiles.has(this.indexedFileKey(chunk.filePath)))
         .map(([id, chunk]) => ({
           id,
           chunk,

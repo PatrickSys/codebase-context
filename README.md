@@ -105,7 +105,7 @@ Project memory writes require a filesystem that supports hard links. Retry a bus
 ### Other limits
 
 - TypeScript import resolution can lead to a declaration file such as `index.d.ts` even when the import names `index.js`. Open the JavaScript file to check runtime behavior.
-- The default keyword index holds at most 5,000 searchable chunks per project. `projects[].parsing.maxChunks` can raise that limit.
+- The default keyword index holds at most 5,000 searchable chunks per project. Past that, source files are kept before test files, and files take turns. `projects[].parsing.maxChunks` can raise that limit.
 - Search has bounded candidate inspection. Narrow a query when the candidate budget is exhausted; refresh when source files changed or became unavailable.
 - Existing formats or incomplete generations can require an explicit rebuild or recovery choice. A failed operation is not a successful recovery.
 - Setup evidence differs by client. Config writing, protocol connectivity and native-client task completion are separate checks.

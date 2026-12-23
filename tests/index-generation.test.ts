@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +8,7 @@ import { CodebaseSearcher } from '../src/core/search.js';
 import { readIndexMeta, validateIndexArtifacts } from '../src/core/index-meta.js';
 import {
   IndexCapacityError,
+  inspectIndexDiskState,
   resolveIndexArtifact,
   withIndexSnapshot,
   MAX_INDEX_GENERATIONS
@@ -542,5 +544,37 @@ describe('operation-scoped generation readers', () => {
     expect(outcome.results).toEqual([]);
     expect(outcome.sourceCoverage.status).toBe('no_fresh_results');
     expect((await new CodebaseSearcher(root).search('beta')).length).toBeGreaterThan(0);
+  });
+
+  it.each(['EPERM', 'EBADF', 'outside'])(
+    'keeps working when another process deletes its lock during the path check (%s)',
+    async (outcome) => {
+      await fixture();
+      const leases = path.join(root, '.codebase-context', '.publication');
+      const lock = path.join(leases, `${process.pid}-${randomUUID()}.json`);
+      await fs.mkdir(leases, { recursive: true });
+      await fs.writeFile(lock, '{}');
+      const actual = fs.realpath;
+      let checked = false;
+      vi.spyOn(fs, 'realpath').mockImplementation((async (file: string) => {
+        if (path.basename(file) !== path.basename(lock)) return actual(file);
+        checked = true;
+        await fs.rm(lock, { force: true });
+        if (outcome === 'outside') return 'C:\\$Extend\\$Deleted\\00A20000000FCCA3004BEF3E';
+        throw Object.assign(new Error(outcome), { code: outcome });
+      }) as typeof fs.realpath);
+      await expect(inspectIndexDiskState(root)).resolves.toMatchObject({ kind: 'committed' });
+      expect(checked).toBe(true);
+    }
+  );
+
+  it('still rejects an index file that resolves outside the project', async () => {
+    await fixture();
+    const actual = fs.realpath;
+    vi.spyOn(fs, 'realpath').mockImplementation((async (file: string) =>
+      path.basename(file) === '.generations'
+        ? path.join(os.tmpdir(), 'elsewhere')
+        : actual(file)) as typeof fs.realpath);
+    await expect(resolveIndexArtifact(root, 'index.json')).rejects.toThrow('escapes project');
   });
 });

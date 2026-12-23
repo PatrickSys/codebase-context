@@ -310,6 +310,29 @@ function contained(base: string, target: string): boolean {
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
 }
 
+/**
+ * Reject a link or a target outside the project. While another process deletes a
+ * file, Windows can fail to resolve it (EPERM, EBADF) or resolve it to
+ * \$Extend\$Deleted, so look again before trusting a failure.
+ */
+async function checkArtifactComponent(realRoot: string, target: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    let failure: unknown;
+    try {
+      if ((await fs.lstat(target)).isSymbolicLink())
+        throw new IndexCorruptedError('Linked index artifacts are unsafe. Rebuild required.');
+      if (contained(realRoot, await fs.realpath(target))) return;
+      failure = new IndexCorruptedError('Index artifact escapes project.');
+    } catch (error) {
+      if (isMissing(error)) return;
+      if (error instanceof IndexCorruptedError) throw error;
+      failure = error;
+    }
+    if (attempt === 4) throw failure;
+    await delay(25);
+  }
+}
+
 /** Reject links at every artifact component, including a linked context directory. */
 async function confinedPath(root: string, relative: string): Promise<string> {
   if (
@@ -332,14 +355,7 @@ async function confinedPath(root: string, relative: string): Promise<string> {
   let target = realRoot;
   for (const part of [CODEBASE_CONTEXT_DIRNAME, ...parts]) {
     target = path.join(target, part);
-    try {
-      if ((await fs.lstat(target)).isSymbolicLink())
-        throw new IndexCorruptedError('Linked index artifacts are unsafe. Rebuild required.');
-      if (!contained(realRoot, await fs.realpath(target)))
-        throw new IndexCorruptedError('Index artifact escapes project.');
-    } catch (error) {
-      if (!isMissing(error)) throw error;
-    }
+    await checkArtifactComponent(realRoot, target);
   }
   return target;
 }

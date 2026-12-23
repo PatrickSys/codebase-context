@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.4.2](https://github.com/PatrickSys/codebase-context/compare/v2.4.1...v2.4.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **index:** survive a lock file deleted during the path check on Windows ([cffef8f](https://github.com/PatrickSys/codebase-context/commit/cffef8f27dc6f12fbf191846beb61dd05dbf9aec))
+* **index:** survive a lock file deleted during the path check on Windows ([84d11f8](https://github.com/PatrickSys/codebase-context/commit/84d11f84636d7c207936d1892314c5cdec74dd05))
+* **search:** improve query intent and evidence matching ([1868168](https://github.com/PatrickSys/codebase-context/commit/1868168a8dc00268f401400581a056892195141a))
+* **search:** keep source searchable ahead of Python and Go tests ([b7d4eb0](https://github.com/PatrickSys/codebase-context/commit/b7d4eb0b9ebddc9624c5c2781985b4a04f22187d))
+* **search:** keep source searchable ahead of Python and Go tests ([4a96313](https://github.com/PatrickSys/codebase-context/commit/4a96313653172caabef54711a66a94c3ba0721af))
+* **search:** list a named test file once and recognise Go test names ([ae06db8](https://github.com/PatrickSys/codebase-context/commit/ae06db85e4bdd925706a376497a3f0f87cb0eb61))
+* **search:** preserve dotted reference evidence in prose queries ([5a4574c](https://github.com/PatrickSys/codebase-context/commit/5a4574c25621105ade86d36af35309a1e6defcdf))
+
 ## [2.4.1](https://github.com/PatrickSys/codebase-context/compare/v2.4.0...v2.4.1) (2026-12-17)
 
 

@@ -1633,6 +1633,7 @@ export class CodebaseSearcher {
     ) {
       // Find the highest-scoring test file
       const bestTestChunk = testChunks
+        .filter(([, chunk]) => !seenFiles.has(this.indexedFileKey(chunk.filePath)))
         .map(([id, chunk]) => ({
           id,
           chunk,

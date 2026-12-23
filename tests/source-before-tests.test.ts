@@ -22,6 +22,7 @@ import { CodebaseIndexer } from '../src/core/indexer.js';
 import { analyzerRegistry } from '../src/core/analyzer-registry.js';
 import { CodebaseSearcher } from '../src/core/search.js';
 import { assessSearchQuality } from '../src/core/search-quality.js';
+import { isTestingRelatedQuery } from '../src/preflight/query-scope.js';
 import { GenericAnalyzer } from '../src/analyzers/generic/index.js';
 import { rmWithRetries } from './test-helpers.js';
 
@@ -128,6 +129,37 @@ describe('source files and test files in search', () => {
     }).index();
     expect(stats.incremental?.changed).toBe(1);
     expect(embedded).toEqual([]);
+  });
+
+  it('lists a file in a tests folder once when the query names its function', async () => {
+    const body = Array.from({ length: 30 }, (_, i) => `    total_${i} = ${i}\n`).join('');
+    await fs.mkdir(path.join(tempDir, 'billing', 'tests'), { recursive: true });
+    await fs.writeFile(
+      path.join(tempDir, 'billing', 'tests', 'pricing.py'),
+      `def quote_refund_price(order):\n${body}    return order.price\n\n\n` +
+        `def print_refund(order):\n${body}    return quote_refund_price(order)\n`
+    );
+    const found = await files(await indexProject(tempDir), 'quote_refund_price');
+    expect(found.filter((file) => file === 'pricing.py')).toHaveLength(1);
+  });
+
+  it('keeps small files searchable next to files that could fill the index', async () => {
+    const body = Array.from({ length: 30 }, (_, i) => `    step_${i} = ${i}\n`).join('');
+    const large = Array.from({ length: 12 }, (_, i) => `def large_part_${i}():\n${body}`).join(
+      '\n\n'
+    );
+    await fs.mkdir(path.join(tempDir, 'billing'), { recursive: true });
+    for (const name of ['a_large.py', 'z_large.py'])
+      await fs.writeFile(path.join(tempDir, 'billing', name), large);
+    const searcher = await indexProject(tempDir, 3);
+    expect(await files(searcher, 'settle_refund_ledger')).toContain('refunds.py');
+  });
+
+  it('treats Go and Python test names as a question about tests', () => {
+    for (const query of ['TestSettleRefund', 'test_settle_refund', 'settle_refund_test'])
+      expect(isTestingRelatedQuery(query)).toBe(true);
+    for (const query of ['Testimonials', 'latest_refund', 'contest'])
+      expect(isTestingRelatedQuery(query)).toBe(false);
   });
 
   it('does not treat a project stored under a tests folder as all tests', async () => {

@@ -32,12 +32,17 @@ const TESTING_PATTERN_CATEGORIES = new Set([
 ]);
 
 const TESTING_QUERY_REGEX = new RegExp(`\\b(${TESTING_QUERY_TERMS.join('|')})\\b`, 'i');
-// Python and Go name tests with underscores, which \b treats as part of the word.
-const TEST_NAME_REGEX = /\b(test_\w+|\w+_test)\b/i;
+// Python and Go test names, which the word list above does not match.
+const UNDERSCORE_TEST_NAME_REGEX = /\b(test_\w+|\w+_test)\b/i;
+const GO_TEST_NAME_REGEX = /\bTest[A-Z]\w*/;
 
 export function isTestingRelatedQuery(query: string): boolean {
   if (!query || !query.trim()) return false;
-  return TESTING_QUERY_REGEX.test(query) || TEST_NAME_REGEX.test(query);
+  return (
+    TESTING_QUERY_REGEX.test(query) ||
+    UNDERSCORE_TEST_NAME_REGEX.test(query) ||
+    GO_TEST_NAME_REGEX.test(query)
+  );
 }
 
 export function shouldIncludePatternConflictCategory(category: string, query: string): boolean {

@@ -23,7 +23,7 @@ After restarting your AI client, paste this into a chat in your repository (one 
 ## What you get
 
 ![Codebase Context search output with preflight card and ranked files](https://raw.githubusercontent.com/PatrickSys/codebase-context/master/docs/assets/search-query.png)
-_Example CLI output captured against `angular-spotify` (see [CLI guide](./docs/cli.md))._
+_Terminal output of an earlier version in `angular-spotify` (see [CLI guide](./docs/cli.md))._
 
 - **Repository map (`map` / `codebase://context`):** architecture layers, team patterns, and example files before the agent searches.
 - **Ranked code search (`search_codebase`):** up to six matches by default, with an edit preflight card when `intent="edit"`.
@@ -34,36 +34,32 @@ _Example CLI output captured against `angular-spotify` (see [CLI guide](./docs/c
 
 ### CLI example
 
-Run the same flow directly from the terminal (example output from `angular-spotify`):
+The same from the terminal, here in [p-limit](https://github.com/sindresorhus/p-limit) with 2.4.2 (output shortened):
 
 ```bash
 npx -y codebase-context map
-npx -y codebase-context search --query "auth headers" --intent edit --limit 3 --json
+npx -y codebase-context search --query "limitFunction" --intent edit --limit 2 --json
 ```
 
 ```json
 {
   "status": "success",
-  "searchQuality": { "status": "ok", "confidence": 1 },
+  "searchQuality": { "status": "ok", "confidence": 0.87 },
   "preflight": {
-    "ready": true,
-    "patterns": {
-      "do": [
-        "Constructor injection — 85% adoption",
-        "Standalone — 100% adoption",
-        "RxJS — 98% adoption"
-      ]
-    },
-    "bestExample": "src/lib/card.component.ts"
+    "ready": false,
+    "impact": {
+      "coverage": "0/3 callers in results",
+      "files": ["test.js", "index.test-d.ts", "benchmark.js"]
+    }
   },
   "results": [
-    {
-      "file": "libs/web/auth/util/src/lib/interceptors/auth.interceptor.ts:10-42",
-      "type": "interceptor:core"
-    }
+    { "file": "index.d.ts:1-59", "symbol": "LimitFunction", "score": 0.87 },
+    { "file": "index.js:133-136", "symbol": "limitFunction:header", "score": 0.65 }
   ]
 }
 ```
+
+`ready: false` means: three files use this code and none of them is in the results, so open them before you edit.
 
 ## Local-first and storage
 

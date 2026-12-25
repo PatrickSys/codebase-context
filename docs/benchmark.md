@@ -2,7 +2,7 @@
 
 ## The result first
 
-In the 20-task retrieval comparison across five local context tools, **jCodeMunch** led expected-file coverage (**27.1%**) with much lower reported memory (`peakPrivateGb` **0.33**). **Codebase Context** came second at **25.7%** expected-file coverage and **11.5%** file precision, at a much higher reported memory footprint (`peakPrivateGb` **2.90**). **Repowise** reached slightly higher file precision (**12.0%**) across its completed runs, and **context-mode** was lighter (`peakPrivateGb` **0.15**). Raw lexical search was free (`0.06`) and found **4.3%**.
+In the 20-task retrieval comparison across five local context tools, **jCodeMunch** led expected-file coverage (**27.1%**) with much lower reported memory (`peakPrivateGb` **0.33**). **Codebase Context** came second at **25.7%** expected-file coverage and **11.5%** file precision, at a much higher reported memory footprint (`peakPrivateGb` **2.90**). **Repowise** reached slightly higher file precision (**12.0%**) across its completed runs, and **context-mode** was lighter (`peakPrivateGb` **0.15**). Raw lexical search had the lowest reported memory (`peakPrivateGb` **0.06**) and found **4.3%**.
 
 These are retrieval observations, not a winner claim. None of these measurements prove better patches, faster coding, or general token savings.
 

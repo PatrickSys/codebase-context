@@ -1,7 +1,7 @@
 {
   "name": "codebase-context",
   "version": "2.4.2",
-  "description": "Local repository maps, code search and symbol references for coding agents. MCP server with model-free keyword search and optional embeddings.",
+  "description": "Helps coding agents find the right files, symbols, and team patterns in your repository via a local MCP server and CLI.",
   "type": "module",
   "main": "./dist/lib.js",
   "types": "./dist/lib.d.ts",

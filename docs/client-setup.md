@@ -1,6 +1,6 @@
 # Client Setup
 
-For 2.4.0, use Node.js 22 or newer and the [setup wizard](#setup-wizard). The unpinned npx examples may use an existing local installation or npm's latest version. Before 2.4.0 reaches npm, use a built checkout or installed tarball to select this version.
+Use **Node.js 22 or newer**. The fastest way to configure your coding clients is the [setup wizard](#setup-wizard) (`npx -y codebase-context init`).
 
 Codebase Context runs as a local MCP server: a tool your AI editor or command-line client can call while it works. Register it without a fixed folder, then let the agent supply its current repository through the `project` tool parameter.
 
@@ -8,9 +8,9 @@ The copyable registration commands target PowerShell or a POSIX terminal. Window
 
 ## Client recipes
 
-Claude Code, Codex CLI and OpenCode registration commands were checked again on October 6 without a project argument. The other clients retain their older config-shape evidence; no-folder native agent use is unverified for them. See the dated notes below.
+Claude Code, Codex CLI and OpenCode registration commands were checked on October 6 without a project argument. The other clients retain their earlier config-shape evidence; no-folder native agent use is unverified for them. See the dated notes below.
 
-Each client section says how far its earlier Windows check went. Those checks used published `2.2.0` unless another build is named; they do not verify 2.4.0.
+Each client section says how far its earlier Windows check went. Those dated checks used published `2.2.0` unless another build is named.
 
 | Status                         | What it means                                                                              |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |
@@ -25,7 +25,7 @@ After registration, start a new agent session in your project and ask:
 
 > Use Codebase Context to find [feature] in this repository. Pass this repository's absolute path as project when checking get_indexing_status and searching. Wait for indexing if needed, read codebase://context, then search_codebase and open a returned source file. Show me the relevant files.
 
-Version 2.4.0 starts a fresh index in keyword-only mode, without downloading an embedding or reranker model. Existing indexes keep their recorded mode; explicitly enabling local embeddings can require model downloads and the optional runtimes. Build the index from the project folder with `node /path/to/codebase-context/dist/index.js reindex`. Index readiness, client connection and useful agent behavior are separate checks.
+New indexes start in keyword-only mode, without downloading an embedding or reranker model. Existing indexes keep their recorded mode; explicitly enabling local embeddings can require model downloads and the optional runtimes. Build or refresh the index from the project folder with `npx -y codebase-context reindex`. Index readiness, client connection and useful agent behavior are separate checks.
 
 ## Claude Code
 
@@ -101,20 +101,20 @@ On October 6 the exact published `2.2.0` `npx` entrypoint was tested without a f
 
 ## Setup wizard
 
-From a built checkout or an installed copy of 2.4.0, run its actual entrypoint from the project you want to search:
+From the repository you want to search, run:
 
 ```bash
 # Detect Claude Code, Codex, Cursor and OpenCode, then configure the detected clients.
-node /path/to/codebase-context/dist/index.js init --yes
+npx -y codebase-context init --yes
 
 # Configure one client for an explicit project.
-node /path/to/codebase-context/dist/index.js init --client codex --root /path/to/project --yes
+npx -y codebase-context init --client codex --root <project-dir> --yes
 
 # Inspect selected source files and exclusions without writing client config.
-node /path/to/codebase-context/dist/index.js init --root /path/to/project --preview
+npx -y codebase-context init --root <project-dir> --preview
 ```
 
-Replace the paths with the installation and project folders. With an interactive terminal, omit `--yes` to select clients together. `--client` is repeatable. `--root` takes priority over `CODEBASE_ROOT` and the current folder.
+Replace `<project-dir>` with your project folder. With an interactive terminal, omit `--yes` to select clients together. `--client` is repeatable. `--root` takes priority over `CODEBASE_ROOT` and the current folder.
 
 Claude Code uses `.mcp.json`, Codex uses `.codex/config.toml`, Cursor uses `.cursor/mcp.json`, and OpenCode uses `opencode.json`. Generated configs save the running Node binary, the actual package entrypoint and the project folder. If setup ran through `npx`, that entrypoint is in its package cache. Rerun setup if that installation or cache is removed or moved.
 
@@ -128,8 +128,8 @@ To set a default project before the first tool call, append its full path to the
 
 To prepare a local index separately, run from the project folder:
 
-```powershell
-node /path/to/codebase-context/dist/index.js reindex
+```bash
+npx -y codebase-context reindex
 ```
 
 Omit mode flags to preserve an existing recorded mode. Use `reindex --embeddings` only after installing the optional runtimes and choosing semantic indexing; `reindex --no-embeddings` explicitly selects keyword-only mode.

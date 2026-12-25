@@ -173,9 +173,11 @@ describe('release truth surfaces', () => {
     expect(pinnedCommands).toEqual([]);
     expect(readText('README.md')).toContain('npx -y codebase-context');
     expect(readText('docs/client-setup.md')).toContain('npx -y codebase-context');
-    expect(readText('docs/client-setup.md')).toContain(
-      'node /path/to/codebase-context/dist/index.js init'
-    );
+    expect(readText('docs/client-setup.md')).toContain('npx -y codebase-context init');
+    expect(readText('README.md')).not.toContain('/path/to');
+    expect(readText('README.md')).not.toMatch(/before it reaches npm/i);
+    expect(readText('docs/client-setup.md')).not.toContain('/path/to');
+    expect(readText('docs/client-setup.md')).not.toMatch(/before it reaches npm/i);
     expect(readText('docs/client-setup.md')).not.toContain('codebase-context@2.4.0 init');
     expect(readText('docs/review-context.md')).toContain('--package=codebase-context@2.4.0');
   });

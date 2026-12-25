@@ -1,6 +1,6 @@
 # Client Setup
 
-Use **Node.js 22 or newer**. The fastest way to configure your coding clients is the [setup wizard](#setup-wizard) (`npx -y codebase-context init`).
+Use **Node.js 22 or newer**. The fastest way to configure your coding clients is the [setup wizard](#setup-wizard) (`npx -y codebase-context init`). The unpinned `npx` examples may use an existing local installation instead of npm's latest version.
 
 Codebase Context runs as a local MCP server: a tool your AI editor or command-line client can call while it works. Register it without a fixed folder, then let the agent supply its current repository through the `project` tool parameter.
 
@@ -10,7 +10,7 @@ The copyable registration commands target PowerShell or a POSIX terminal. Window
 
 Claude Code, Codex CLI and OpenCode registration commands were checked on October 6 without a project argument. The other clients retain their earlier config-shape evidence; no-folder native agent use is unverified for them. See the dated notes below.
 
-Each client section says how far its earlier Windows check went. Those dated checks used published `2.2.0` unless another build is named.
+Each client section says how far its earlier Windows check went. Those dated checks used published `2.2.0` unless another build is named; they do not verify later versions.
 
 | Status                         | What it means                                                                              |
 | ------------------------------ | ------------------------------------------------------------------------------------------ |

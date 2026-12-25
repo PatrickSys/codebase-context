@@ -2,7 +2,7 @@
 
 ## The result first
 
-In the 20-task retrieval comparison across five local context tools, **jCodeMunch** led expected-file coverage (**27.1%**) with much lower reported memory (`peakPrivateGb` **0.33**). **Codebase Context** came second at **25.7%** expected-file coverage and **11.5%** file precision, at a much higher reported memory footprint (`peakPrivateGb` **2.90**). **Repowise** reached slightly higher file precision (**12.0%**) across its completed runs, and **context-mode** was lighter (`peakPrivateGb` **0.15**). Raw lexical search had the lowest reported memory (`peakPrivateGb` **0.06**) and found **4.3%**.
+In the 20-task retrieval comparison across five local context tools, **jCodeMunch** led expected-file coverage (**27.1%**) with much lower reported memory (`peakPrivateGb` **0.33**). **Codebase Context** came second at **25.7%** expected-file coverage and **11.5%** file precision, at a much higher reported memory footprint (`peakPrivateGb` **2.90**). **Repowise** reached slightly higher file precision (**12.0%**) across its completed runs, and **context-mode** was lighter (`peakPrivateGb` **0.15**). Raw lexical search had the lowest reported memory (`peakPrivateGb` **0.06**) and found **4.3%**. Codebase Context ran with its optional local embeddings (`Xenova/bge-small-en-v1.5`), not with the keyword-only default of today.
 
 These are retrieval observations, not a winner claim. None of these measurements prove better patches, faster coding, or general token savings.
 
@@ -129,4 +129,4 @@ Tested with `reindex --no-embeddings` on Node 22 against [shadcn-ui/taxonomy](ht
 | sveltejs/kit       | pass / pass / ready                    | SvelteKit detected (monorepo deps) | **1011** `.svelte` indexed (was **0**) | `load` very noisy (587 lexical)      | not ready — no longer mislabels SvelteKit tests as Next.js pages |
 | vercel/turbo       | pass / pass / ready; chunk cap warning | monorepo packages listed           | UI via Next apps in `examples/`        | `Button` finds UI components         | not ready — low confidence; 5k chunk cap drops most of repo      |
 
-Known limits surfaced here: default 5k chunk cap on very large repos, lexical `load`/`Button` ambiguity, conservative edit preflight on broad natural-language queries, and one Rust-generated TS parse warning in turbo.
+Known limits surfaced here (not fixed in this pass): default 5k chunk cap on very large repos, lexical `load`/`Button` ambiguity, edit preflight still conservative on broad natural-language queries, and one Rust-generated TS parse warning in turbo.

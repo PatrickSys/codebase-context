@@ -4,7 +4,7 @@
 
 It is deliberately **not** an AI reviewer. It does not call an LLM, decide whether code is correct, or post comments. Its job is narrower and testable: compile the changed surface, stable diff signals, related codebase context, and current conventions into a versioned input for a reviewer or evaluation harness.
 
-The packaged review CLI requires 2.4.0. Version 2.2.0 lacks this executable. Use the source-build command below before npm publication.
+The packaged review command requires 2.4.0 or newer. Version 2.2.0 does not have it.
 
 ## Why this exists
 
@@ -18,20 +18,13 @@ Keeping those layers separate makes failures diagnosable. A bad review can be at
 
 ## Usage
 
-Build and run from the repository:
-
-```bash
-pnpm build
-node dist/review-bin.js --base origin/main --head HEAD
-```
-
-The following npm command requires 2.4.0 to be available on the registry.
+Run it in the repository you want reviewed. The command requires 2.4.0 or newer.
 
 ```bash
 npm exec --yes --package=codebase-context@2.4.0 -- codebase-context-review --base origin/main --head HEAD
 ```
 
-Use `--json` for the complete machine-readable packet. This npm command also requires 2.4.0.
+Use `--json` for the complete machine-readable packet. This command also requires 2.4.0 or newer.
 
 ```bash
 npm exec --yes --package=codebase-context@2.4.0 -- codebase-context-review \
@@ -71,12 +64,12 @@ The git envelope, identifier extraction, bounds, and query derivation are determ
 
 Defaults:
 
-| Bound | Default |
-| --- | ---: |
-| Changed-file search queries | 8 |
-| Related results per query | 3 |
-| Identifier candidates per file | 10 |
-| Snippet characters per related result | 1,200 |
+| Bound                                 | Default |
+| ------------------------------------- | ------: |
+| Changed-file search queries           |       8 |
+| Related results per query             |       3 |
+| Identifier candidates per file        |      10 |
+| Snippet characters per related result |   1,200 |
 
 These are explicit because an unbounded context compiler is not useful evidence. Increasing them is allowed, but benchmark runs should record the values and compare like-for-like.
 

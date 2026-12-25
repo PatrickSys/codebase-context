@@ -1,4 +1,4 @@
-# CLI Guide for 2.4.0
+# CLI Guide
 
 `codebase-context` exposes its tools as a local CLI so humans can follow the same map-first workflow the MCP server gives to agents:
 
@@ -10,18 +10,18 @@
 
 > Output depends on the repo you run it against. The examples below are illustrative (paths, counts, and detected frameworks will vary).
 >
-> Replace the example paths with your installed entrypoint or built checkout. Output illustrations come from earlier versions.
+> The commands use the published package through `npx`. Output illustrations come from earlier versions.
 >
-> Version 2.4.0 requires Node.js 22 or newer. The CLI is intentionally single-project per invocation and targets one root via `CODEBASE_ROOT` or the current working directory. MCP registration and project selection are covered in the [client setup guide](./client-setup.md).
+> Requires Node.js 22 or newer. The CLI is intentionally single-project per invocation and targets one root via `CODEBASE_ROOT` or the current working directory. MCP registration and project selection are covered in the [client setup guide](./client-setup.md).
 
 ## How to run
 
 ```bash
 # CLI only: run from a repo root, or set CODEBASE_ROOT explicitly:
-CODEBASE_ROOT=/path/to/repo node /path/to/codebase-context/dist/index.js status
+CODEBASE_ROOT=/path/to/repo npx -y codebase-context status
 
 # Commands that show --json in their help support machine output. Human mode is default.
-node /path/to/codebase-context/dist/index.js patterns --json
+npx -y codebase-context patterns --json
 ```
 
 ### ASCII fallback
@@ -29,7 +29,7 @@ node /path/to/codebase-context/dist/index.js patterns --json
 If your terminal doesn’t render Unicode box-drawing cleanly:
 
 ```bash
-CODEBASE_CONTEXT_ASCII=1 node /path/to/codebase-context/dist/index.js patterns
+CODEBASE_CONTEXT_ASCII=1 npx -y codebase-context patterns
 ```
 
 ## Commands
@@ -45,22 +45,22 @@ CODEBASE_CONTEXT_ASCII=1 node /path/to/codebase-context/dist/index.js patterns
 - `reindex` — rebuild index (full or incremental)
 - `style-guide` — find style guide sections in docs
 - `memory list|add|remove` — manage team memory (stored in `.codebase-context/memory.json`)
-- MCP client registration — use the recipes in the [client setup guide](./client-setup.md). Version 2.2.0 uses the older interactive HTTP wizard.
+- MCP client registration — use the recipes in the [client setup guide](./client-setup.md).
 
 ## `init`
 
 `init` detects Claude Code, Codex, Cursor and OpenCode, then configures the selected tools together. In a terminal, detected tools start selected; use Space to change the selection and Enter to apply it. Without a terminal, it configures all detected tools.
 
 ```powershell
-node /path/to/codebase-context/dist/index.js init --help
-node /path/to/codebase-context/dist/index.js init
-node /path/to/codebase-context/dist/index.js init --yes
-node /path/to/codebase-context/dist/index.js init --client codex --client cursor --root "C:\path\to\project"
+npx -y codebase-context init --help
+npx -y codebase-context init
+npx -y codebase-context init --yes
+npx -y codebase-context init --client codex --client cursor --root "C:\path\to\project"
 ```
 
-Use repeatable `--client` options to choose tools explicitly. `--yes` configures every detected tool when no clients are named. `--root` selects another repository; otherwise `CODEBASE_ROOT` or the current directory is used. Setup writes client registrations but does not build an index or change agent instructions. The first search creates the index. See the [main setup guide](../README.md#set-up-your-ai-client) for registration instructions.
+Use repeatable `--client` options to choose tools explicitly. `--yes` configures every detected tool when no clients are named. `--root` selects another repository; otherwise `CODEBASE_ROOT` or the current directory is used. Setup writes client registrations but does not build an index or change agent instructions. The first search creates the index. See the [client setup guide](./client-setup.md) for registration instructions.
 
-Version 2.4.0 also supports `--version` and builds a missing index when you run `map`. New indexes use keyword search without a model download; `reindex --embeddings` explicitly enables semantic indexing with the configured provider. The default local provider uses Transformers; an explicitly configured remote provider does not require that local model runtime. Preview, reindex, and map apply the same project exclusions and analyzer hints. A low-confidence search result means the matches are weak; it does not establish that code is absent.
+`--version` prints the installed version, and `map` builds a missing index. New indexes use keyword search without a model download; `reindex --embeddings` explicitly enables semantic indexing with the configured provider. The default local provider uses Transformers; an explicitly configured remote provider does not require that local model runtime. Preview, reindex, and map apply the same project exclusions and analyzer hints. A low-confidence search result means the matches are weak; it does not establish that code is absent.
 
 ---
 
@@ -69,9 +69,9 @@ Version 2.4.0 also supports `--version` and builds a missing index when you run 
 Run these commands from the project root. A fresh index defaults to keyword-only mode without an embedding or reranker download. An existing index keeps its recorded mode, which may use embeddings. Indexing time depends on the repository and machine; no cold-start timing is promised here. Then inspect the map and search:
 
 ```bash
-node /path/to/codebase-context/dist/index.js reindex
-node /path/to/codebase-context/dist/index.js map
-node /path/to/codebase-context/dist/index.js search --query "auth middleware"
+npx -y codebase-context reindex
+npx -y codebase-context map
+npx -y codebase-context search --query "auth middleware"
 ```
 
 When `search --json` returns `nextHops`, pass a hop's `cli` argument array after the
@@ -83,8 +83,8 @@ This is the CLI preparation flow. It is separate from MCP client registration an
 ## `map`
 
 ```bash
-node /path/to/codebase-context/dist/index.js reindex
-node /path/to/codebase-context/dist/index.js map
+npx -y codebase-context reindex
+npx -y codebase-context map
 ```
 
 The conventions map - run this first on an unfamiliar repo. It shows architecture layers, active patterns with adoption rates and trend direction, and example files selected from detected patterns. This is also what the MCP server delivers to AI agents via the `codebase://context` resource on first call, before search narrows to a specific local example.
@@ -119,7 +119,7 @@ Example output (truncated):
 ## `metadata`
 
 ```bash
-node /path/to/codebase-context/dist/index.js metadata
+npx -y codebase-context metadata
 ```
 
 Example output:
@@ -140,7 +140,7 @@ Example output:
 ## `patterns`
 
 ```bash
-node /path/to/codebase-context/dist/index.js patterns
+npx -y codebase-context patterns
 ```
 
 Use `patterns --category di --json` to find example files for dependency injection.
@@ -167,8 +167,8 @@ Example output (truncated):
 ## `search`
 
 ```bash
-node /path/to/codebase-context/dist/index.js reindex
-node /path/to/codebase-context/dist/index.js search --query "file watcher" --intent edit --limit 3
+npx -y codebase-context reindex
+npx -y codebase-context search --query "file watcher" --intent edit --limit 3
 ```
 
 Use a query from the repository you are inspecting. Search returns ranked file locations and a `searchQuality` object; scores are retrieval signals, not probabilities that an answer is correct. A low-confidence result is not proof that code is absent.
@@ -180,7 +180,7 @@ Candidate-budget exhaustion asks for a narrower symbol or path query. Changed or
 ## `refs`
 
 ```bash
-node /path/to/codebase-context/dist/index.js refs --symbol "startFileWatcher" --limit 10
+npx -y codebase-context refs --symbol "startFileWatcher" --limit 10
 ```
 
 Example output (truncated):
@@ -199,7 +199,7 @@ Example output (truncated):
 ## `cycles`
 
 ```bash
-node /path/to/codebase-context/dist/index.js cycles --scope src
+npx -y codebase-context cycles --scope src
 ```
 
 Example output:
@@ -215,7 +215,7 @@ Example output:
 ## `status`
 
 ```bash
-node /path/to/codebase-context/dist/index.js status
+npx -y codebase-context status
 ```
 
 Persisted generation counts and timestamps are available in a fresh process. In-memory run details are used only when their build id matches. Cap fields distinguish total from searchable chunks.
@@ -235,22 +235,22 @@ Example from an earlier version
 
 ## `reindex`
 
-Run the installed package from your project directory.
+Run it from your project directory, or set `CODEBASE_ROOT`.
 
 ```bash
-CODEBASE_ROOT=/path/to/repository node /path/to/cbc/node_modules/codebase-context/dist/index.js reindex
-CODEBASE_ROOT=/path/to/repository node /path/to/cbc/node_modules/codebase-context/dist/index.js reindex --incremental
-CODEBASE_ROOT=/path/to/repository node /path/to/cbc/node_modules/codebase-context/dist/index.js reindex --no-embeddings
+npx -y codebase-context reindex
+npx -y codebase-context reindex --incremental
+npx -y codebase-context reindex --no-embeddings
 # Default local provider: requires optional Transformers and LanceDB; may download models.
 # A configured remote provider still requires LanceDB, but not Transformers.
-CODEBASE_ROOT=/path/to/repository node /path/to/cbc/node_modules/codebase-context/dist/index.js reindex --embeddings
+npx -y codebase-context reindex --embeddings
 ```
 
 New projects default to model-free. Omit mode flags to preserve the successful mode; explicit changes require a full rebuild even with `--incremental`. The two mode flags are mutually exclusive and index failures return nonzero. Restart the affected MCP server after repairing an index from the CLI.
 
 ```bash
-node /path/to/codebase-context/dist/index.js reindex
-node /path/to/codebase-context/dist/index.js reindex --incremental --reason "changed watcher logic"
+npx -y codebase-context reindex
+npx -y codebase-context reindex --incremental --reason "changed watcher logic"
 ```
 
 > **MCP server mode**: if you're running codebase-context as an MCP server (long-running process), the index auto-refreshes via a file watcher — you don't need to call `reindex` between edits. Use `reindex` for one-shot CLI runs or to force a full rebuild.
@@ -258,7 +258,7 @@ node /path/to/codebase-context/dist/index.js reindex --incremental --reason "cha
 ## `style-guide`
 
 ```bash
-node /path/to/codebase-context/dist/index.js style-guide --query "naming"
+npx -y codebase-context style-guide --query "naming"
 ```
 
 Example output:
@@ -271,14 +271,14 @@ No style guides found.
 ## `memory`
 
 ```bash
-node /path/to/codebase-context/dist/index.js memory list
-node /path/to/codebase-context/dist/index.js memory list --query "watcher"
+npx -y codebase-context memory list
+npx -y codebase-context memory list --query "watcher"
 
-node /path/to/codebase-context/dist/index.js memory add \
+npx -y codebase-context memory add \
   --type gotcha \
   --category tooling \
   --memory "Use pnpm, not npm" \
   --reason "Workspace support and speed"
 
-node /path/to/codebase-context/dist/index.js memory remove <id>
+npx -y codebase-context memory remove <id>
 ```

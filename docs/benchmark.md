@@ -61,13 +61,32 @@ A frozen, rerunnable benchmark on **18 tasks** (team-convention lookup, edit-pre
 
 **Primary accuracy metric:** top-3 file hit rate (an expected path substring appears in the first three ranked paths returned for the task's query). **Efficiency metrics:** estimated tokens returned (UTF-8 bytes ÷ 4) and query latency; index time is reported separately in the evidence JSON.
 
+### Codebase Context 2.4.2, 12 search questions (run on 2026-12-25)
+
+The same frozen tasks and scoring, run with the npm packages on one Windows PC. This table uses only the 12 tasks where every tool gets the same sentence. In the other 6, Codebase Context gets its own `patterns` command with a category, so comparing them would be unfair.
+
+| Tool                                                                  | Top-3 hits (of 12) | Avg est. tokens |
+| --------------------------------------------------------------------- | -----------------: | --------------: |
+| **Codebase Context 2.4.2**, default (keywords only)                   |             **10** |             998 |
+| jCodeMunch 1.108.562                                                  |                  8 |             260 |
+| ripgrep 15.2.0, files ranked by matching words, no docs or lock files |                  7 |              52 |
+| Codebase Context 2.2.0, default (with its local model)                |                  7 |             838 |
+
+- **These questions favor Codebase Context.** They were in this repository while its search was improved, and results on them were checked along the way.
+- **jCodeMunch wins** on `as-sym-01` ("skip to next song"), which 2.4.2 misses, and its answers are about a quarter as long. It was also ahead in the 20-task comparison above.
+- **ripgrep is tuned here:** leaving out docs and lock files was decided after seeing results, in its favor. With them it gets 4.
+- A hit only means that one of the first three paths contains an expected substring. With 12 questions, one hit is 8 points.
+- jCodeMunch ran with AI summaries and meaning-based search off, and its five returned symbols were reduced to their unique files before scoring.
+- 2.4.2, jCodeMunch and ripgrep ran twice with identical ranked files. 2.2.0 ran once.
+- aider and Repomix were not run: neither has a search command to compare.
+
 ### Frozen results (2026-10-30, 18 tasks)
 
 | Tool                 | Top-3 hit rate | Avg est. tokens | Avg query ms | Avg index ms |
 | -------------------- | -------------: | --------------: | -----------: | -----------: |
 | **Codebase Context** |      **50.0%** |             642 |          928 |          673 |
 
-These figures predate later ranking changes, including the ranked team-convention examples for #157; rerun the fixtures to measure the current code. Other tools' lanes are not reported until their adapters are fixed. The checked-in evidence JSON still contains their frozen output, which is not a fair comparison.
+These figures predate later ranking changes, including the ranked team-convention examples for #157; rerun the fixtures to measure the current code. Other tools' lanes from that run are not reported, because their adapters were broken. The checked-in evidence JSON still contains their frozen output, which is not a fair comparison.
 
 Where Codebase Context lost in that run:
 

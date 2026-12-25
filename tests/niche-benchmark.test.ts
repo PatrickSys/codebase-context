@@ -4,7 +4,10 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { extractSearchFilesFromJson } from '../scripts/lib/niche-benchmark/lanes.mjs';
+import {
+  extractSearchFilesFromJson,
+  parseJCodeMunchPayload
+} from '../scripts/lib/niche-benchmark/lanes.mjs';
 import { packageManagerInvocation } from '../scripts/lib/package-manager-invocation.mjs';
 import { aggregateLaneResults, scoreTaskResult } from '../scripts/lib/niche-benchmark/scoring.mjs';
 
@@ -71,6 +74,27 @@ describe('niche benchmark codebase-context lane', () => {
       repo
     );
     expect(files).toEqual(['packages/data/json.ts', 'packages/data/blob.ts']);
+  });
+});
+
+describe('niche benchmark jCodeMunch lane', () => {
+  it('reads the file column and expands shortened paths', () => {
+    const text = [
+      '#MUNCH/1 tool=search_symbols enc=ss2',
+      '',
+      '@1=packages/data/json.ts',
+      '',
+      'result_count=3 __tables=s:results:id|name|kind|file|line|score|signature|summary',
+      '',
+      's,@1::save#function,save,function,@1,12,,"save(a, b)",',
+      's,@1::load#function,load,function,@1,40,,,',
+      's,app/main.ts::start#function,start,function,app/main.ts,3,,,'
+    ].join('\n');
+    const { topFiles } = parseJCodeMunchPayload(
+      { content: [{ text }] },
+      path.resolve('benchmark-repos', 'excalidraw')
+    );
+    expect(topFiles).toEqual(['packages/data/json.ts', 'app/main.ts']);
   });
 });
 

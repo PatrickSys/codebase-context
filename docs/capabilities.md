@@ -1,6 +1,6 @@
 # Capabilities Reference
 
-This reference covers Codebase Context 2.4.0 on Node.js 22 or newer. Check the installed version with `codebase-context --version`. See [the setup instructions](../README.md) to use a build or tarball before npm publication.
+This reference covers Codebase Context 2.4 on Node.js 22 or newer. Check your version with `npx -y codebase-context --version`. To connect a client, see the [client setup guide](./client-setup.md).
 
 Start with the repository map, then search for relevant code.
 
@@ -8,10 +8,10 @@ Start with the repository map, then search for relevant code.
 
 The server supports two transport modes:
 
-| Mode                | Command                                           | MCP endpoint                 |
-| ------------------- | ------------------------------------------------- | ---------------------------- |
-| **stdio** (default) | `node /path/to/codebase-context/dist/index.js`                   | Spawned process stdin/stdout |
-| **HTTP**            | `node /path/to/codebase-context/dist/index.js --http [--port N]` | `http://127.0.0.1:3100/mcp`  |
+| Mode                | Command                                     | MCP endpoint                 |
+| ------------------- | ------------------------------------------- | ---------------------------- |
+| **stdio** (default) | `npx -y codebase-context`                   | Spawned process stdin/stdout |
+| **HTTP**            | `npx -y codebase-context --http [--port N]` | `http://127.0.0.1:3100/mcp`  |
 
 HTTP defaults to `127.0.0.1:3100`. Override with `--port`, `CODEBASE_CONTEXT_PORT`, or `server.port` in `~/.codebase-context/config.json`.
 
@@ -57,11 +57,11 @@ Commands that list `--json` above support raw JSON output. Follow the [client se
 
 ```bash
 # Quick examples
-node /path/to/codebase-context/dist/index.js status
-node /path/to/codebase-context/dist/index.js search --query "auth middleware" --intent edit
-node /path/to/codebase-context/dist/index.js refs --symbol "UserService" --limit 10
-node /path/to/codebase-context/dist/index.js cycles --scope src/features
-node /path/to/codebase-context/dist/index.js reindex --incremental
+npx -y codebase-context status
+npx -y codebase-context search --query "auth middleware" --intent edit
+npx -y codebase-context refs --symbol "UserService" --limit 10
+npx -y codebase-context cycles --scope src/features
+npx -y codebase-context reindex --incremental
 ```
 
 ## Tool Surface
@@ -77,13 +77,13 @@ Shared selector inputs:
 
 ### Core Tools
 
-| Tool                    | Input                                                                                                   | Output                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tool                    | Input                                                                                                   | Output                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `search_codebase`       | `query`, optional `intent`, `limit`, `filters`, `includeSnippets`, shared `project`/`project_directory` | Compact mode returns a bounded result set with `file`, `summary`, `score`, lightweight structural metadata (`symbol`, `symbolKind`, `scope`, `signaturePreview`), and `searchQuality` (`status`, `confidence`, optional `hint`, `tokenEstimate`, `warning`, `rerankerStatus`). Full mode adds richer relationships plus chunk-level `imports`, `exports`, and `complexity`. When `intent="edit"`, a decision card is returned with `ready`, `patterns`, `bestExample`, `impact`, and `whatWouldHelp`. |
-| `get_team_patterns`     | optional `category`, shared `project`/`project_directory`                                               | Pattern frequencies, trends, golden files, conflicts                                                                                                                                                                                                                                                                                                                                            |
-| `get_symbol_references` | `symbol`, optional `limit`, shared `project`/`project_directory`                                        | Concrete symbol usage evidence: `usageCount` + top usage snippets + `confidence` + `isComplete`. `confidence: "syntactic"` means static/source-based only (no runtime or dynamic dispatch). When Tree-sitter + file content are available, comments and string literals are excluded from the scan — the count reflects real identifier nodes only. Replaces the removed `get_component_usage`. |
-| `remember`              | `type`, `category`, `memory`, `reason`, shared `project`/`project_directory`                            | Persists to `.codebase-context/memory.json`                                                                                                                                                                                                                                                                                                                                                     |
-| `get_memory`            | optional `category`, `type`, `query`, `limit`, shared `project`/`project_directory`                     | Memories with confidence decay scoring                                                                                                                                                                                                                                                                                                                                                          |
+| `get_team_patterns`     | optional `category`, shared `project`/`project_directory`                                               | Pattern frequencies, trends, golden files, conflicts                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `get_symbol_references` | `symbol`, optional `limit`, shared `project`/`project_directory`                                        | Concrete symbol usage evidence: `usageCount` + top usage snippets + `confidence` + `isComplete`. `confidence: "syntactic"` means static/source-based only (no runtime or dynamic dispatch). When Tree-sitter + file content are available, comments and string literals are excluded from the scan — the count reflects real identifier nodes only. Replaces the removed `get_component_usage`.                                                                                                       |
+| `remember`              | `type`, `category`, `memory`, `reason`, shared `project`/`project_directory`                            | Persists to `.codebase-context/memory.json`                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `get_memory`            | optional `category`, `type`, `query`, `limit`, shared `project`/`project_directory`                     | Memories with confidence decay scoring                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ### Utility Tools
 

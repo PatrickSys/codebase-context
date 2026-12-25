@@ -281,7 +281,7 @@ export function runRipgrepTask(task, repoPath, indexElapsedMs = 0) {
   };
 }
 
-function parseJCodeMunchPayload(result, repoPath) {
+export function parseJCodeMunchPayload(result, repoPath) {
   const textParts = Array.isArray(result?.content)
     ? result.content
         .map((item) => (typeof item?.text === 'string' ? item.text.trim() : ''))
@@ -296,11 +296,14 @@ function parseJCodeMunchPayload(result, repoPath) {
       addUniqueRepoFile(topFiles, entry.file ?? entry.path ?? '', repoPath);
     }
   } catch {
+    // Rows are s,id,name,kind,file,... and repeated paths are shortened to @1, @2 with a legend.
+    const legend = Object.fromEntries(
+      [...payload.matchAll(/^(@\w+)=(.*)$/gm)].map((match) => [match[1], match[2].trim()])
+    );
     for (const line of payload.split('\n')) {
       if (!line.startsWith('s,')) continue;
-      const columns = line.split(',');
-      const fileColumn = columns[3] ?? columns[4];
-      addUniqueRepoFile(topFiles, fileColumn ?? '', repoPath);
+      const fileColumn = (line.split(',')[4] ?? '').replace(/^@\w+/, (key) => legend[key] ?? key);
+      addUniqueRepoFile(topFiles, fileColumn, repoPath);
     }
   }
   return { payload, topFiles };
